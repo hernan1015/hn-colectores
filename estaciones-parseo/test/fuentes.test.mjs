@@ -195,6 +195,52 @@ test('WeatherLink: °F → °C, mph → m/s, inHg → hPa, in → mm, rumbo → 
   assert.equal(e4.activa, false);
 });
 
+/* las 3 filas REALES de hn-cortex docs/estaciones-weatherlink-muestra-2026-11-26.jsonl (copiadas acá con la identidad tachada
+   que ya traían, y un id de prueba para que el parser las acepte) */
+const MUESTRA_WL = [
+  { leido: '2026-11-27T00:17:23.343Z', d: { temperature: '60', temperatureUnit: '&deg;F', windSpeed: '1', windSpeedUnit: 'mph', windDirection: '32', barometer: '30.11', barometerUnit: 'in Hg', barometerTrend: 0, humidity: '62', dailyRain: '0.00', rainUnit: 'in', isDavisStation: false, hasIss: true, lastTimestamp: 1795738620, ageInSeconds: 23 } },
+  { leido: '2026-11-27T00:17:27.471Z', d: { temperature: '70', temperatureUnit: '&deg;F', windSpeed: '6', windSpeedUnit: 'mph', windDirection: '180', barometer: '30.06', barometerUnit: 'in Hg', barometerTrend: 20, humidity: '78', dailyRain: '0.00', rainUnit: 'in', isDavisStation: false, hasIss: true, lastTimestamp: 1795738591, ageInSeconds: 56 } },
+  { leido: '2026-11-27T00:17:31.647Z', d: { temperature: '68', temperatureUnit: '&deg;F', windSpeed: '0', windSpeedUnit: 'mph', windDirection: '--', barometer: '30.12', barometerUnit: 'in Hg', barometerTrend: 0, humidity: '72', dailyRain: '0.00', rainUnit: 'in', isDavisStation: false, hasIss: true, lastTimestamp: 1795738620, ageInSeconds: 31 } },
+].map((o, i) => ({ id: 'muestra-wl-' + (i + 1), ...o }));
+const abrirMuestra = (filas) => weatherlink.abrir(filas.map((o) => JSON.stringify(o)).join('\n'));
+
+test('WeatherLink · muestra REAL del 26/11: la unidad del campo *Unit (60 °F → 15,6 °C; 30.11 inHg → 1019,6 hPa), instante de lastTimestamp', () => {
+  assert.equal(weatherlink.FORMATO?.verificado, true);
+  const r = weatherlink.leer(abrirMuestra(MUESTRA_WL));
+  assert.equal(r.lecturas.length, 3);
+  const [l] = de(r, 'muestra-wl-1');
+  assert.equal(l.instante, 1795738620 * 1000);
+  assert.equal(Math.round(l.temp_c * 10) / 10, 15.6);
+  assert.equal(Math.round(l.presion_hpa * 10) / 10, 1019.6);
+  assert.ok(Math.abs(l.viento_ms - 0.44704) < 1e-9);
+  assert.equal(l.hum_pct, 62);
+  assert.equal(l.lluvia_dia_mm, 0);                       // 0.00 in medido = 0 mm, no «sin dato»
+  assert.equal(l.viento_dir_gr, 32);
+  assert.deepEqual(l.crudo, {});
+  assert.equal(de(r, 'muestra-wl-3')[0].viento_dir_gr, null);   // «--» = sin dato
+  assert.equal(Math.round(de(r, 'muestra-wl-2')[0].temp_c * 10) / 10, 21.1);
+});
+
+test('WeatherLink · control negativo: sin el campo *Unit, o con una unidad fuera de la lista, NO se convierte (va a crudo)', () => {
+  const sinUnidad = MUESTRA_WL.map((o) => { const { temperatureUnit, windSpeedUnit, barometerUnit, rainUnit, ...d } = o.d; return { ...o, d }; });
+  const [l] = de(weatherlink.leer(abrirMuestra(sinUnidad)), 'muestra-wl-1');
+  assert.equal(l.temp_c, null);
+  assert.equal(l.presion_hpa, null);
+  assert.equal(l.viento_ms, null);
+  assert.equal(l.lluvia_dia_mm, null);
+  assert.deepEqual(l.crudo, { temp: 60, viento: 1, presion: 30.11, lluvia_dia: 0 });
+  assert.equal(l.hum_pct, 62);                            // la humedad no lleva campo de unidad: es %
+  const rara = MUESTRA_WL.map((o) => ({ ...o, d: { ...o.d, temperatureUnit: 'K', barometerUnit: 'psi' } }));
+  const [k] = de(weatherlink.leer(abrirMuestra(rara)), 'muestra-wl-1');
+  assert.equal(k.temp_c, null);
+  assert.equal(k.presion_hpa, null);
+  assert.equal(k.crudo.temp, 60);
+  assert.equal(weatherlink.unidadDe('&deg;C'), 'C');
+  assert.equal(weatherlink.unidadDe('km/h'), 'kmh');
+  assert.equal(weatherlink.unidadDe('mb'), 'hPa');
+  assert.equal(weatherlink.unidadDe(undefined), null);
+});
+
 test('Weathercloud: con el formato SIN verificar no guarda nada, sólo cuenta', () => {
   const o = ronda('weathercloud/2026-01-10/1511.json');
   const r = weathercloud.leer(o);
@@ -207,4 +253,24 @@ test('Weathercloud: con el formato SIN verificar no guarda nada, sólo cuenta', 
   assert.equal(r2.lecturas.length, 1);
   assert.equal(r2.lecturas[0].temp_c, 20);
   assert.equal(r2.descartadas.fuera_de_linea, 1);
+});
+
+test('SIGA · la serie de 10 min (datohorario, forma real del 1/12) entra como registros; vacía no es error; sin estación no entra', () => {
+  const listado = [{ altura: 22, id: 9301, idTipo: 2, latitud: -34.6, longitud: -60.6, localidad: 'Prueba', nombre: 'P', provincia: 'P', tipo: 'Davis',
+    visible: true, ultimoRegistro: '2026-01-10T15:00:00Z[UTC]', temperaturaActual: 25.7, humedad: 67, precipitacion: 0 },
+    { altura: 30, id: 9302, idTipo: 2, latitud: -34.7, longitud: -60.7, localidad: 'Prueba', nombre: 'Q', provincia: 'P', tipo: 'Omixom', visible: true }];
+  const serie = [
+    { fecha: '2026-01-10T14:50:00Z[UTC]', humedad: 66, id: 1, idEstacion: 9301, precipitacion: 0, temperatura: 25.1 },
+    { fecha: '2026-01-10T15:00:00Z[UTC]', humedad: 67, id: 2, idEstacion: 9301, precipitacion: 0, temperatura: 25.7 }];
+  const ok = (c) => ({ status: 200, cuerpo: c });
+  const r = siga.leer({ partes: { estaciones: ok(JSON.stringify(listado)), h_9301: ok(JSON.stringify(serie)), h_9302: ok(''), h_9999: ok(JSON.stringify(serie)) } });
+  const l = de(r, '9301');
+  assert.equal(l.length, 2);                              // 14:50 (registro) + 15:00 (del listado: no se duplica)
+  const reg = l.find((x) => x.tipo === 'registro');
+  assert.equal(reg.instante, Date.parse('2026-01-10T14:50:00Z'));
+  assert.equal(reg.temp_c, 25.1);
+  assert.deepEqual(reg.crudo, { precipitacion: 0 });
+  assert.equal(r.descartadas.horario_vacio, 1);
+  assert.equal(r.descartadas.horario_sin_estacion, 1);
+  assert.equal(de(r, '9999').length, 0);
 });

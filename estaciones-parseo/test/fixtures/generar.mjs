@@ -109,9 +109,9 @@ escribir('weatherlink/indices/2026-01-10.json', JSON.stringify([
   { id: 'prueba-wl-1', lat: -34.505, lng: -60.505, tb: 1 }, { id: 'prueba-wl-2', lat: -34.3, lng: -60.3, tb: 1 },
   { id: 'prueba-wl-3', lat: -34.2, lng: -60.2, tb: 1 }, { id: 'prueba-wl-4', lat: -34.1, lng: -60.1, tb: -1 }]));
 escribir('weatherlink/2026-01-10/1511.jsonl', [
-  { id: 'prueba-wl-1', leido: '2026-01-10T15:20:00.000Z', d: { stationName: 'Prueba 61', lastTimestamp: s('2026-01-10T15:00:00Z'), temperature: '68.0',
-    humidity: '50', windSpeed: '10', windGust: '20', windDirection: 'S', barometer: '29.92', rainDay: '0.00' } },
-  { id: 'prueba-wl-2', leido: '2026-01-10T15:21:00.000Z', d: { stationName: 'Prueba 62', ageInSeconds: 50000, temperature: '68.0' } },
+  { id: 'prueba-wl-1', leido: '2026-01-10T15:20:00.000Z', d: { stationName: 'Prueba 61', lastTimestamp: s('2026-01-10T15:00:00Z'), temperature: '68.0', temperatureUnit: '&deg;F',
+    humidity: '50', windSpeed: '10', windGust: '20', windSpeedUnit: 'mph', windDirection: 'S', barometer: '29.92', barometerUnit: 'in Hg', rainDay: '0.00', rainUnit: 'in' } },
+  { id: 'prueba-wl-2', leido: '2026-01-10T15:21:00.000Z', d: { stationName: 'Prueba 62', ageInSeconds: 50000, temperature: '68.0', temperatureUnit: '&deg;F' } },
   { id: 'prueba-wl-3', leido: '2026-01-10T15:22:00.000Z', d: { otraCosa: 1 } },
 ].map((o) => JSON.stringify(o)).join('\n') + '\n');
 
