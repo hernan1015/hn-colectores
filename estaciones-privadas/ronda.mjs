@@ -11,6 +11,7 @@ import path from 'node:path';
 import { almacenR2 } from '../sipan-alto-valle/lib/almacen.mjs';
 import { clasificar, contador } from './respuesta.mjs';
 import { pedidosHorario, resumenHorario } from './siga-horario.mjs';
+import { tocaHelada, UN_PEDIDO } from './heladas.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const UA = 'hn-colector/1.0';
@@ -139,8 +140,8 @@ const REDES = [
       return pedidos;
     } },
 ];
-async function redes() {
-  for (const red of REDES) {
+async function redes(soloUnPedido = false) {
+  for (const red of soloUnPedido ? REDES.filter((r) => UN_PEDIDO.includes(r.id)) : REDES) {
     if (await frenada(red.id)) { resumen[red.id] = 'FRENADA'; continue; }
     try {
       const lista = await red.pedidos();
@@ -157,13 +158,24 @@ async function redes() {
         }
       };
       await pedir(lista);
-      if (!corte && red.extra) await pedir(red.extra(partes));
+      if (!corte && red.extra && !soloUnPedido) await pedir(red.extra(partes));
       if (Object.keys(partes).length) await r2.escribir(`${PREF}${red.id}/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), partes }));
       await marcaCorte(red.id, corte);
       resumen[red.id] = corte ? 'corte' : red.resumir ? red.resumir(partes) : Object.fromEntries(Object.entries(partes).map(([k, v]) => [k, `${v.status} · ${Math.round(v.cuerpo.length / 1024)} KB`]));
     } catch (e) { resumen[red.id] = 'error'; }
     await dormir(PASO_MS);
   }
+}
+
+// [1/12] LA MINI-RONDA DE HELADAS (--helada): sólo las redes de un pedido, cada 10 min, con la guarda de temporada y la
+// llave (heladas.mjs). Sin la marca de la hora (no cuenta como la ronda horaria) y fuera de temporada no pide nada.
+if (process.argv.includes('--helada')) {
+  const g = tocaHelada(ahora, process.env);
+  if (!g.toca) { console.log(JSON.stringify({ helada: 'no_toca', motivo: g.motivo })); process.exit(0); }
+  await redes(true);
+  resumen.minutos = Math.round((Date.now() - t0) / 60000);
+  console.log(JSON.stringify({ helada: 'hecha', ...resumen }));
+  process.exit(0);
 }
 
 // Una ronda por hora UTC: si esta hora ya se hizo (otra corrida de la cadena o el cron de respaldo), no se repite.

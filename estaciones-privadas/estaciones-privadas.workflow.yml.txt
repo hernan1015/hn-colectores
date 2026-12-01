@@ -1,0 +1,80 @@
+# HN AGRO · estaciones privadas e internas, una ronda por hora, a R2. USO INTERNO. Ver estaciones-privadas/ronda.mjs.
+# El cron de GitHub no es confiable (el de las 17:11Z del 15/11 no salió): el job hace una ronda a cada hora en punto
+# (minuto 11) durante ~5 h y antes de terminar se relanza a sí mismo (workflow_dispatch con GITHUB_TOKEN, que sí dispara).
+# El cron queda como respaldo: si la cadena se corta, la retoma; si hay una corrida viva, la nueva espera (concurrency)
+# y al arrancar ve que la hora ya está hecha (marca en R2) y no repite la ronda.
+# Apagado de emergencia: variable del repo ESTACIONES_PRIVADAS_ON distinta de 'si' (corta también la cadena).
+# [1/12 · A.3] Después de cada ronda horaria, el PARSEO (R2 → base, 2 h de rondas) en el mismo job: el dato llega a la base en
+# ≤ 1 h en vez de 5-6 h. Llave: la del parseo, ESTACIONES_PARSEO_ON == 'si'. El parseo-estaciones del final de la cadena sigue
+# (ventana de 8 h, idempotente por la firma): es la red de seguridad.
+# [1/12 · A.3] Entre una ronda y la otra, cada 10 min, la MINI-RONDA DE HELADAS (ronda.mjs --helada): sólo de mayo a septiembre
+# y de 0 a 9 h ART; fuera de eso sale sin pedir nada. Llave: ESTACIONES_HELADAS = 'no' la apaga. Ver estaciones-privadas/heladas.mjs.
+name: colector-estaciones-privadas
+on:
+  schedule:
+    - cron: '11 */2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: colector-estaciones-privadas
+  cancel-in-progress: false
+jobs:
+  ronda:
+    if: ${{ vars.ESTACIONES_PRIVADAS_ON == 'si' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            estaciones-privadas
+            estaciones-parseo
+            sipan-alto-valle/lib
+            sipan-alto-valle/migracion
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Dependencias del parseo
+        run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
+      - name: Rondas (una por hora, ~5 h) + parseo + heladas
+        env:
+          PARSEO_ON: ${{ vars.ESTACIONES_PARSEO_ON }}
+          ESTACIONES_HELADAS: ${{ vars.ESTACIONES_HELADAS }}
+          PARSEO_R2_ACCESS_KEY_ID: ${{ secrets.PARSEO_R2_ACCESS_KEY_ID }}
+          PARSEO_R2_SECRET_ACCESS_KEY: ${{ secrets.PARSEO_R2_SECRET_ACCESS_KEY }}
+          PARSEO_PG_URL: ${{ vars.ESTACIONES_PARSEO_ON == 'si' && secrets.SIPAN_PG_URL || '' }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          parsear() {   # $1 = horas de rondas; $2 = fuentes (opcional). Un parseo que falla no corta la cadena.
+            [ "$PARSEO_ON" = "si" ] && [ -n "$PARSEO_PG_URL" ] || { echo '{"parseo":"llave_apagada"}'; return 0; }
+            if [ -n "$2" ]; then node estaciones-parseo/parsear.mjs --horas "$1" --fuentes "$2" || echo "parseo con error (sigue la cadena)"
+            else node estaciones-parseo/parsear.mjs --horas "$1" || echo "parseo con error (sigue la cadena)"; fi
+          }
+          fin=$(( $(date +%s) + 5*3600 ))
+          while [ $(date +%s) -lt $fin ]; do
+            node estaciones-privadas/ronda.mjs || echo "ronda con error (sigue la cadena)"
+            parsear 2
+            ahora=$(date +%s); prox=$(( (ahora/3600 + 1)*3600 + 11*60 ))
+            [ $prox -ge $fin ] && break
+            # cada 10 min hasta la próxima ronda (:21, :31, :41, :51, :01): la mini de heladas sale sola fuera de temporada
+            t=$(( (ahora/600 + 1)*600 + 60 ))
+            while [ $t -lt $prox ]; do
+              ahora=$(date +%s); [ $t -gt $ahora ] && sleep $(( t - ahora ))
+              if node estaciones-privadas/ronda.mjs --helada | tee /dev/stderr | grep -q '"helada":"hecha"'; then
+                parsear 1 siga,eeaoc,mendoza,sanluis,bcp
+              fi
+              t=$(( t + 600 ))
+            done
+            ahora=$(date +%s); [ $prox -gt $ahora ] && sleep $(( prox - ahora ))
+          done
+      - name: Relanzar la cadena
+        if: ${{ always() && vars.ESTACIONES_PRIVADAS_ON == 'si' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run colector-estaciones-privadas -R "$GITHUB_REPOSITORY"
