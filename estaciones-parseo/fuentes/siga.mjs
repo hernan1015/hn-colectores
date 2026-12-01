@@ -2,12 +2,21 @@
 // La ronda guarda la parte «estaciones»: la respuesta de URL_MYSQL_ESTACION_AUTOMATICA (js/urlserver.js). Es una lista
 // de estaciones con id, nombre, provincia, latitud, longitud, idTipo, visible y, las automáticas, su última lectura:
 // fecha (ISO en UTC, con «Z[UTC]»), temperatura (°C), humedad (%) y precipitacion (no dice de qué período → crudo).
+// [30/11 · por qué nunca entró una lectura] El listado REAL (bajado el 30/11 23:37 ART, 394 estaciones) NO trae `fecha` ni
+// `temperatura`: trae `ultimoRegistro` («2026-11-30T23:20:00Z[UTC]», 112 de 394), `temperaturaActual`, `temperaturaMaxima`,
+// `temperaturaMinima`, `humedad` y `precipitacion` (77 de 394) y `altura` (m, las 394). `maximoDiario` y `minimoDiario` son
+// FECHAS (el rango de la serie diaria), no temperaturas. Con los nombres viejos las 3.104 entradas de cada ventana de 8 h
+// caían en `sin_fecha` (log público del parseo, corrida 46471512718: `claves_sin_instante`).
 import { numero, parte, enCajaAR, ID_OK, instante, sumar } from '../lib/comun.mjs';
 
 export const RED = 'SIGA_RT';
 const META = { fuente: 'INTA SIGA', permiso: 'interno' };
 /* la hora de la última lectura: «fecha» en la muestra del 15/11; las otras, por si el listado la nombra distinto */
-const CAMPO_FECHA = ['fecha', 'fechaHora', 'fecha_hora', 'ultimaFecha', 'ultimoDato'];
+const CAMPO_FECHA = ['ultimoRegistro', 'fecha', 'fechaHora', 'fecha_hora', 'ultimaFecha', 'ultimoDato'];
+/* la temperatura del momento: `temperaturaActual` en el listado real; `temperatura`, la forma vieja */
+const CAMPO_TEMP = ['temperaturaActual', 'temperatura'];
+/* la altura de la estación sobre el nivel del mar (m), declarada por la red: sirve para la diferencia de altura con el lote */
+const alturaM = (v) => { const n = numero(v); return n != null && n > -100 && n < 7000 ? n : null; };
 const vacio = (motivo) => ({ red: RED, estaciones: [], lecturas: [], descartadas: { [motivo]: 1 } });
 
 export function leer(obj) {
@@ -28,7 +37,8 @@ export function leer(obj) {
     const ok = enCajaAR(lat, lon);
     estaciones.push({ estacion_id: id, nombre: x.nombre || null, provincia: x.provincia || null, lat: ok ? lat : null, lon: ok ? lon : null,
       fuente_ubicacion: 'INTA SIGA (listado de automáticas)', precision_ubicacion: 'declarada por la red',
-      metadatos: { ...META, tipo: typeof x.tipo === 'string' ? x.tipo.slice(0, 40) : null, visible_en_siga: x.visible !== false } });
+      metadatos: { ...META, tipo: typeof x.tipo === 'string' ? x.tipo.slice(0, 40) : null, visible_en_siga: x.visible !== false,
+        altura_m: alturaM(x.altura) } });
     const f = CAMPO_FECHA.map((k) => x[k]).find((v) => v != null);
     if (f == null) {                                   // las convencionales no traen lectura: se cuenta y se anotan las claves
       sumar(descartadas, 'sin_fecha');
@@ -39,7 +49,13 @@ export function leer(obj) {
     if (t == null) { sumar(descartadas, 'sin_instante'); continue; }
     const crudo = {};
     const pp = numero(x.precipitacion); if (pp != null) crudo.precipitacion = pp;
-    lecturas.push({ estacion_id: id, instante: t, tipo: 'instantanea', temp_c: numero(x.temperatura), hum_pct: numero(x.humedad), crudo });
+    /* la máxima y la mínima: por la muestra del 30/11 son las DEL DÍA (35,3 y 18,1 con 25,7 a las 19:40 ART), pero el SIGA no
+       lo declara. Van a crudo hasta verificarlo contra su dato diario (`datodiario`), nunca a una columna. */
+    const tx = numero(x.temperaturaMaxima), tn = numero(x.temperaturaMinima);
+    if (tx != null) crudo.temperatura_maxima = tx;
+    if (tn != null) crudo.temperatura_minima = tn;
+    const tc = CAMPO_TEMP.map((k) => x[k]).find((v) => v != null);
+    lecturas.push({ estacion_id: id, instante: t, tipo: 'instantanea', temp_c: numero(tc), hum_pct: numero(x.humedad), crudo });
   }
   return { red: RED, estaciones, lecturas, descartadas, claves_vistas };
 }

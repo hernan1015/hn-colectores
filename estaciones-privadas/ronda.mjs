@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { almacenR2 } from '../sipan-alto-valle/lib/almacen.mjs';
+import { clasificar, contador } from './respuesta.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const UA = 'hn-colector/1.0';
@@ -77,21 +78,26 @@ async function weatherlink() {
     await r2.escribir(kIdx, JSON.stringify(lista));
   }
   const activas = lista.filter((s) => s.tb !== -1);
-  const filas = []; let tanda0 = Date.now(), ok = 0, err = 0, corte = false;
+  const filas = []; let tanda0 = Date.now(), ok = 0, err = 0, salteadas = 0, corte = false, corteStatus = null;
+  /* [30/11] una estación que no contesta JSON se saltea sola; la red se corta con 403/429/5xx o con muchas salteadas seguidas
+     (ver respuesta.mjs: las 3 rondas del 27/11 se cortaron siempre en la lectura 165) */
+  const cuenta = contador();
   for (const s of activas) {
     if (Date.now() - t0 > TOPE_MS) break;
     if (Date.now() - tanda0 > TANDA_MS) { await dormir(PAUSA_MS); tanda0 = Date.now(); }
     try {
       const r = await fetch(`https://www.weatherlink.com/map/data/station/${encodeURIComponent(s.id)}?aqiSchemeId=10&woodsmokeEnabled=false`, { headers: H, signal: AbortSignal.timeout(30000) });
-      if (esCorte(r)) { corte = true; break; }
-      filas.push(JSON.stringify({ id: s.id, leido: new Date().toISOString(), d: await r.json() }));
-      ok++;
+      const c = clasificar(r);
+      if (c === 'corte') { corte = true; corteStatus = r.status; break; }
+      if (cuenta.paso(c)) { corte = true; corteStatus = 'salteadas_seguidas'; break; }
+      if (c === 'saltar') { salteadas++; try { await r.body?.cancel(); } catch (e2) {} }
+      else { filas.push(JSON.stringify({ id: s.id, leido: new Date().toISOString(), d: await r.json() })); ok++; }
     } catch (e) { err++; }
     await dormir(PASO_MS);
   }
   if (filas.length) await r2.escribir(`${PREF}weatherlink/${dia}/${hora}.jsonl`, filas.join('\n') + '\n', { tipo: 'application/x-ndjson' });
   const seguidos = await marcaCorte('weatherlink', corte);
-  resumen.weatherlink = { activas: activas.length, leidas: ok, con_error: err, corte, cortes_seguidos: seguidos };
+  resumen.weatherlink = { activas: activas.length, leidas: ok, con_error: err, salteadas, corte, corte_status: corteStatus, cortes_seguidos: seguidos };
 }
 
 // ── Redes provinciales e institucionales (USO INTERNO, autorizadas por el maker el 15/11): se guarda la respuesta
