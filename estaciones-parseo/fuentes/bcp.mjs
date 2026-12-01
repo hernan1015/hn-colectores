@@ -3,14 +3,16 @@
 // (iSensorTemp = 5, iEstacionUltAct = 25, …) y después llena jsDatos[i][casillero][k] con literales: se leen los
 // casilleros POR ESAS CONSTANTES, nunca por posición fija. Los textos traen la unidad («18.6 &ordm;C», «12 km/h»).
 // · temp: la del último dato · lluvia: «del día» (iSensorPpDia) → lluvia_dia_mm · presión (hPa) · viento y ráfaga
-//   (km/h → m/s) · dirección (°). La humedad y el rocío NO se usan (Paso 0 de hn-agro del 13/10: no cierran entre sí).
+//   (km/h → m/s) · dirección (°) · radiación global instantánea (W/m², iSensorRadiac; desde el 1/12). La humedad y el rocío NO se usan (Paso 0 de hn-agro del 13/10: no cierran entre sí).
 // Nada de la página se ejecuta: las líneas se leen con expresiones regulares.
 import { numeroConUnidad, kmhAms, enCajaAR, ID_OK, desdeLocal, parte, sumar } from '../lib/comun.mjs';
 
 export const RED = 'BCP_RT';
 const META = { fuente: 'BCP Bahía Blanca (mapa)', permiso: 'interno' };
 const OBLIGATORIAS = ['iEstacionLat', 'iEstacionLong', 'iEstacionUltAct', 'iSensorTemp', 'iSensorPpDia'];
-const OPCIONALES = ['iSensorPresion', 'iSensorDir_Vto', 'iSensorVel_Vto', 'iSensorRaf_Vto'];
+/* [1/12] iSensorRadiac (= 17 en la página del 1/12): la radiación global INSTANTÁNEA, «0.6 W/m&sup2;». La traen 7 de 55
+   estaciones; las otras, «N/D». Sin «W/m» escrito, la unidad no se adivina: va a crudo. */
+const OPCIONALES = ['iSensorPresion', 'iSensorDir_Vto', 'iSensorVel_Vto', 'iSensorRaf_Vto', 'iSensorRadiac'];
 const ENT = { nbsp: ' ', amp: '&', quot: '"', aacute: 'á', eacute: 'é', iacute: 'í', oacute: 'ó', uacute: 'ú', ntilde: 'ñ',
   Aacute: 'Á', Eacute: 'É', Iacute: 'Í', Oacute: 'Ó', Uacute: 'Ú', Ntilde: 'Ñ', ordm: 'º', deg: '°' };
 const entidades = (s) => String(s).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d))).replace(/&([a-zA-Z]+\d?);/g, (m, n) => ENT[n] ?? m);
@@ -71,10 +73,13 @@ export function leer(obj) {
     let viento = kmh(vel, 'iSensorVel_Vto'), racha = kmh(raf, 'iSensorRaf_Vto');
     if (viento === undefined) { crudo.viento = vel; viento = null; }      // sin «km/h» escrito: la unidad no se adivina
     if (racha === undefined) { crudo.racha = raf; racha = null; }
+    const radTxt = D(i, 'iSensorRadiac'), radV = numeroConUnidad(radTxt);
+    let radiacion = null;
+    if (radV != null) { if (/W\/m/i.test(String(radTxt))) radiacion = radV; else crudo.radiacion = radV; }
     lecturas.push({ estacion_id: id, instante: t, tipo: 'instantanea',
       temp_c: numeroConUnidad(D(i, 'iSensorTemp')), lluvia_dia_mm: numeroConUnidad(D(i, 'iSensorPpDia')),
       presion_hpa: numeroConUnidad(D(i, 'iSensorPresion')), viento_ms: viento, racha_ms: racha,
-      viento_dir_gr: numeroConUnidad(D(i, 'iSensorDir_Vto')), crudo });
+      viento_dir_gr: numeroConUnidad(D(i, 'iSensorDir_Vto')), radiacion_wm2: radiacion, crudo });
   }
   return { red: RED, estaciones, lecturas, descartadas };
 }

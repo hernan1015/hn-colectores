@@ -9,7 +9,7 @@
 //     manda: la pone la base (false; el rol del colector no la puede cambiar).
 //   · estaciones_lecturas: alta, o actualización SÓLO si cambió la firma y la nueva no tiene menos datos que la guardada.
 //   · al final: las duplicadas a < 2 km (estaciones_marcar_duplicados), la poda a 10 días y el renglón de registro_procesos.
-import { firmaEstacion, VARIABLES } from './calidad.mjs';
+import { firmaEstacion, VARIABLES, RADIACION } from './calidad.mjs';
 
 export const LOTE = 500;
 export const PROCESO = 'estaciones_parseo';
@@ -35,25 +35,44 @@ where s.parseo_firma is distinct from excluded.parseo_firma
 returning 1 as n`;
 
 const LLENAS = (t) => `num_nonnulls(${VARIABLES.map((v) => `${t}.${v}`).join(', ')})`;
-const SQL_LECTURAS = `
+/* [1/12] con la columna radiacion_wm2 (migración 0174) o sin ella: la consulta se arma según lo que tenga la base */
+const sqlLecturas = (rad) => `
 insert into public.estaciones_lecturas as l (red, estacion_id, instante, temp_c, hum_pct, lluvia_mm, lluvia_periodo_min, lluvia_dia_mm,
-                                             viento_ms, racha_ms, viento_dir_gr, presion_hpa, marcas, crudo, firma, leido_en)
+                                             viento_ms, racha_ms, viento_dir_gr, presion_hpa${rad ? ', radiacion_wm2' : ''}, marcas, crudo, firma, leido_en)
 select $1, x.estacion_id, x.instante, x.temp_c, x.hum_pct, x.lluvia_mm, x.lluvia_periodo_min, x.lluvia_dia_mm,
-       x.viento_ms, x.racha_ms, x.viento_dir_gr, x.presion_hpa, coalesce(x.marcas, '{}'), coalesce(x.crudo, '{}'::jsonb), x.firma, x.leido_en
+       x.viento_ms, x.racha_ms, x.viento_dir_gr, x.presion_hpa${rad ? ', x.radiacion_wm2' : ''}, coalesce(x.marcas, '{}'), coalesce(x.crudo, '{}'::jsonb), x.firma, x.leido_en
   from jsonb_to_recordset(($2::text)::jsonb) as x(estacion_id text, instante timestamptz, temp_c numeric, hum_pct numeric, lluvia_mm numeric,
        lluvia_periodo_min smallint, lluvia_dia_mm numeric, viento_ms numeric, racha_ms numeric, viento_dir_gr numeric,
-       presion_hpa numeric, marcas text[], crudo jsonb, firma text, leido_en timestamptz)
+       presion_hpa numeric${rad ? ', radiacion_wm2 numeric' : ''}, marcas text[], crudo jsonb, firma text, leido_en timestamptz)
 on conflict (red, estacion_id, instante) do update set
   temp_c = excluded.temp_c, hum_pct = excluded.hum_pct, lluvia_mm = excluded.lluvia_mm, lluvia_periodo_min = excluded.lluvia_periodo_min,
   lluvia_dia_mm = excluded.lluvia_dia_mm, viento_ms = excluded.viento_ms, racha_ms = excluded.racha_ms,
-  viento_dir_gr = excluded.viento_dir_gr, presion_hpa = excluded.presion_hpa, marcas = excluded.marcas, crudo = excluded.crudo,
+  viento_dir_gr = excluded.viento_dir_gr, presion_hpa = excluded.presion_hpa,${rad ? ' radiacion_wm2 = excluded.radiacion_wm2,' : ''} marcas = excluded.marcas, crudo = excluded.crudo,
   firma = excluded.firma, leido_en = excluded.leido_en
 where l.firma is distinct from excluded.firma and ${LLENAS('excluded')} >= ${LLENAS('l')}
 returning (xmax = 0) as nueva`;
+export const SQL_LECTURAS = sqlLecturas(false);
+export const SQL_LECTURAS_RADIACION = sqlLecturas(true);
 
-const fila = (l) => ({ estacion_id: l.estacion_id, instante: new Date(l.instante).toISOString(),
-  ...Object.fromEntries(VARIABLES.map((k) => [k, l[k] ?? null])), lluvia_periodo_min: l.lluvia_periodo_min ?? null,
-  marcas: l.marcas || [], crudo: l.crudo || {}, firma: l.firma, leido_en: new Date(l.leido_en).toISOString() });
+/* sin la columna (0174 sin aplicar), la radiación va a crudo: no se pierde y la fila entra igual */
+const fila = (l, rad = false) => {
+  const r = l[RADIACION.campo] ?? null;
+  const crudo = !rad && r != null ? { ...(l.crudo || {}), [RADIACION.campo]: r } : (l.crudo || {});
+  return { estacion_id: l.estacion_id, instante: new Date(l.instante).toISOString(),
+    ...Object.fromEntries(VARIABLES.map((k) => [k, l[k] ?? null])), lluvia_periodo_min: l.lluvia_periodo_min ?? null,
+    ...(rad ? { [RADIACION.campo]: r } : {}), marcas: l.marcas || [], crudo, firma: l.firma, leido_en: new Date(l.leido_en).toISOString() };
+};
+
+/** ¿La base ya tiene estaciones_lecturas.radiacion_wm2 (0174)? Se pregunta una vez por conexión. */
+const _columna = new WeakMap();
+export async function hayColumnaRadiacion(db) {
+  if (!_columna.has(db)) {
+    const r = await db.q(`select 1 as n from information_schema.columns where table_schema = 'public' and table_name = 'estaciones_lecturas'
+      and column_name = 'radiacion_wm2'`, [], 'columna_radiacion');
+    _columna.set(db, r.length > 0);
+  }
+  return _columna.get(db);
+}
 
 /** Guarda una red. → { estaciones_escritas, lecturas_nuevas, lecturas_cambiadas, lecturas_iguales, sin_estacion } */
 export async function guardarRed(db, { red, estaciones, lecturas }) {
@@ -68,8 +87,9 @@ export async function guardarRed(db, { red, estaciones, lecturas }) {
   const conocidas = new Set(ests.map((e) => e.estacion_id));
   const buenas = lecturas.filter((l) => conocidas.has(l.estacion_id));
   r.sin_estacion = lecturas.length - buenas.length;
+  const rad = buenas.some((l) => l[RADIACION.campo] != null) ? await hayColumnaRadiacion(db) : false;
   for (const lote of enLotes(buenas)) {
-    const filas = await db.q(SQL_LECTURAS, [red, JSON.stringify(lote.map(fila))], 'estaciones_lecturas');
+    const filas = await db.q(rad ? SQL_LECTURAS_RADIACION : SQL_LECTURAS, [red, JSON.stringify(lote.map((l) => fila(l, rad)))], 'estaciones_lecturas');
     const nuevas = filas.filter((f) => f.nueva === true || f.nueva === 't').length;
     r.lecturas_nuevas += nuevas;
     r.lecturas_cambiadas += filas.length - nuevas;

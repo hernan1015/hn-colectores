@@ -28,6 +28,10 @@ export const POSIBLE = Object.freeze({
   presion_hpa: (x) => x >= 850 && x <= 1100,
 });
 const DECIMALES = { presion_hpa: 1, viento_dir_gr: 1 };
+/* [1/12 · radiación de la BCP] La radiación global INSTANTÁNEA (W/m²) va APARTE de VARIABLES a propósito: así no cambia la
+   firma de ninguna lectura que no la trae (no se reescribe nada) y la columna (migración 0174) puede llegar después. Rango:
+   0 a 1.500 W/m² (la constante solar es 1.361 W/m²; nada a nivel del suelo la supera por mucho). */
+export const RADIACION = Object.freeze({ campo: 'radiacion_wm2', max: 1500, marca: 'radiacion_imposible' });
 const MARCA = { temp_c: 'temp_imposible', hum_pct: 'hum_imposible', lluvia_mm: 'lluvia_imposible', lluvia_dia_mm: 'lluvia_dia_imposible',
   viento_ms: 'viento_imposible', racha_ms: 'racha_imposible', viento_dir_gr: 'dir_imposible', presion_hpa: 'presion_imposible' };
 
@@ -57,6 +61,15 @@ export function controlar(l) {
     }
     out[k] = redondear(v, DECIMALES[k] ?? 2);
   }
+  if (out[RADIACION.campo] != null) {
+    const v = out[RADIACION.campo];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > RADIACION.max) {
+      out.marcas.push(RADIACION.marca);
+      out.crudo[RADIACION.campo] = typeof v === 'number' && Number.isFinite(v) ? v : String(v).slice(0, 20);
+      out[RADIACION.campo] = null;
+      imposibles++;
+    } else out[RADIACION.campo] = redondear(v, 1);
+  }
   if (out.lluvia_mm == null) out.lluvia_periodo_min = null;
   else if (!(Number.isInteger(out.lluvia_periodo_min) && out.lluvia_periodo_min >= 1 && out.lluvia_periodo_min <= 1440)) {
     out.marcas.push('lluvia_sin_periodo');
@@ -74,6 +87,7 @@ export const conDatos = (l) => VARIABLES.some((k) => l[k] != null);
 export function firmaLectura(l) {
   const base = { i: l.instante, m: l.marcas, c: l.crudo, p: l.lluvia_periodo_min ?? null };
   for (const k of VARIABLES) base[k] = l[k] ?? null;
+  if (l[RADIACION.campo] != null) base[RADIACION.campo] = l[RADIACION.campo];   // sólo si la trae: las demás firmas no cambian
   return createHash('sha256').update(JSON.stringify(base)).digest('hex').slice(0, 32);
 }
 export function firmaEstacion(e) {
