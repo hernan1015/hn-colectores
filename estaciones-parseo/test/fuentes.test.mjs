@@ -142,6 +142,41 @@ test('SIGA: la fecha con «Z[UTC]», la convencional sin lectura, la no visible 
   assert.deepEqual(r.lecturas[0].crudo, { precipitacion: 0 });
 });
 
+test('SIGA (forma real del 30/11): ultimoRegistro + temperaturaActual entran; máx/mín del día a crudo; altura a metadatos', () => {
+  // la FORMA del listado real (claves y tipos), con ids, nombres y coordenadas de prueba
+  const real = [
+    { altura: 22, descripcion: 'x', id: 9201, idInterno: 'P9201', idTipo: 2, latitud: -34.6, localidad: 'Prueba', longitud: -60.6,
+      maximoDiario: '2026-11-25T00:00:00Z[UTC]', minimoDiario: '2007-01-25T00:00:00Z[UTC]', nombre: 'Prueba 21', provincia: 'Prueba',
+      tipo: 'Nimbus THP', ubicacion: 'x', visible: true, ultimoRegistro: '2026-01-10T15:00:00Z[UTC]',
+      temperaturaActual: 25.7, temperaturaMaxima: 35.3, temperaturaMinima: 18.1, humedad: 67, precipitacion: 0 },
+    // con ultimoRegistro pero sin valores (112 contra 77 en la muestra): sin variables, el control de calidad la saca después
+    { altura: 30, descripcion: 'x', id: 9202, idInterno: 'P9202', idTipo: 6, latitud: -34.7, localidad: 'Prueba', longitud: -60.7,
+      maximoDiario: '2026-11-25T00:00:00Z[UTC]', minimoDiario: '2000-01-04T00:00:00Z[UTC]', nombre: 'Prueba 22', provincia: 'Prueba',
+      tipo: 'Omixom', ubicacion: 'x', visible: true, ultimoRegistro: '2026-01-10T14:50:00Z[UTC]' },
+    // sin ultimoRegistro: la convencional
+    { altura: 40, descripcion: 'x', id: 9203, idInterno: 'P9203', idTipo: 2, latitud: -34.8, localidad: 'Prueba', longitud: -60.8,
+      maximoDiario: '2026-11-25T00:00:00Z[UTC]', minimoDiario: '2000-01-04T00:00:00Z[UTC]', nombre: 'Prueba 23', provincia: 'Prueba',
+      tipo: 'Nimbus THP', ubicacion: 'x', visible: false },
+  ];
+  const r = siga.leer({ partes: { estaciones: { status: 200, cuerpo: JSON.stringify(real) } } });
+  assert.equal(r.estaciones.length, 3);
+  assert.equal(r.estaciones[0].metadatos.altura_m, 22);
+  assert.deepEqual(r.descartadas, { sin_fecha: 1 });
+  const [l] = de(r, '9201');
+  assert.equal(l.instante, Date.parse('2026-01-10T15:00:00Z'));
+  assert.equal(l.temp_c, 25.7);
+  assert.equal(l.hum_pct, 67);
+  assert.deepEqual(l.crudo, { precipitacion: 0, temperatura_maxima: 35.3, temperatura_minima: 18.1 });
+  const [v] = de(r, '9202');
+  assert.equal(v.temp_c, null);                        // sin dato = null, nunca 0
+  assert.equal(v.hum_pct, null);
+  // control negativo: con los nombres de antes (sin `ultimoRegistro` ni `temperaturaActual`) no entra ninguna: lo de producción
+  const viejo = (x) => { const { ultimoRegistro, temperaturaActual, ...resto } = x; return resto; };
+  const r0 = siga.leer({ partes: { estaciones: { status: 200, cuerpo: JSON.stringify(real.map(viejo)) } } });
+  assert.equal(r0.lecturas.length, 0);
+  assert.equal(r0.descartadas.sin_fecha, 3);
+});
+
 test('WeatherLink: °F → °C, mph → m/s, inHg → hPa, in → mm, rumbo → grados; coordenadas del índice', () => {
   const r = weatherlink.leer(ronda('weatherlink/2026-01-10/1511.jsonl', weatherlink.abrir),
     { indice: new Map([['prueba-wl-1', { lat: -34.505, lon: -60.505, tb: 1 }], ['prueba-wl-4', { lat: -34.1, lon: -60.1, tb: -1 }]]) });
