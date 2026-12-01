@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { almacenR2 } from '../sipan-alto-valle/lib/almacen.mjs';
 import { clasificar, contador } from './respuesta.mjs';
+import { pedidosHorario, resumenHorario } from './siga-horario.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const UA = 'hn-colector/1.0';
@@ -102,13 +103,19 @@ async function weatherlink() {
 
 // ── Redes provinciales e institucionales (USO INTERNO, autorizadas por el maker el 15/11): se guarda la respuesta
 // CRUDA de su página o servicio público (uno o dos pedidos por red, con pausa); el parseo lo hace la 139.
+let sigaDatoHorario = null;
 const REDES = [
   { id: 'siga', pedidos: async () => {
       const cfg = await (await fetch('https://siga.inta.gob.ar/js/urlserver.js', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(60000) })).text();
       const m = cfg.match(/^\s*var URL_MYSQL_ESTACION_AUTOMATICA\s*=\s*'([^']+)'/m);
       if (!m) throw new Error('sin URL en urlserver.js');
+      sigaDatoHorario = (cfg.match(/^s*var URL_MYSQL_DATO_HORARIOs*=s*'([^']+)'/m) || [])[1] || null;
       return [['estaciones', 'https://siga.inta.gob.ar/' + m[1]]];
-    } },
+    },
+    /* [1/12] cada 3 h, la serie de 10 min de cada estación (ver siga-horario.mjs: los minutos medidos) */
+    extra: (partes) => pedidosHorario(partes.estaciones && partes.estaciones.cuerpo, sigaDatoHorario, ahora),
+    resumir: (partes) => ({ estaciones: partes.estaciones ? `${partes.estaciones.status} · ${Math.round(partes.estaciones.cuerpo.length / 1024)} KB` : null,
+      horario: resumenHorario(partes) }) },
   { id: 'eeaoc', pedidos: async () => [['datos', 'https://agromet.eeaoc.gob.ar/services/datos-online.php'], ['estaciones', 'https://agromet.eeaoc.gob.ar/services/estaciones.php']] },
   { id: 'mendoza', pedidos: async () => [['instantaneas', 'https://agrometeo.mendoza.gov.ar/api/todas_instantaneas.json']] },
   { id: 'sanluis', pedidos: async () => [['mapa', 'https://clima.sanluis.gob.ar/InfoEstaciones.aspx']] },
@@ -138,15 +145,22 @@ async function redes() {
     try {
       const lista = await red.pedidos();
       const partes = {}; let corte = false;
-      for (const [nombre, url] of lista) {
-        const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(90000) });
-        if (r.status === 403 || r.status === 429 || r.status >= 500) { corte = true; break; }
-        partes[nombre] = { status: r.status, tipo: r.headers.get('content-type'), cuerpo: await r.text() };
-        await dormir(PASO_MS);
-      }
+      const pedir = async (lst) => {
+        let tanda0 = Date.now();
+        for (const [nombre, url] of lst) {
+          if (Date.now() - t0 > TOPE_MS) break;
+          if (Date.now() - tanda0 > TANDA_MS) { await dormir(PAUSA_MS); tanda0 = Date.now(); }
+          const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(90000) });
+          if (r.status === 403 || r.status === 429 || r.status >= 500) { corte = true; break; }
+          partes[nombre] = { status: r.status, tipo: r.headers.get('content-type'), cuerpo: await r.text() };
+          await dormir(PASO_MS);
+        }
+      };
+      await pedir(lista);
+      if (!corte && red.extra) await pedir(red.extra(partes));
       if (Object.keys(partes).length) await r2.escribir(`${PREF}${red.id}/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), partes }));
       await marcaCorte(red.id, corte);
-      resumen[red.id] = corte ? 'corte' : Object.fromEntries(Object.entries(partes).map(([k, v]) => [k, `${v.status} · ${Math.round(v.cuerpo.length / 1024)} KB`]));
+      resumen[red.id] = corte ? 'corte' : red.resumir ? red.resumir(partes) : Object.fromEntries(Object.entries(partes).map(([k, v]) => [k, `${v.status} · ${Math.round(v.cuerpo.length / 1024)} KB`]));
     } catch (e) { resumen[red.id] = 'error'; }
     await dormir(PASO_MS);
   }

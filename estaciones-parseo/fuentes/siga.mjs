@@ -57,6 +57,31 @@ export function leer(obj) {
     const tc = CAMPO_TEMP.map((k) => x[k]).find((v) => v != null);
     lecturas.push({ estacion_id: id, instante: t, tipo: 'instantanea', temp_c: numero(tc), hum_pct: numero(x.humedad), crudo });
   }
+  // [1/12] la serie de 10 min de cada estación (`datohorario`, cada 3 h: estaciones-privadas/siga-horario.mjs), partes «h_<id>».
+  // Forma REAL (muestra del 1/12): [{ fecha: '…Z[UTC]', temperatura, humedad, precipitacion, id, idEstacion }], un registro cada
+  // 10 min desde las 00:00 UTC. Son HISTORIA (tipo 'registro', hasta 8 días). La precipitación no dice si es del registro o
+  // acumulada (en la muestra, todo 0): va a crudo. Una respuesta vacía (las estaciones sin datos) no cuenta como error.
+  const ya = new Set(lecturas.map((l) => l.estacion_id + '|' + l.instante));
+  const conocidas = new Set(estaciones.map((e) => e.estacion_id));
+  for (const [nombre, p] of Object.entries(obj?.partes || {})) {
+    if (!nombre.startsWith('h_')) continue;
+    const id = nombre.slice(2);
+    if (!ID_OK.test(id) || !conocidas.has(id)) { sumar(descartadas, 'horario_sin_estacion'); continue; }
+    const c = parte(obj, nombre);
+    if (c == null || !c.trim()) { sumar(descartadas, 'horario_vacio'); continue; }
+    let serie;
+    try { serie = JSON.parse(c); } catch { sumar(descartadas, 'horario_no_es_json'); continue; }
+    if (!Array.isArray(serie)) { sumar(descartadas, 'horario_formato_cambiado'); continue; }
+    for (const r of serie) {
+      const t = instante(r?.fecha);
+      if (t == null) { sumar(descartadas, 'horario_sin_instante'); continue; }
+      if (ya.has(id + '|' + t)) continue;            // el mismo instante ya vino en el listado
+      ya.add(id + '|' + t);
+      const crudo = {};
+      const pp = numero(r.precipitacion); if (pp != null) crudo.precipitacion = pp;
+      lecturas.push({ estacion_id: id, instante: t, tipo: 'registro', temp_c: numero(r.temperatura), hum_pct: numero(r.humedad), crudo });
+    }
+  }
   return { red: RED, estaciones, lecturas, descartadas, claves_vistas };
 }
 

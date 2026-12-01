@@ -3,8 +3,8 @@
 // Lo que guarda la ronda (estaciones-privadas/ronda.mjs):
 //   estaciones-internas/weatherlink/<día ARG>/<HHMM UTC>.jsonl   un renglón por estación: { id, leido: ISO, d: <detalle> }
 //   estaciones-internas/weatherlink/indices/<día ARG>.json       [{ id, lat, lng, tb, … }] (sólo AR; tb = −1 = inactiva)
-// ⚠ LAS CLAVES DEL DETALLE NO ESTÁN VERIFICADAS (no hay una muestra a la vista): se buscan las de CLAVES, arriba o un nivel
-// adentro, y las unidades son °F, mph, in e inHg (lo dijo local el 13/11) salvo que el valor traiga la suya escrita.
+// [1/12] Las claves y las unidades están VERIFICADAS con una muestra real (ver FORMATO, abajo): la unidad va en un campo
+// aparte (`*Unit`) y sólo con él se convierte. Las claves se buscan en CLAVES, arriba o un nivel adentro.
 // Lo que no se entiende se descarta CONTADO (sólo los nombres de las claves, nunca los valores), no se adivina.
 import { numero, numeroConUnidad, instante, enCajaAR, ID_OK, fAc, mphAms, kmhAms, inAmm, inhgAhpa, rumbo, sumar } from '../lib/comun.mjs';
 
@@ -31,13 +31,35 @@ export function valor(o, claves) {
   for (const v of Object.values(o)) if (v && typeof v === 'object' && !Array.isArray(v)) for (const k of claves) if (v[k] != null) return v[k];
   return undefined;
 }
-const unidad = (v) => (typeof v !== 'string' ? null : /inhg/i.test(v) ? 'inHg' : /(hpa|mb)\s*$/i.test(v) ? 'hPa' : /km\/?h/i.test(v) ? 'kmh'
-  : /m\/s/i.test(v) ? 'ms' : /mph/i.test(v) ? 'mph' : /°?\s*C\s*$/.test(v) ? 'C' : /°?\s*F\s*$/.test(v) ? 'F' : /mm\s*$/i.test(v) ? 'mm'
-  : /(in|")\s*$/i.test(v) ? 'in' : null);
-const temp = (v) => { const x = numeroConUnidad(v); return x == null ? null : unidad(v) === 'C' ? x : fAc(x); };
-const vel = (v) => { const x = numeroConUnidad(v); const u = unidad(v); return x == null ? null : u === 'ms' ? x : u === 'kmh' ? kmhAms(x) : mphAms(x); };
-const pres = (v) => { const x = numeroConUnidad(v); return x == null ? null : unidad(v) === 'hPa' || x > 100 ? x : inhgAhpa(x); };
-const lluvia = (v) => { const x = numeroConUnidad(v); return x == null ? null : unidad(v) === 'mm' ? x : inAmm(x); };
+/* [1/12 · VERIFICADO con la muestra real] hn-cortex docs/estaciones-weatherlink-muestra-2026-11-26.jsonl (3 renglones de
+   2026-11-26/0011.jsonl, identidad tachada): el valor viene SIN unidad («temperature":"60») y la unidad, en un campo APARTE
+   («temperatureUnit":"&deg;F», «windSpeedUnit":"mph», «barometerUnit":"in Hg», «rainUnit":"in»); la humedad, en % sin campo;
+   el instante, `lastTimestamp` (epoch en segundos). Regla: se convierte SÓLO con ese campo y contra una lista CERRADA de
+   unidades; sin el campo, o con una unidad que no está en la lista, el valor va a `crudo` y la columna queda NULL. */
+export const FORMATO = Object.freeze({ verificado: true, muestra: 'hn-cortex/docs/estaciones-weatherlink-muestra-2026-11-26.jsonl' });
+export const CAMPO_UNIDAD = { temp: 'temperatureUnit', viento: 'windSpeedUnit', racha: 'windSpeedUnit', presion: 'barometerUnit', lluvia_dia: 'rainUnit' };
+/* la unidad escrita → una de la lista cerrada (null = no está en la lista) */
+export function unidadDe(u) {
+  if (typeof u !== 'string') return null;
+  const s = u.replace(/&deg;?/gi, '°').replace(/\s+/g, '').toLowerCase();
+  return ({ '°f': 'F', 'f': 'F', '°c': 'C', 'c': 'C', 'mph': 'mph', 'km/h': 'kmh', 'kmh': 'kmh', 'm/s': 'ms', 'inhg': 'inHg', 'hpa': 'hPa',
+    'mb': 'hPa', 'in': 'in', 'mm': 'mm' })[s] ?? null;
+}
+const CONVERTIR = {
+  temp: { F: fAc, C: (x) => x },
+  viento: { mph: mphAms, kmh: kmhAms, ms: (x) => x },
+  presion: { inHg: inhgAhpa, hPa: (x) => x },
+  lluvia_dia: { in: inAmm, mm: (x) => x },
+};
+CONVERTIR.racha = CONVERTIR.viento;
+/** El valor de la variable `v` en la unidad de la base, o null (y el crudo anotado si había valor sin unidad válida). */
+function convertido(d, v, crudo) {
+  const x = numeroConUnidad(valor(d, CLAVES[v]));
+  if (x == null) return null;
+  const f = CONVERTIR[v][unidadDe(d[CAMPO_UNIDAD[v]])];
+  if (!f) { crudo[v] = x; return null; }
+  return f(x);
+}
 
 /** El índice de los días de la ventana → Map(id → { lat, lon, tb }) (el día más nuevo manda). */
 export async function contexto({ almacen, dias }) {
@@ -92,10 +114,11 @@ export function leer(obj, ctx = {}) {
     }
     const n = valor(d, CLAVES.nombre);
     if (typeof n === 'string' && n.trim()) nombres.set(id, n.trim().slice(0, 80));
+    const crudo = {};
     lecturas.push({ estacion_id: id, instante: t, tipo: 'instantanea',
-      temp_c: temp(valor(d, CLAVES.temp)), hum_pct: numeroConUnidad(valor(d, CLAVES.hum)),
-      viento_ms: vel(valor(d, CLAVES.viento)), racha_ms: vel(valor(d, CLAVES.racha)), viento_dir_gr: rumbo(valor(d, CLAVES.dir)),
-      presion_hpa: pres(valor(d, CLAVES.presion)), lluvia_dia_mm: lluvia(valor(d, CLAVES.lluvia_dia)), crudo: {} });
+      temp_c: convertido(d, 'temp', crudo), hum_pct: numeroConUnidad(valor(d, CLAVES.hum)),
+      viento_ms: convertido(d, 'viento', crudo), racha_ms: convertido(d, 'racha', crudo), viento_dir_gr: rumbo(valor(d, CLAVES.dir)),
+      presion_hpa: convertido(d, 'presion', crudo), lluvia_dia_mm: convertido(d, 'lluvia_dia', crudo), crudo });
   }
   const ids = new Set([...indice.keys(), ...vistas]);
   const estaciones = [...ids].sort().map((id) => {
@@ -108,4 +131,4 @@ export function leer(obj, ctx = {}) {
   return { red: RED, estaciones, lecturas, descartadas, claves_vistas };
 }
 
-export default { id: 'weatherlink', red: RED, ext: /\.jsonl$/, abrir, contexto, leer };
+export default { id: 'weatherlink', red: RED, ext: /\.jsonl$/, abrir, contexto, leer, FORMATO, unidadDe };
