@@ -9,7 +9,18 @@ import {
   urlTiempos, urlTesela, parsearTiempos, partesTiempo, tiempoMs, isoTiempo, teselasCaja, motivoTeselaMala,
 } from './slider.mjs';
 
+import { conReintento } from './precocido.mjs';
+
 export const RAIZ = 'gremlin';
+// [r78] R2 tiene caídas cortas (500/503): sin reintento, UNA escritura fallida ponía la corrida en rojo y mandaba
+// un mail de GitHub (10 mails nov-dic). Cada operación del almacén se reintenta como en el precocido
+// (0,5 · 1,5 · 4 s, sólo 5xx o red; un 4xx no). Si falla las 4 veces, la corrida sigue saliendo en rojo.
+export const conAlmacenReintento = (alm, { esperar, log }) => {
+  if (!alm) return alm;
+  const op = { esperar, log: (l) => log(String(l).replace(/^precocido:/, 'gremlin:')) };
+  const envolver = (m) => (typeof alm[m] === 'function' ? { [m]: (...a) => conReintento(() => alm[m](...a), op) } : {});
+  return { ...alm, ...envolver('leer'), ...envolver('escribir'), ...envolver('borrar'), ...envolver('listar') };
+};
 export const VENTANA_H = 18;            // SLIDER guarda ~17 h: más atrás no se pide nada
 export const TOPE_DEFECTO = 60;         // pedidos por corrida (latest_times incluido)
 export const TOPE_MIN = 1 + 9;          // con menos, un tiempo entero no entra nunca
@@ -84,6 +95,7 @@ export async function correr({
     log('gremlin: llave apagada (GREMLIN_ON no vale «si»): no hago nada');
     return { ...res, estado: 'apagado' };
   }
+  almacen = conAlmacenReintento(almacen, { esperar, log });
   const maxPedidos = acotarTope(tope);
   const pedir = async (url) => {
     if (res.pedidos > 0 && pausaMs > 0) await esperar(pausaMs);
