@@ -324,6 +324,27 @@ test('[311b] PNG de verdad: un IDAT corrupto con el mismo largo e IEND, o un CRC
   assert.equal(await alm.leer(C.claveTesela(T, { fila: 6, col: 5 })), null);
 });
 
+test('[r78] un 500/503 pasajero de R2 se reintenta: la corrida termina bien (antes: rojo y mail de GitHub)', async () => {
+  const alm = nuevo();
+  const vistas = new Map();
+  const fallaUnaVez = (k) => { const n = (vistas.get(k) || 0) + 1; vistas.set(k, n); return n === 1; };
+  const pasajero = { ...alm, escribir: async (k, ...a) => { if (fallaUnaVez(k)) throw new Error(k.endsWith('.png') ? 'R2 escribir: HTTP 500' : 'R2 escribir: HTTP 503'); return alm.escribir(k, ...a); } };
+  const lineas = [];
+  const r = await correr({ almacen: pasajero, fetchFn: sliderFalso({ tiempos: [T] }).fetchFn, log: (x) => lineas.push(x) });
+  assert.equal(r.completos, 1);
+  assert.equal((await alm.listar('gremlin/')).filter((k) => k.endsWith('.png')).length, ARGENTINA.length);
+  assert.equal((await leerJ(alm, C.claveSobre(T))).estado, 'completo');
+  assert.ok(lineas.includes('gremlin: reintento:almacen http 500 (2/4)'));
+});
+
+test('[r78] un 403 de R2 NO se reintenta (es la llave, no una caída)', async () => {
+  const alm = nuevo();
+  let n = 0;
+  const prohibido = { ...alm, escribir: async () => { n++; throw new Error('R2 escribir: HTTP 403'); } };
+  await assert.rejects(correr({ almacen: prohibido, fetchFn: sliderFalso({ tiempos: [T] }).fetchFn }), /HTTP 403/);
+  assert.equal(n, 1);
+});
+
 test('[311b] una corrida que se corta a mitad (R2 falla después de 4 teselas): la siguiente baja sólo las 5 que faltan', async () => {
   const alm = nuevo();
   let pngs = 0;
