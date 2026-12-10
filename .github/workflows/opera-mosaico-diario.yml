@@ -43,8 +43,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: opera-mosaico
+          sparse-checkout: |
+            opera-mosaico
+            .github/actions
           persist-credentials: false
+      - uses: ./.github/actions/earthdata-token   # llave de Earthdata vigente (las del secreto vencen a los 60 días)
+        with: { usuario: '${{ secrets.EARTHDATA_USERNAME }}', clave: '${{ secrets.EARTHDATA_PASSWORD }}' }
       - uses: actions/checkout@v4
         with:
           repository: hernan1015/hn-agro
@@ -87,7 +91,7 @@ jobs:
       - name: Bajar de la NASA (de a 2, .part y renombre)
         if: steps.dec.outputs.hay == 'si'
         env:
-          EARTHDATA_TOKEN: ${{ secrets.EARTHDATA_TOKEN }}
+          EARTHDATA_TOKEN: ${{ env.EARTHDATA_TOKEN_FRESCA || secrets.EARTHDATA_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p crudo

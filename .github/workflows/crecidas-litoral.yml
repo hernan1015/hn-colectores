@@ -41,6 +41,8 @@ jobs:
           sparse-checkout: |
             rayos-hora/lib
             crecidas-litoral
+      - uses: ./.github/actions/earthdata-token   # llave de Earthdata vigente (las del secreto vencen a los 60 días)
+        with: { usuario: '${{ secrets.EARTHDATA_USERNAME }}', clave: '${{ secrets.EARTHDATA_PASSWORD }}' }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -62,7 +64,7 @@ jobs:
           LITORAL_TRABAJO: ${{ runner.temp }}/litoral-trabajo
           LITORAL_OPERA_CACHE: _opera
           LITORAL_FORZAR: ${{ github.event_name == 'workflow_dispatch' && inputs.forzar || 'no' }}
-          EARTHDATA_TOKEN: ${{ secrets.EARTHDATA_TOKEN }}
+          EARTHDATA_TOKEN: ${{ env.EARTHDATA_TOKEN_FRESCA || secrets.EARTHDATA_TOKEN }}
         run: python -I crecidas-litoral/litoral.py
       - name: Subir (primero las teselas, después el índice; borrado diferido)
         env:

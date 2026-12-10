@@ -19,12 +19,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/earthdata-token   # llave de Earthdata vigente (las del secreto vencen a los 60 días)
+        with: { usuario: '${{ secrets.EARTHDATA_USERNAME }}', clave: '${{ secrets.EARTHDATA_PASSWORD }}' }
       - run: pip install -q requests
       - name: Colectar
         env:
           GH_TOKEN: ${{ secrets.RADAR_TOKEN }}        # permiso SÓLO para escribir en hn-radar (privado)
           GH_REPO: hernan1015/hn-radar               # los datos se guardan en el repo PRIVADO; acá no queda nada
-          EARTHDATA_TOKEN: ${{ secrets.EARTHDATA_TOKEN }}
+          EARTHDATA_TOKEN: ${{ env.EARTHDATA_TOKEN_FRESCA || secrets.EARTHDATA_TOKEN }}
           DESDE: ${{ inputs.desde }}
           HASTA: ${{ inputs.hasta }}
         run: python3 imerg_late.py
