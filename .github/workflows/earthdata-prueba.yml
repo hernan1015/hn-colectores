@@ -1,0 +1,21 @@
+# HN AGRO · prueba a mano de la llave fresca de Earthdata (no imprime la llave).
+name: earthdata-prueba
+on: { workflow_dispatch: {} }
+permissions: { contents: read }
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/earthdata-token
+        with: { usuario: '${{ secrets.EARTHDATA_USERNAME }}', clave: '${{ secrets.EARTHDATA_PASSWORD }}' }
+      - name: ¿La acepta la NASA?
+        env:
+          TK: ${{ env.EARTHDATA_TOKEN_FRESCA || secrets.EARTHDATA_TOKEN }}
+          FRESCA: ${{ env.EARTHDATA_TOKEN_FRESCA != '' }}
+        run: |
+          echo "llave fresca: $FRESCA"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TK" "https://urs.earthdata.nasa.gov/api/users/tokens")
+          echo "tokens API: $code"
+          code2=$(curl -s -o /dev/null -w '%{http_code}' -L -H "Authorization: Bearer $TK" "https://cmr.earthdata.nasa.gov/search/granules.json?collection_concept_id=C3480440870-NSIDC_CPRD&page_size=1")
+          echo "CMR: $code2"

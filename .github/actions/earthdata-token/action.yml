@@ -1,0 +1,30 @@
+# HN AGRO · llave de Earthdata fresca en cada corrida (10/12/2026).
+# Las llaves de Earthdata vencen a los 60 días: el 08/12 venció la del secreto EARTHDATA_TOKEN y se cayeron
+# SMAP, IMERG, inundación, OPERA y crecidas. Este paso pide a Earthdata una llave vigente con el usuario y
+# la contraseña (secretos EARTHDATA_USERNAME / EARTHDATA_PASSWORD) y la deja en env.EARTHDATA_TOKEN_FRESCA,
+# enmascarada. Si falla, no corta: los pasos siguen con el secreto EARTHDATA_TOKEN de siempre.
+name: earthdata-token
+description: Pide a Earthdata una llave vigente y la deja en env.EARTHDATA_TOKEN_FRESCA (enmascarada)
+inputs:
+  usuario: { required: true }
+  clave: { required: true }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ED_U: ${{ inputs.usuario }}
+        ED_P: ${{ inputs.clave }}
+      run: |
+        set +e
+        [ -z "$ED_U" ] || [ -z "$ED_P" ] && { echo "::warning::sin usuario/clave de Earthdata: sigue con el secreto"; exit 0; }
+        r=$(curl -sS --max-time 60 -u "$ED_U:$ED_P" -X POST https://urs.earthdata.nasa.gov/api/users/find_or_create_token)
+        tk=$(printf '%s' "$r" | jq -r '.access_token // empty' 2>/dev/null)
+        if [ -z "$tk" ]; then
+          echo "::warning::Earthdata no dio llave nueva (respuesta sin access_token): sigue con el secreto"
+          exit 0
+        fi
+        echo "::add-mask::$tk"
+        vence=$(printf '%s' "$r" | jq -r '.expiration_date // "?"')
+        echo "EARTHDATA_TOKEN_FRESCA=$tk" >> "$GITHUB_ENV"
+        echo "Llave de Earthdata vigente (vence $vence)."
