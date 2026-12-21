@@ -57,3 +57,14 @@ Ninguno nuevo: `SATCHI_SMTP_HOST/PORT/USER/PASS`, `SATCHI_SMTP_FROM` (opcional) 
   filas. Weathercloud tampoco: el parseo no la guarda en la base.
 - **El dead-man externo (healthchecks.io):** fuera; es una cuenta nueva y lo decide el maker (pregunta 1 del Paso 0).
 - **Umbral del SIPAN:** el Paso 0 proponía 7 h; el pedido dice «6 h o 3 rondas», y con rondas de 6 h quedan 18 h.
+
+## La cadena (21/12, pedido de local 1332, opción A)
+
+En hn-colectores GitHub larga los `schedule` unas 5 o 6 veces por **día**, tenga el cron que tenga: el 20/12, vigia-satchi (cada 15 min) y granizo-frescura (cada 20) corrieron 6 veces cada uno, y el vigía no tuvo ninguna corrida programada desde que se instaló. Por eso el vigía funciona igual que el colector de estaciones:
+
+- Cada corrida **real** (la programada, la de la cadena o la que se larga a mano en `real`) evalúa, guarda el estado, espera el próximo :26 o :56 y se **relanza** con `gh workflow run … -f modo=real`. Usa el GITHUB_TOKEN con `actions: write`, como el colector.
+- La corrida **seca** va en otro grupo de concurrencia (`vigia-estaciones-seco`) y **no se relanza**. Así, una prueba a mano no reemplaza la corrida pendiente de la cadena y no abre una segunda cadena.
+- El cron `26,56` queda de respaldo: si la cadena se corta, la retoma la primera programada que salga. Si pasa mucho sin corrida, avisa el latido de doctor-latido, en hn-agro.
+- **Apagado:** la variable `VIGIA_ESTACIONES_ON = 'no'` corta también la cadena.
+- **Minutos:** unos 30 por corrida, casi todo de espera. El repo es público, así que no se cobran.
+- **Para instalarlo:** copiar `vigia-estaciones.workflow.yml.txt` sobre `.github/workflows/vigia-estaciones.yml` y largar una corrida a mano en `real` para arrancar la cadena.
