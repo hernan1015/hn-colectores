@@ -16,8 +16,12 @@
 // EL DÍA (= el release `granizo-AAAA-MM-DD`): el día ARGENTINO del scan (o del pedido, si no hay scan), como el radar.
 // SALTEAR LA CACHÉ VENCIDA (147a, decisión de local): la red de Netlify guarda la buena «durable» con
 //   stale-while-revalidate y el 13/11 21:54 sirvió un scan de 34 min (age 958, ttl=-358). El pedido lleva `&_t=<turno de
-//   10 min UTC>`: granizo no declara Netlify-Vary, así que la clave de la red es la URL entera y cada turno es una copia
-//   nueva (un cálculo por turno, ~144 por día; un reintento en el mismo turno reusa la copia). satchi-publico arma `q` sólo
+//   5 min UTC>`: granizo no declara Netlify-Vary, así que la clave de la red es la URL entera y cada turno es una copia
+//   nueva (un cálculo por turno, ~288 por día; un reintento en el mismo turno reusa la copia).
+// CADA 5 MIN (granizo-huecos, 21/12): el pedido y el scan tenían el MISMO período (10 min) y granizo sólo da el ÚLTIMO
+//   scan, con ~17 min de atraso que va y viene: dos pedidos seguidos traían el mismo scan y el siguiente salteaba uno,
+//   perdido para siempre (20/12: 133 de 144). Con dos pedidos por scan, cada scan queda a tiro de dos pedidos. Por eso el
+//   turno de `_t` es de 5 min: con el de 10, el segundo pedido del turno reusaría la copia de la red del primero. satchi-publico arma `q` sólo
 //   con los parámetros que conoce (granizo no lee ninguno) y `_t` no está en PARAMS_LOTE ni en QS_CREDENCIAL: no cambia
 //   la respuesta ni la saca de la red compartida. Se guardan `age` y `cache-status` para medir.
 import zlib from 'node:zlib';
@@ -29,6 +33,7 @@ export const TOPE_BYTES = 20 * 1024 * 1024;     // la respuesta normal pesa ~0,4
 export const FORMATO = 'hn-granizo-barrido/1';
 const MIN = 60000;
 const DIEZ = 10 * MIN;
+export const TURNO_PEDIDO_MS = 5 * MIN;   // el turno de `_t` = el período del pedido (cada 5 min)
 const CABECERAS = ['date', 'age', 'cache-control', 'cache-status', 'netlify-cdn-cache-control', 'x-nf-request-id', 'content-type', 'content-length', 'retry-after'];
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/;
 
@@ -44,11 +49,12 @@ export function horaAR(ms) {
 export const diaAR = (ms) => horaAR(ms).slice(0, 10);
 export const minutoUTC = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 13);   // AAAAMMDDTHHMM
 export const turno10 = (ms) => Math.floor(ms / DIEZ) * DIEZ;
+export const turnoPedido = (ms) => Math.floor(ms / TURNO_PEDIDO_MS) * TURNO_PEDIDO_MS;
 export const PARAM_TURNO = '_t';
-/** La URL con el turno de 10 min del pedido (saltea la copia vencida de la red; ver arriba). */
+/** La URL con el turno de 5 min del pedido (saltea la copia vencida de la red; ver arriba). */
 export function conTurno(url, ms) {
   const u = new URL(url);
-  u.searchParams.set(PARAM_TURNO, minutoUTC(turno10(ms)) + 'Z');
+  u.searchParams.set(PARAM_TURNO, minutoUTC(turnoPedido(ms)) + 'Z');
   return u.toString();
 }
 

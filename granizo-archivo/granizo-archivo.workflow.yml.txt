@@ -1,7 +1,7 @@
 # HN AGRO · ARCHIVO DE BARRIDOS DE GRANIZO (147). Ver granizo-archivo/PRENDER.md.
 # Va en .github/workflows/granizo-archivo.yml (copiarlo tal cual; viene como .txt porque el token de pc-nanci no tiene
 # el permiso `workflow`, igual que rayos-hora y los vigías).
-# Cada 10 min: UN pedido a satchi-publico?que=granizo y la respuesta ENTERA (también la parcial o la falla, marcadas) a la
+# Cada 5 min (granizo-huecos, 21/12: con 10 min se perdían scans sueltos): UN pedido a satchi-publico?que=granizo y la respuesta ENTERA (también la parcial o la falla, marcadas) a la
 # release diaria `granizo-AAAA-MM-DD` de hn-radar (PRIVADO), con el RADAR_TOKEN que ya usa el colector del radar.
 # APAGADO POR DEFECTO: el schedule corre sólo si la VARIABLE del repo GRANIZO_ARCHIVO_ON vale «si».
 # A mano: Actions → granizo-archivo → Run workflow (seco = pide y mira, sin subir; real = sube).
@@ -11,7 +11,7 @@
 name: granizo-archivo
 on:
   schedule:
-    - cron: '7,17,27,37,47,57 * * * *'   # cada 10 min, lejos de la hora en punto (cuando GitHub se atrasa más)
+    - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'   # cada 5 min, lejos de la hora en punto (el disparo real es pg_cron: granizo-archivo/disparo-cada-5.sql)
   workflow_dispatch:
     inputs:
       modo:
