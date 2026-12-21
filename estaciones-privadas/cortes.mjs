@@ -37,10 +37,30 @@ export function marcaNueva(prev, resultado, ahoraIso) {
     if (!seguidos) return { marca: { seguidos: 0 }, escribir: false };
     return { marca: { seguidos: 0, actualizado: ahoraIso, ...(seguidos >= SEGUIDOS_FRENA ? { levantada: ahoraIso } : {}) }, escribir: true };
   }
-  if (resultado === 'corte') return { marca: { seguidos: seguidos + 1, actualizado: ahoraIso, ultima_prueba: ahoraIso }, escribir: true };
+  if (resultado === 'corte') {
+    // [vigia-estaciones] `frenada_desde`: cuándo quedó PUESTA la marca (la 3.ª ronda seguida con corte). Se conserva mientras
+    // siga puesta: `actualizado` se mueve con cada prueba fallida (cada 6 h) y no sirve para «puesta hace más de 12 h».
+    // Una marca vieja (de antes de este campo) toma su `actualizado`, que es lo más viejo que se sabe.
+    const n = seguidos + 1;
+    const desde = n < SEGUIDOS_FRENA ? null
+      : (prev && prev.frenada_desde) || (seguidos >= SEGUIDOS_FRENA ? (prev && prev.actualizado) || ahoraIso : ahoraIso);
+    return { marca: { seguidos: n, actualizado: ahoraIso, ultima_prueba: ahoraIso, ...(desde ? { frenada_desde: desde } : {}) }, escribir: true };
+  }
   // 'error': no suma un corte (no es un 403/429/5xx), pero si la red estaba frenada la prueba quedó hecha.
   if (seguidos >= SEGUIDOS_FRENA) return { marca: { ...prev, ultima_prueba: ahoraIso }, escribir: true };
   return { marca: prev || { seguidos: 0 }, escribir: false };
+}
+
+/** [vigia-estaciones] Desde cuándo está puesta una marca (ms), o null si no está puesta (seguidos < SEGUIDOS_FRENA).
+ *  NaN si está puesta y no tiene ninguna fecha: el vigía la trata como «desde hace mucho». */
+export function marcaPuestaDesde(marca) {
+  const seguidos = Number(marca && marca.seguidos);
+  if (!Number.isFinite(seguidos) || seguidos < SEGUIDOS_FRENA) return null;
+  for (const k of ['frenada_desde', 'actualizado', 'ultima_prueba']) {
+    const t = Date.parse(String(marca[k] || ''));
+    if (Number.isFinite(t)) return t;
+  }
+  return NaN;
 }
 
 /** Un error HTTP con su código (para la clase del error). */

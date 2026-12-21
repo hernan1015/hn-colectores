@@ -1,0 +1,92 @@
+// HN AGRO · vigía de estaciones · LAS CONSULTAS DE VERDAD contra PostgreSQL (PGlite), COMO el rol colector_estaciones, con el
+// esquema de producción (copias de 0075, 0110, 0147, 0147b y la 0161). Sin PGlite se saltea (HN_PGLITE, fuera del repo):
+//   HN_PGLITE=<…>/node_modules/@electric-sql/pglite node --test vigia-estaciones/test/pglite.test.mjs
+//   · Mendoza en cero 3 días con la marca puesta → las tres condiciones; WeatherLink y SIPAN sanos → nada;
+//   · las ventanas (d = 0 … 7) y el último dato salen bien de la base (y el rol ve sus redes por RLS);
+//   · el LATIDO: SIN el SQL de vigia-estaciones/sql/ el rol NO puede anotarlo (control negativo); CON el SQL, sí.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SIN_PGLITE, PGlite } from '../../estaciones-parseo/test/ayuda.mjs';
+import { conectarPglite } from '../../estaciones-parseo/lib/base.mjs';
+import { leerTodo, registrarLatido } from '../lib/lectura.mjs';
+import { evaluarAhora } from '../vigia-estaciones.mjs';
+import { r2Falso, MARCA_MENDOZA } from './escenario.mjs';
+
+const opts = { skip: SIN_PGLITE };
+const SQL = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sql', 'PROPUESTA-vigia-estaciones.sql'), 'utf8');
+const H = 3600e3;
+
+/** La base con datos relativos a now() de la base: WeatherLink (20 estaciones, sanas), Mendoza (58, en cero desde hace 69 h),
+ *  SIPAN (5 estaciones, una fila por día, renovada hace 1 h). Se carga como admin y se vuelve al rol. */
+async function base() {
+  const db = await conectarPglite({ PGlite: await PGlite() });
+  await db.pg.exec('reset role');
+  await db.pg.exec(`
+    insert into estaciones (red, estacion_id) select 'WEATHERLINK_PUB', 'w' || g from generate_series(1, 20) g;
+    insert into estaciones (red, estacion_id) select 'DACC_MZA', 'm' || g from generate_series(1, 58) g;
+    insert into estaciones (red, estacion_id) select 'INTA_SIPAN_AV', 's' || g from generate_series(1, 6) g;
+    -- una lectura por estación y por hora, 9 días (WeatherLink) y hasta hace 69 h (Mendoza)
+    insert into estaciones_lecturas (red, estacion_id, instante, temp_c, firma, leido_en)
+      select 'WEATHERLINK_PUB', 'w' || g, now() - make_interval(hours => h), 20, md5(g::text), now() - make_interval(hours => h)
+        from generate_series(1, 20) g, generate_series(0, 9 * 24) h;
+    insert into estaciones_lecturas (red, estacion_id, instante, temp_c, firma, leido_en)
+      select 'DACC_MZA', 'm' || g, now() - make_interval(hours => h), 20, md5(g::text), now() - make_interval(hours => h)
+        from generate_series(1, 58) g, generate_series(69, 9 * 24) h;
+    insert into estaciones_obs (red, estacion_id, fecha, lluvia_mm, horas_validas, leido_en, crudo)
+      select 'INTA_SIPAN_AV', 's' || g, ((now() at time zone 'UTC') - interval '3 hours')::date - d, 0, 24,
+             case when d <= 1 then now() - interval '1 hour' else now() - make_interval(days => d - 1) end, '{}'::jsonb
+        from generate_series(1, 5) g, generate_series(0, 9) d;
+    -- s6: renovada hace 1 h pero SIN horas válidas (el INTA no contestó): no cuenta como «reportó»
+    insert into estaciones_obs (red, estacion_id, fecha, lluvia_mm, horas_validas, leido_en, crudo)
+      select 'INTA_SIPAN_AV', 's6', ((now() at time zone 'UTC') - interval '3 hours')::date - d, null, 0, now() - interval '1 hour', '{}'::jsonb
+        from generate_series(0, 9) d;`);
+  await db.pg.exec('set role colector_estaciones');
+  return db;
+}
+
+test('las consultas de verdad, como el rol del colector: ventanas, último dato y Mendoza en cero', opts, async () => {
+  const db = await base();
+  const ahora = Date.parse((await db.q('select now() as n'))[0].n);
+  const l = await leerTodo({ db, almacen: null, ahoraMs: ahora });
+  assert.equal(l.base, 'ok');
+  assert.equal(l.porRed.weatherlink.datos.n24, 20);
+  assert.deepEqual(l.porRed.weatherlink.datos.serie, Array(7).fill(20));
+  assert.ok(ahora - l.porRed.weatherlink.datos.ultimoDato < 60e3);
+  assert.equal(l.porRed.mendoza.datos.n24, 0);
+  assert.deepEqual(l.porRed.mendoza.datos.serie, [0, 58, 58, 58, 58, 58, 58]);   // d = 2 (48-72 h) todavía tiene las 69-72 h
+  assert.equal(Math.round((ahora - l.porRed.mendoza.datos.ultimoDato) / H), 69);
+  assert.equal(l.porRed.sipan.datos.n24, 5);
+  assert.deepEqual(l.porRed.sipan.datos.serie, Array(7).fill(5));
+  assert.equal(l.porRed.siga.datos.n24, 0);   // sin filas: cero (y sin dato)
+  const v = await evaluarAhora({ db, almacen: r2Falso({ ahoraMs: ahora, marcas: { mendoza: MARCA_MENDOZA } }), ahoraMs: ahora });
+  const nuevas = v.dec.nuevos.map((c) => c.clave);
+  for (const k of ['sin-dato:mendoza', 'caida:mendoza', 'marca:mendoza']) assert.ok(nuevas.includes(k), k);
+  assert.ok(!nuevas.some((k) => /weatherlink|sipan|metar/.test(k)), 'las sanas no avisan: ' + nuevas.join(','));
+  await db.cerrar();
+});
+
+test('el latido: SIN el SQL el rol no lo puede anotar (control negativo); CON el SQL, sí', opts, async () => {
+  const db = await base();
+  const sin = await registrarLatido(db, { ok: true, resumen: { x: 1 } });
+  assert.equal(sin.registrado, false, 'sin la política, el rol no puede insertar vigia_estaciones');
+  await db.pg.exec('reset role');
+  // la propuesta tal cual: el bloque de la política (en su transacción) y los índices de a uno (concurrently)
+  const [bloque, resto] = SQL.split(/^commit;$/m);
+  await db.pg.exec(bloque.replace(/^begin;$/m, '') );
+  for (const s of resto.split('\n').filter((x) => /^create index/.test(x))) await db.pg.exec(s.replace(' concurrently', ''));
+  await db.pg.exec(bloque.replace(/^begin;$/m, ''));   // idempotente: dos veces no rompe
+  const pol = await db.q("select with_check from pg_policies where policyname = 'colector_estaciones_sus_procesos'");
+  assert.match(pol[0].with_check, /vigia_estaciones/);
+  assert.match(pol[0].with_check, /estaciones_parseo/, 'conserva lo que ya tenía');
+  await db.pg.exec('set role colector_estaciones');
+  assert.deepEqual(await registrarLatido(db, { ok: true, resumen: { x: 1 } }), { registrado: true });
+  await db.pg.exec('reset role');
+  const n = await db.q("select count(*)::int as n from registro_procesos where proceso = 'vigia_estaciones'");
+  assert.equal(n[0].n, 1);
+  const idx = await db.q("select indexname from pg_indexes where tablename = 'estaciones_lecturas' and indexname like 'estaciones_lecturas_red_%' order by 1");
+  assert.deepEqual(idx.map((x) => x.indexname), ['estaciones_lecturas_red_instante', 'estaciones_lecturas_red_leido']);
+  await db.cerrar();
+});
