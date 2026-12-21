@@ -12,9 +12,10 @@ import { fileURLToPath } from 'node:url';
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HAY_PG = !!process.env.HN_PGLITE && fs.existsSync(path.join(process.env.HN_PGLITE, 'dist', 'index.js'));
 const COPIAR = ['vigia-estaciones', 'estaciones-privadas', 'granizo-archivo', 'vigia', 'lib', 'estaciones-parseo', 'sipan-alto-valle'];
-const T_PURO = 'vigia-estaciones/test/vigia-estaciones.test.mjs';
+const T_PURO = ['vigia-estaciones/test/vigia-estaciones.test.mjs', 'vigia-estaciones/test/por-estacion.test.mjs'];   // [21/12] + por estación
 const T_PG = 'vigia-estaciones/test/pglite.test.mjs';
 const R = 'vigia-estaciones/lib/reglas.mjs', L = 'vigia-estaciones/lib/lectura.mjs', C = 'estaciones-privadas/cortes.mjs';
+const RD = 'vigia-estaciones/lib/redes.mjs';
 const W = 'vigia-estaciones/vigia-estaciones.workflow.yml.txt', V = 'vigia-estaciones/vigia-estaciones.mjs', S = 'vigia-estaciones/sql/PROPUESTA-vigia-estaciones.sql';
 
 // [regla · qué rompe, archivo, buscar, reemplazo, ¿necesita PGlite?]
@@ -54,6 +55,20 @@ const MUTANTES = [
   ['workflow · el turno cada hora en vez de cada 30 min', W, 't=$(( ((ahora - 1560) / 1800 + 1) * 1800 + 1560 ))', 't=$(( ((ahora - 1560) / 3600 + 1) * 3600 + 1560 ))'],
   ['base · la ventana de 12 h en vez de 24', L, 'floor(extract(epoch from (now() - instante)) / 86400)', 'floor(extract(epoch from (now() - instante)) / 43200)', true],
   ['base · SIPAN sin horas válidas cuenta', L, "and leido_en > now() - interval '24 hours' and coalesce(horas_validas, 0) > 0", "and leido_en > now() - interval '24 hours'", true],
+  // [21/12] por estación (pedido de local 1443)
+  ['estación · el umbral 240 h en vez de 24', R, 'export const CALLADA_H = 24;', 'export const CALLADA_H = 240;'],
+  ['estación · habitual con 1 día', R, 'export const ACTIVA_DIAS_MIN = 5;', 'export const ACTIVA_DIAS_MIN = 1;'],
+  ['estación · se evalúa con la red caída (un aviso por estación)', R, "!out.condiciones.some((c) => c.tipo === 'sin-dato' || c.tipo === 'caida')", 'true'],
+  ['estación · la regla apagada', R, "out.condiciones.push({ clave, tipo: 'estacion'", "void ({ clave, tipo: 'estacion'"],
+  ['estación · SIPAN sin porEstacion (la 45 vuelve a callar)', RD, 'cadenciaH: 6, marca: false, porEstacion: true', 'cadenciaH: 6, marca: false'],
+  ['estación · las claves entran en una red chica', RD, 'if (!r || r.porEstacion ||', 'if (!r ||'],
+  ['estación · el registro público lleva el id', V, 'if (m) porRed[m[1]] = (porRed[m[1]] || 0) + 1; else', 'if (false) porRed[0] = 0; else'],
+  ['estación · SIPAN: el último dato es el comienzo del día', L, 'return Number.isFinite(t) ? t + 864e5 : null;', 'return Number.isFinite(t) ? t : null;'],
+  ['workflow · sin la variable de las estaciones clave', W, '          VIGIA_ESTACIONES_CLAVE: ${{ vars.VIGIA_ESTACIONES_CLAVE }}', '          OTRA: x'],
+  ['workflow · no corre los tests por estación', W, ' vigia-estaciones/test/por-estacion.test.mjs', ''],
+  ['base · por estación, SIPAN sin horas válidas cuenta', L, "where red = any($1::text[]) and coalesce(horas_validas, 0) > 0\n   and fecha >", "where red = any($1::text[])\n   and fecha >", true],
+  ['base · por estación, cuenta filas en vez de días', L, "count(distinct floor(extract(epoch from (now() - instante)) / 86400))::int as dias, max(instante) as ultimo\n  from public.estaciones_lecturas\n where red = any", "count(*)::int as dias, max(instante) as ultimo\n  from public.estaciones_lecturas\n where red = any", true],
+  ['base · la clave no filtra por estación', L, 'where red = $1 and estacion_id = any($2::text[])', 'where red = $1 and $2::text[] is not null', true],
   ['SQL · la política no suma vigia_estaciones', S, "unnest(actual || array['vigia_estaciones'])", 'unnest(actual)', true],
 ];
 
@@ -64,7 +79,7 @@ function copia() {
   return d;
 }
 function correr(d, pg) {
-  const tests = [T_PURO, ...(pg && HAY_PG ? [T_PG] : [])];
+  const tests = [...T_PURO, ...(pg && HAY_PG ? [T_PG] : [])];
   let rojos = 0;
   for (const t of tests) {
     const r = spawnSync(process.execPath, ['--test', t], { cwd: d, encoding: 'utf8', env: { ...process.env, VIGIA_TMP: d }, timeout: 300000 });

@@ -9,6 +9,11 @@
 //                (−20 %) no avisa y dos (−40 %) sí; con 400, hacen falta más de 120 menos;
 //   · marca    → la marca de cortes de R2 (estaciones-privadas/cortes.mjs) está PUESTA hace más de MARCA_MAX_H horas.
 // Y dos globales: sin-lectura:base y sin-lectura:r2 (el vigía no pudo leer; no es «sin dato»).
+// [21/12 · pedido de local 1443: la 45 de SIPAN callada desde el 12/12 y ningún vigía lo dijo] POR ESTACIÓN, en las redes con
+// `porEstacion` y en las estaciones clave: estacion:<red>:<id> → una estación HABITUAL (dato en al menos ACTIVA_DIAS_MIN de los
+// últimos VENTANA_ESTACION_DIAS días) sin dato hace más de CALLADA_H horas. No se evalúa mientras la red entera tenga
+// sin-dato o caída (eso ya lo dice el episodio de la red; si no, llegaría un aviso por cada estación). Una estación que deja
+// de ser habitual (callada tanto que sale de la ventana) no se evalúa más: su episodio queda abierto tal cual, sin repetir.
 //
 // UN MAIL POR EPISODIO: el estado (qué episodios están abiertos y cuáles ya se avisaron) va de una corrida a la otra en la
 // caché de Actions. Un episodio se avisa UNA vez; se cierra cuando la condición falta AUSENTE_PARA_CERRAR corridas seguidas
@@ -29,6 +34,9 @@ export const RESUMEN_DESDE_HORA_AR = 9;
 export const RESUMEN_HASTA_HORA_AR = 12;
 export const AUSENTE_PARA_CERRAR = 2;
 export const DIAS_RESUMEN_GUARDADOS = 7;
+export const CALLADA_H = 24;
+export const ACTIVA_DIAS_MIN = 5;
+export const VENTANA_ESTACION_DIAS = 30;
 const H = 3600e3;
 
 export const umbralSinDatoH = (red) => Math.max(SIN_DATO_MIN_H, RONDAS_SIN_DATO * (Number(red.cadenciaH) || 1));
@@ -51,7 +59,7 @@ export function mediana(xs) {
  */
 export function evaluarRed(red, lectura, ahoraMs) {
   const out = { id: red.id, nombre: red.nombre, n24: null, mediana: null, horasSinDato: null, umbralH: umbralSinDatoH(red), marcaHoras: null,
-    condiciones: [], evaluadas: [] };
+    condiciones: [], evaluadas: [], estacionesVigiladas: null, estacionesCalladas: null };
   const d = lectura && lectura.datos;
   if (d) {
     out.n24 = Number(d.n24) || 0;
@@ -71,6 +79,23 @@ export function evaluarRed(red, lectura, ahoraMs) {
       out.condiciones.push({ clave: 'caida:' + red.id, tipo: 'caida', red: red.id,
         titulo: `${red.nombre}: ${out.n24} estaciones en 24 h (mediana ${med}, −${pct} %)`,
         detalle: `En las últimas 24 h reportaron ${out.n24} estaciones de ${red.nombre}; la mediana de los 7 días anteriores es ${med} (cae ${pct} %, el tope es ${Math.round(CAIDA_MAX * 100)} %).` });
+    }
+  }
+  const est = lectura && lectura.estaciones;
+  if (d && Array.isArray(est) && !out.condiciones.some((c) => c.tipo === 'sin-dato' || c.tipo === 'caida')) {
+    out.estacionesVigiladas = 0; out.estacionesCalladas = 0;
+    for (const e of est) {
+      if (!e || !(Number(e.dias) >= ACTIVA_DIAS_MIN)) continue;            // nunca fue habitual (o ya salió de la ventana)
+      const clave = `estacion:${red.id}:${e.id}`;
+      out.evaluadas.push(clave); out.estacionesVigiladas++;
+      if (e.ultimo != null && ahoraMs - e.ultimo <= CALLADA_H * H) continue;
+      out.estacionesCalladas++;
+      const hs = e.ultimo == null ? null : horas(ahoraMs - e.ultimo);
+      out.condiciones.push({ clave, tipo: 'estacion', red: red.id, estacion: e.id,
+        titulo: `${red.nombre}: la estación ${e.id} callada${hs == null ? '' : ' hace ' + hs + ' h'}`,
+        detalle: `La estación ${e.id} de ${red.nombre} reportó en ${e.dias} de los últimos ${VENTANA_ESTACION_DIAS} días` +
+          (e.ultimo == null ? '' : ` y su último dato es del ${fmtAR(e.ultimo)} ART (hace ${hs} h`) + `; el umbral es ${CALLADA_H} h)` +
+          '. El resto de la red sigue llegando: es esta estación o su fuente, no la ronda.' });
     }
   }
   if (red.marca && lectura && lectura.marca !== undefined) {
@@ -153,7 +178,7 @@ export function decidir({ condiciones, evaluadas, estadoPrev, ahoraMs }) {
 
 /** La línea del resumen: «WeatherLink 405 · SIGA 70 · … · Mendoza 0 ⚠». */
 export function lineaResumen(porRed, abiertas) {
-  return porRed.map((r) => `${r.nombre} ${r.n24 == null ? '¿?' : r.n24}${abiertas.some((k) => k.endsWith(':' + r.id)) ? ' ⚠' : ''}`).join(' · ');
+  return porRed.map((r) => `${r.nombre} ${r.n24 == null ? '¿?' : r.n24}${abiertas.some((k) => k.endsWith(':' + r.id) || k.startsWith('estacion:' + r.id + ':')) ? ' ⚠' : ''}`).join(' · ');
 }
 
 /** El mail de la corrida (o null si no hay nada que mandar). */
@@ -172,7 +197,8 @@ export function armarMail({ ev, dec, ahoraMs }) {
     partes.push(`· ${r.nombre}: ${r.n24 == null ? 'sin lectura' : r.n24 + ' en 24 h'}` +
       (r.mediana != null ? `, mediana 7 días ${r.mediana}` : '') +
       (r.horasSinDato != null ? `, último dato hace ${r.horasSinDato} h (umbral ${r.umbralH} h)` : '') +
-      (r.marcaHoras != null ? `, MARCA DE CORTES hace ${r.marcaHoras} h` : ''));
+      (r.marcaHoras != null ? `, MARCA DE CORTES hace ${r.marcaHoras} h` : '') +
+      (r.estacionesCalladas ? `, ${r.estacionesCalladas} de ${r.estacionesVigiladas} estaciones habituales calladas` : ''));
   }
   partes.push('', `Chequeo del ${fmtAR(ahoraMs)} ART · vigía vigia-estaciones (hn-colectores, GitHub Actions)`);
   const fecha = diaAR(ahoraMs);

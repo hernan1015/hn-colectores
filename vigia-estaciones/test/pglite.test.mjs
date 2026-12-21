@@ -90,3 +90,40 @@ test('el latido: SIN el SQL el rol no lo puede anotar (control negativo); CON el
   assert.deepEqual(idx.map((x) => x.indexname), ['estaciones_lecturas_red_instante', 'estaciones_lecturas_red_leido']);
   await db.cerrar();
 });
+
+/* [21/12 · pedido de local 1443] POR ESTACIÓN, las consultas de verdad como el rol del colector: BCP (b1 viva, b2 callada hace
+   40 h con 20 días de dato, b3 con sólo 3 días: no es habitual) y SIPAN (s7 con horas válidas hasta hace 10 días y nada
+   después: el caso de la 45; s6 renovada pero sin horas válidas no cuenta). Y una estación clave de WeatherLink. */
+test('[21/12] por estación: las consultas de verdad (BCP, SIPAN y una estación clave de WeatherLink)', opts, async () => {
+  const db = await base();
+  await db.pg.exec('reset role');
+  await db.pg.exec(`
+    insert into estaciones (red, estacion_id) values ('BCP_RT', 'b1'), ('BCP_RT', 'b2'), ('BCP_RT', 'b3'), ('INTA_SIPAN_AV', 's7');
+    insert into estaciones_lecturas (red, estacion_id, instante, temp_c, firma, leido_en)
+      select 'BCP_RT', 'b1', now() - make_interval(hours => h), 20, md5('b1' || h), now() - make_interval(hours => h) from generate_series(0, 30 * 24, 6) h;
+    insert into estaciones_lecturas (red, estacion_id, instante, temp_c, firma, leido_en)
+      select 'BCP_RT', 'b2', now() - make_interval(hours => h), 20, md5('b2' || h), now() - make_interval(hours => h) from generate_series(40, 20 * 24, 12) h;
+    insert into estaciones_lecturas (red, estacion_id, instante, temp_c, firma, leido_en)
+      select 'BCP_RT', 'b3', now() - make_interval(hours => h), 20, md5('b3' || h), now() - make_interval(hours => h) from generate_series(100, 160, 24) h;
+    insert into estaciones_obs (red, estacion_id, fecha, lluvia_mm, horas_validas, leido_en, crudo)
+      select 'INTA_SIPAN_AV', 's7', ((now() at time zone 'UTC') - interval '3 hours')::date - d, case when d >= 10 then 0 end, case when d >= 10 then 24 else 0 end,
+             now() - interval '1 hour', '{}'::jsonb from generate_series(0, 25) d;`);
+  await db.pg.exec('set role colector_estaciones');
+  const ahora = Date.parse((await db.q('select now() as n'))[0].n);
+  const l = await leerTodo({ db, almacen: null, ahoraMs: ahora, claves: { weatherlink: ['w1', 'w99'] } });
+  assert.equal(l.base, 'ok');
+  const bcp = Object.fromEntries(l.porRed.bcp.estaciones.map((e) => [e.id, e]));
+  assert.equal(bcp.b1.dias, 30); assert.ok(ahora - bcp.b1.ultimo < 60e3);
+  assert.equal(Math.round((ahora - bcp.b2.ultimo) / H), 40); assert.ok(bcp.b2.dias >= 18 && bcp.b2.dias <= 19, String(bcp.b2.dias));
+  assert.equal(bcp.b3.dias, 3);
+  const sip = Object.fromEntries(l.porRed.sipan.estaciones.map((e) => [e.id, e]));
+  assert.equal(sip.s7.dias, 16);                       // d = 10 … 25 con horas válidas
+  assert.ok(!sip.s6, 's6 no tiene horas válidas');
+  assert.ok(sip.s1.dias >= 9);
+  assert.deepEqual(l.porRed.weatherlink.estaciones.map((e) => e.id), ['w1']);   // sólo la clave (w99 no existe)
+  assert.equal(l.porRed.mendoza.estaciones, null);     // no es por estación ni tiene claves: no se consulta
+  // y las reglas: b2 y s7 calladas; b1, b3 (no habitual) y las s1-s5, no
+  const v = await evaluarAhora({ db, almacen: r2Falso({ ahoraMs: ahora }), ahoraMs: ahora });
+  const est = v.dec.nuevos.map((c) => c.clave).filter((k) => k.startsWith('estacion:')).sort();
+  assert.deepEqual(est, ['estacion:bcp:b2', 'estacion:sipan:s7']);
+});
