@@ -11,7 +11,7 @@ SIGA, INA, San Luis, EEAOC, BCP, Entre Ríos, Mendoza, SIPAN y METAR.
 
 | regla | cuándo avisa | de dónde lee |
 |---|---|---|
-| `sin-dato:<red>` | sin dato nuevo en más de max(6 h, 3 rondas): 6 h para las horarias y el METAR, 18 h para el SIPAN (cada 6 h) | `max(leido_en)` de `estaciones_lecturas` (el parseo) o de `estaciones_obs` (SIPAN); el METAR, de sus índices en R2 |
+| `sin-dato:<red>` | sin dato nuevo en más de max(6 h, 3 rondas): 6 h para las horarias y el METAR, 18 h para el SIPAN (cada 6 h) | `max(leido_en)` de `estaciones_lecturas` (el parseo); SIPAN, el fin de su último día con horas válidas en `estaciones_obs` (21/12: no `leido_en`, que el colector renueva en cada corrida); el METAR, de sus índices en R2 |
 | `caida:<red>` | estaciones de las últimas 24 h < mediana de los 7 días anteriores × 0,7, con al menos 2 estaciones menos (o cero) | estaciones distintas por ventana de 24 h (`instante`); SIPAN, por día argentino con horas válidas |
 | `marca:<red>` | la marca de cortes está puesta (≥ 3 rondas con corte) hace más de 12 h | `estaciones-internas/<red>/_cortes.json` en R2; la fecha sale del campo nuevo `frenada_desde` (cortes.mjs) |
 | `sin-lectura:base` / `sin-lectura:r2` | el vigía no pudo leer (o le falta la llave en una corrida programada) | — |
@@ -82,3 +82,15 @@ La 45 de SIPAN dejó de publicar el 12/12 a las 13:40 ART: el archivo del INTA n
 - **WeatherLink, INA y SIGA** quedan afuera, salvo sus **estaciones clave**: la variable del repo `VIGIA_ESTACIONES_CLAVE = "weatherlink:123,ina:4567"` (red:id, separadas por coma). Arranca vacía. No hace falta tocar el código, y cada red con claves suma una consulta.
 - **Privacidad:** el id de la estación va en el mail y en el estado, que está en la caché de Actions, privada. En el **registro público** y en el latido las claves van contadas por red (`estacion:sipan×1`) y se imprime `calladas=1/2`.
 - **Tests:** `test/por-estacion.test.mjs`, sin base. El de PGlite prueba las consultas de verdad con el rol del colector. El control negativo suma 13 mutantes.
+
+## SIPAN no mira `leido_en` (21/12, pedido de local 1527)
+
+El colector del SIPAN **re-escribe en cada corrida** las filas de los días anteriores, así que `leido_en` se renueva aunque el dato sea viejo o el INTA no conteste. Antes:
+- «24 h» contaba las estaciones con una fila renovada: daba **5** con una sola viva, y eso tapaba la caída de la red.
+- «el último dato» era la última corrida del colector: el **sin-dato** de SIPAN no podía saltar nunca.
+
+Ahora:
+- «24 h» = las estaciones con horas válidas en la fila de **hoy o de ayer** (fecha argentina).
+- «el último dato» = el **fin del último día** con horas válidas, sin pasar de now().
+
+Con eso, el sin-dato de SIPAN, que tiene un umbral de 18 h, salta si **hoy** no hay ninguna hora válida pasadas las 18 h ART.
