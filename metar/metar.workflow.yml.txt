@@ -6,10 +6,10 @@
 # Cada 30 min: UN pedido con las 93 estaciones juntas y las últimas 3 h (el METAR es horario y los SPECI salen cuando
 # cambia el tiempo: 30 min alcanza y deja margen al cron de GitHub, que se atrasa). Nada se guarda dos veces.
 # El registro de Actions es PÚBLICO: se imprimen sólo cantidades.
+# [21/12] SIN schedule de GitHub (informe estaciones-r2-2112, punto 3/8): lo dispara pg_cron (migración 0159, a los :12 y :42,
+# con modo=real; verificada por local el 17/11). Con los dos, corría doble (pg_cron 48 + GitHub 1-6 por día).
 name: colector-metar
 on:
-  schedule:
-    - cron: '12,42 * * * *'   # dos veces por hora, lejos de la hora en punto (el METAR de la hora llega a la API a los ~5 min)
   workflow_dispatch:
     inputs:
       modo:

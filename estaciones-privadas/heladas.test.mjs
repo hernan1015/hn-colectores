@@ -44,7 +44,12 @@ const REAL = path.join(RAIZ, '.github/workflows/estaciones-privadas.yml');
 test('el workflow real: o es todavía el viejo (sin parseo en el lazo) o es IGUAL al .txt', () => {
   const real = fs.readFileSync(REAL, 'utf8');
   if (!real.includes('parsear 2')) return;               // todavía sin copiar
-  assert.equal(real, fs.readFileSync(TXT, 'utf8'));
+  let txt = fs.readFileSync(TXT, 'utf8');
+  // [21/12] copia pendiente del respaldo cada hora: mientras el real siga con '11 */2', tiene que ser igual al .txt salvo eso
+  if (real.includes("- cron: '11 */2 * * *'")) {
+    txt = txt.replace(/^# \[21\/12\] El respaldo pasa de cada 2 h[^\n]*\n#[^\n]*\n/m, '').replace("- cron: '11 * * * *'", "- cron: '11 */2 * * *'");
+  }
+  assert.equal(real, txt);
 });
 
 test('el workflow: parseo después de CADA ronda horaria, la mini de heladas entre rondas, las dos con su llave', () => {
