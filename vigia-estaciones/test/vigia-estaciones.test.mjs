@@ -251,7 +251,8 @@ test('el workflow: cada 30 min, prendido por defecto, los secretos del granizo, 
   const t = fs.readFileSync(path.join(RAIZ, 'vigia-estaciones', 'vigia-estaciones.workflow.yml.txt'), 'utf8');
   const activo = t.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   assert.match(activo, /^\s+- cron: '26,56 \* \* \* \*'/m);
-  assert.match(activo, /vars\.VIGIA_ESTACIONES_ON != 'no'/);
+  // [21/12] la condición del TRABAJO (los pasos de la cadena también dicen != 'no': no alcanza con encontrarla en cualquier lado)
+  assert.match(activo, /^    if: \$\{\{ github\.event_name == 'workflow_dispatch' \|\| vars\.VIGIA_ESTACIONES_ON != 'no' \}\}$/m);
   for (const s of ['SATCHI_SMTP_HOST', 'SATCHI_SMTP_PORT', 'SATCHI_SMTP_USER', 'SATCHI_SMTP_PASS', 'SATCHI_VIGIA_DESTINO', 'SIPAN_PG_URL', 'R2_ACCOUNT_ID', 'R2_BUCKET']) {
     assert.match(activo, new RegExp('secrets\\.' + s + '\\b'), s);
   }
@@ -260,4 +261,32 @@ test('el workflow: cada 30 min, prendido por defecto, los secretos del granizo, 
   assert.match(activo, /actions\/cache\/save@v4/);
   assert.match(activo, /permissions:\n\s+contents: read/);
   assert.doesNotMatch(activo, /contents: write/);
+});
+
+test('[21/12] la cadena: la corrida real se relanza en el próximo :26/:56; la seca, en su grupo y sin relanzar', () => {
+  const t = fs.readFileSync(path.join(RAIZ, 'vigia-estaciones', 'vigia-estaciones.workflow.yml.txt'), 'utf8');
+  const activo = t.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.match(activo, /permissions:\n\s+contents: read\n\s+actions: write/);
+  assert.match(activo, /run: gh workflow run vigia-estaciones -R "\$GITHUB_REPOSITORY" -f modo=real/);
+  // los dos pasos nuevos: con always() (también si la evaluación falla), sólo la real y respetando el apagado
+  const pasos = activo.split(/\n      - /).filter((p) => /^name: (Esperar el próximo turno|Relanzar la cadena)/.test(p));
+  assert.equal(pasos.length, 2);
+  for (const p of pasos) assert.match(p, /if: \$\{\{ always\(\) && vars\.VIGIA_ESTACIONES_ON != 'no' && \(github\.event_name == 'schedule' \|\| inputs\.modo == 'real'\) \}\}/);
+  assert.ok(activo.indexOf('name: Esperar el próximo turno') < activo.indexOf('name: Relanzar la cadena'));
+  assert.ok(activo.indexOf('actions/cache/save@v4') < activo.indexOf('name: Relanzar la cadena'), 'el estado se guarda antes de relanzar');
+  // la seca, en otro grupo: no reemplaza la pendiente de la cadena
+  assert.match(activo, /group: vigia-estaciones-\$\{\{ \(github\.event_name == 'workflow_dispatch' && inputs\.modo != 'real'\) && 'seco' \|\| 'real' \}\}/);
+  const tope = Number((/timeout-minutes: (\d+)/.exec(activo) || [])[1]);
+  assert.ok(tope >= 35 && tope <= 60, 'tope ' + tope);
+  // la cuenta del turno, la MISMA del YAML: siempre el próximo :26 o :56, a no más de 30 min
+  const m = /t=\$\(\( \(\(ahora - (\d+)\) \/ (\d+) \+ 1\) \* (\d+) \+ (\d+) \)\)/.exec(activo);
+  assert.ok(m, 'la cuenta del turno');
+  const [, a0, p, p2, a1] = m.map(Number);
+  const turno = (ahora) => (Math.floor((ahora - a0) / p) + 1) * p2 + a1;
+  const base = Date.UTC(2026, 11, 21, 16, 0, 0) / 1000;
+  for (const [min, seg, esperado] of [[0, 0, 26], [25, 59, 26], [26, 0, 56], [26, 40, 56], [40, 0, 56], [56, 0, 86], [59, 0, 86]]) {
+    const ahora = base + min * 60 + seg, t = turno(ahora);
+    assert.equal((t - base) / 60, esperado, min + ':' + seg);
+    assert.ok(t > ahora && t - ahora <= 1800);
+  }
 });
