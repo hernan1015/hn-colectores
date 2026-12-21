@@ -4,10 +4,11 @@
 # tiene permiso «workflow», por eso viene como .txt, igual que rayos-hora y opera-mosaico). Lo prende local o el maker.
 # APAGADO POR DEFECTO: el schedule corre sólo si la VARIABLE del repo SIPAN_ON vale «si». A mano: Run workflow (seco).
 # El registro de Actions es PÚBLICO: el script imprime sólo cantidades; nada de valores, claves ni direcciones.
+# [21/12] SIN schedule de GitHub (informe estaciones-r2-2112, punto 3): lo dispara pg_cron (migración 0148, job sipan-disparo,
+# cada 6 h con modo=real). Con los dos corría 5-7 veces por día en vez de 4, contra la regla de no saturar al INTA.
+# PARA INSTALARLO: copiar este archivo a .github/workflows/sipan-alto-valle.yml (el token de pc-nanci no tiene «workflow»).
 name: colector-sipan-alto-valle
 on:
-  schedule:
-    - cron: '23 0,6,12,18 * * *'   # cada 6 h (21:23, 03:23, 09:23 y 15:23 de Argentina): el archivo trae ~40 h, sobra
   workflow_dispatch:
     inputs:
       modo:

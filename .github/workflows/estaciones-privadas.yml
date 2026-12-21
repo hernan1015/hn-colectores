@@ -3,6 +3,8 @@
 # (minuto 11) durante ~5 h y antes de terminar se relanza a sí mismo (workflow_dispatch con GITHUB_TOKEN, que sí dispara).
 # El cron queda como respaldo: si la cadena se corta, la retoma; si hay una corrida viva, la nueva espera (concurrency)
 # y al arrancar ve que la hora ya está hecha (marca en R2) y no repite la ronda.
+# [21/12] El respaldo pasa de cada 2 h a CADA HORA (informe estaciones-r2-2112, punto 5): el 18/12 el runner murió sin
+# relanzar la cadena y el cron de cada 2 h la retomó 3 h tarde. Con la marca _rondas/ ninguna hora se pide dos veces.
 # Apagado de emergencia: variable del repo ESTACIONES_PRIVADAS_ON distinta de 'si' (corta también la cadena).
 # [1/12 · A.3] Después de cada ronda horaria, el PARSEO (R2 → base, 2 h de rondas) en el mismo job: el dato llega a la base en
 # ≤ 1 h en vez de 5-6 h. Llave: la del parseo, ESTACIONES_PARSEO_ON == 'si'. El parseo-estaciones del final de la cadena sigue
@@ -12,7 +14,7 @@
 name: colector-estaciones-privadas
 on:
   schedule:
-    - cron: '11 */2 * * *'
+    - cron: '11 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
