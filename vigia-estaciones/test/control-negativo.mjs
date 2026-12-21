@@ -1,0 +1,92 @@
+// HN AGRO · vigía de estaciones · CONTROL NEGATIVO CONTADO: se rompe UNA regla por vez en una copia (carpeta temporal) y se
+// corren ahí los tests; cada mutante tiene que hacer fallar al menos uno. Antes, la copia SIN tocar tiene que pasar entera.
+// Correr desde la raíz del repo:   node vigia-estaciones/test/control-negativo.mjs
+//   (con HN_PGLITE=<…>/node_modules/@electric-sql/pglite corre también los de la base y sus mutantes; sin él, esos se saltean)
+//   VIGIA_TMP=<carpeta> para las temporales (por defecto, la del sistema).
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const HAY_PG = !!process.env.HN_PGLITE && fs.existsSync(path.join(process.env.HN_PGLITE, 'dist', 'index.js'));
+const COPIAR = ['vigia-estaciones', 'estaciones-privadas', 'granizo-archivo', 'vigia', 'lib', 'estaciones-parseo', 'sipan-alto-valle'];
+const T_PURO = 'vigia-estaciones/test/vigia-estaciones.test.mjs';
+const T_PG = 'vigia-estaciones/test/pglite.test.mjs';
+const R = 'vigia-estaciones/lib/reglas.mjs', L = 'vigia-estaciones/lib/lectura.mjs', C = 'estaciones-privadas/cortes.mjs';
+const W = 'vigia-estaciones/vigia-estaciones.workflow.yml.txt', V = 'vigia-estaciones/vigia-estaciones.mjs', S = 'vigia-estaciones/sql/PROPUESTA-vigia-estaciones.sql';
+
+// [regla · qué rompe, archivo, buscar, reemplazo, ¿necesita PGlite?]
+const MUTANTES = [
+  ['sin-dato · el umbral ×10', R, 'ahoraMs - d.ultimoDato > out.umbralH * H', 'ahoraMs - d.ultimoDato > out.umbralH * 10 * H'],
+  ['sin-dato · 1 ronda en vez de 3', R, 'export const RONDAS_SIN_DATO = 3;', 'export const RONDAS_SIN_DATO = 1;'],
+  ['sin-dato · 12 h en vez de 6', R, 'export const SIN_DATO_MIN_H = 6;', 'export const SIN_DATO_MIN_H = 12;'],
+  ['sin-dato · «nunca tuvo dato» no avisa', R, 'if (d.ultimoDato == null || ahoraMs - d.ultimoDato', 'if (d.ultimoDato != null && ahoraMs - d.ultimoDato'],
+  ['sin-dato · la regla apagada', R, "out.condiciones.push({ clave: 'sin-dato:' + red.id", "void ({ clave: 'sin-dato:' + red.id"],
+  ['caída · 50 % en vez de 30 %', R, 'export const CAIDA_MAX = 0.30;', 'export const CAIDA_MAX = 0.50;'],
+  ['caída · 1 estación alcanza', R, 'export const CAIDA_MIN_ESTACIONES = 2;', 'export const CAIDA_MIN_ESTACIONES = 1;'],
+  ['caída · a cero no avisa con poca mediana', R, ' || out.n24 === 0)) {', ')) {'],
+  ['caída · promedio en vez de mediana', R, 'return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;', 'return v.reduce((a, b) => a + b, 0) / v.length;'],
+  ['caída · la regla apagada', R, "out.condiciones.push({ clave: 'caida:' + red.id", "void ({ clave: 'caida:' + red.id"],
+  ['marca · 72 h en vez de 12', R, 'export const MARCA_MAX_H = 12;', 'export const MARCA_MAX_H = 72;'],
+  ['marca · sin fecha no avisa', R, 'if (!Number.isFinite(desde) || ahoraMs - desde', 'if (ahoraMs - desde'],
+  ['marca · la regla apagada', R, "out.condiciones.push({ clave: 'marca:' + red.id", "void ({ clave: 'marca:' + red.id"],
+  ['marca · se mide desde la última prueba', C, "for (const k of ['frenada_desde', 'actualizado', 'ultima_prueba'])", "for (const k of ['ultima_prueba', 'actualizado', 'frenada_desde'])"],
+  ['marca · cortes.mjs no conserva frenada_desde', C, '(prev && prev.frenada_desde) || ', ''],
+  ['sin-lectura · no avisa', R, "if (est !== 'ok') condiciones.push(", 'if (false) condiciones.push('],
+  ['episodio · no recuerda lo avisado (repite)', R, 'if (!ep[c.clave].avisado) nuevos.push(c);', 'nuevos.push(c);'],
+  ['episodio · cierra a la primera ausencia (flapea)', R, 'export const AUSENTE_PARA_CERRAR = 2;', 'export const AUSENTE_PARA_CERRAR = 1;'],
+  ['episodio · nunca cierra (no re-arma)', R, 'if (ausente >= AUSENTE_PARA_CERRAR) { cerrados.push(clave); continue; }', ''],
+  ['episodio · cierra lo que no pudo mirar', R, 'if (!posibles.has(clave)) { ep[clave] = p; continue; }', ''],
+  ['episodio · el estado se guarda aunque el mail no salga', V, 'const r = await enviar({ ...cfg', 'escribirEstado(dirEstado, ev.dec.estadoSiSale); const r = await enviar({ ...cfg'],
+  ['resumen · a cualquier hora', R, 'export const RESUMEN_DESDE_HORA_AR = 9;', 'export const RESUMEN_DESDE_HORA_AR = 0;'],
+  ['resumen · se repite en el día', R, 'return !(estadoPrev && estadoPrev.resumenes && estadoPrev.resumenes[diaAR(ahoraMs)]);', 'return true;'],
+  ['lectura · METAR cuenta los NIL', L, 'if (!o || o.nil) continue;', 'if (!o) continue;'],
+  ['lectura · ventanas corridas un día', L, 'if (d === 0) out[id].n24 = Number(f.n) || 0; else out[id].serie[d - 1]', 'if (d === 0) out[id].n24 = Number(f.n) || 0; else out[id].serie[d]'],
+  ['lectura · R2 lee de más (los crudos de cada ronda)', L, "if (r.marca) porRed[r.id].marca = await leerMarca(almacen, r.id);", "if (r.marca) { porRed[r.id].marca = await leerMarca(almacen, r.id); await almacen.leer('estaciones-internas/' + r.id + '/x.json'); }"],
+  ['latido · no se anota', L, "await db.q('insert into public.registro_procesos", "void ('insert into public.registro_procesos"],
+  ['workflow · cada 6 h', W, "- cron: '26,56 * * * *'", "- cron: '26 */6 * * *'"],
+  ['workflow · sin la clave del SMTP', W, '          SATCHI_SMTP_PASS: ${{ secrets.SATCHI_SMTP_PASS }}\n', ''],
+  ['workflow · apagado por defecto', W, "vars.VIGIA_ESTACIONES_ON != 'no'", "vars.VIGIA_ESTACIONES_ON == 'si'"],
+  ['base · la ventana de 12 h en vez de 24', L, 'floor(extract(epoch from (now() - instante)) / 86400)', 'floor(extract(epoch from (now() - instante)) / 43200)', true],
+  ['base · SIPAN sin horas válidas cuenta', L, "and leido_en > now() - interval '24 hours' and coalesce(horas_validas, 0) > 0", "and leido_en > now() - interval '24 hours'", true],
+  ['SQL · la política no suma vigia_estaciones', S, "unnest(actual || array['vigia_estaciones'])", 'unnest(actual)', true],
+];
+
+const base = process.env.VIGIA_TMP || os.tmpdir();
+function copia() {
+  const d = fs.mkdtempSync(path.join(base, 'cn-vigia-est-'));
+  for (const rel of COPIAR) fs.cpSync(path.join(RAIZ, rel), path.join(d, rel), { recursive: true, filter: (s) => !s.includes('node_modules') });
+  return d;
+}
+function correr(d, pg) {
+  const tests = [T_PURO, ...(pg && HAY_PG ? [T_PG] : [])];
+  let rojos = 0;
+  for (const t of tests) {
+    const r = spawnSync(process.execPath, ['--test', t], { cwd: d, encoding: 'utf8', env: { ...process.env, VIGIA_TMP: d }, timeout: 300000 });
+    if (r.status !== 0) rojos++;
+  }
+  return rojos;
+}
+
+const limpia = copia();
+const rojosBase = correr(limpia, true);
+fs.rmSync(limpia, { recursive: true, force: true });
+if (rojosBase) { console.log(`la copia SIN tocar dio ${rojosBase} archivo(s) en rojo: no se puede medir`); process.exit(1); }
+console.log('copia sin tocar: verde' + (HAY_PG ? ' (con PGlite)' : ' (sin PGlite: los mutantes de la base se saltean)'));
+
+let muertos = 0, vivos = 0, salteados = 0;
+for (const [nombre, rel, buscar, poner, pg] of MUTANTES) {
+  if (pg && !HAY_PG) { salteados++; console.log('  · salteado (sin PGlite):', nombre); continue; }
+  const d = copia();
+  const f = path.join(d, rel);
+  const txt = fs.readFileSync(f, 'utf8');
+  if (!txt.includes(buscar)) { console.log('  ✖ el mutante no aplica (¿cambió el código?):', nombre); vivos++; fs.rmSync(d, { recursive: true, force: true }); continue; }
+  fs.writeFileSync(f, txt.replace(buscar, poner));
+  const rojos = correr(d, pg);
+  if (rojos) { muertos++; console.log('  ✔ muerto:', nombre); } else { vivos++; console.log('  ✖ VIVO:', nombre); }
+  fs.rmSync(d, { recursive: true, force: true });
+}
+console.log(`mutantes: ${muertos} muertos, ${vivos} vivos, ${salteados} salteados, de ${MUTANTES.length}`);
+process.exit(vivos ? 1 : 0);
