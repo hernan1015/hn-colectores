@@ -20,13 +20,20 @@ select red, greatest(0, floor(extract(epoch from (now() - instante)) / 86400))::
  group by 1, 2`;
 export const SQL_LECTURAS_ULTIMO = `
 select red, max(leido_en) as ultimo from public.estaciones_lecturas where red = any($1::text[]) group by red`;
-/** SIPAN (estaciones_obs, una fila por estación y DÍA argentino): «24 h» = estaciones cuya fila se renovó en las últimas
- *  24 h con alguna hora válida; la serie = estaciones con horas válidas por día argentino, de ayer a hace 7 días. */
+/** SIPAN (estaciones_obs, una fila por estación y DÍA argentino). [21/12 · pedido de local 1527] El colector RE-ESCRIBE en
+ *  cada corrida las filas de los días anteriores (`leido_en` se renueva aunque el dato sea viejo o el INTA no conteste): por
+ *  eso NADA de acá mira `leido_en`. Antes, «24 h» contaba las estaciones con una fila renovada (daba 5 con una sola viva) y
+ *  «el último dato» era la última corrida del colector (el sin-dato de SIPAN no podía saltar nunca).
+ *    d = -1 → el último dato = el FIN del último día argentino con horas válidas (sin pasar de now());
+ *    d =  0 → «24 h» = las estaciones con horas válidas en la fila de HOY o de AYER (fecha argentina);
+ *    d = 1…7 → la serie: las estaciones con horas válidas por día argentino, de ayer a hace 7 días. */
 export const SQL_OBS = `
-select red, -1 as d, max(leido_en) as ultimo, null::int as n from public.estaciones_obs where red = any($1::text[]) group by red
+select red, -1 as d, least(now(), max(((fecha + 1)::timestamp + interval '3 hours') at time zone 'UTC')) as ultimo, null::int as n
+  from public.estaciones_obs where red = any($1::text[]) and coalesce(horas_validas, 0) > 0 group by red
 union all
 select red, 0 as d, null, count(distinct estacion_id)::int from public.estaciones_obs
- where red = any($1::text[]) and leido_en > now() - interval '24 hours' and coalesce(horas_validas, 0) > 0 group by red
+ where red = any($1::text[]) and coalesce(horas_validas, 0) > 0 and fecha >= ((now() at time zone 'UTC') - interval '3 hours')::date - 1
+ group by red
 union all
 select red, (((now() at time zone 'UTC') - interval '3 hours')::date - fecha)::int as d, null, count(distinct estacion_id)::int
   from public.estaciones_obs

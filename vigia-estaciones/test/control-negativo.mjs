@@ -54,7 +54,10 @@ const MUTANTES = [
   ['workflow · la seca comparte el grupo de la cadena', W, "group: vigia-estaciones-${{ (github.event_name == 'workflow_dispatch' && inputs.modo != 'real') && 'seco' || 'real' }}", 'group: vigia-estaciones'],
   ['workflow · el turno cada hora en vez de cada 30 min', W, 't=$(( ((ahora - 1560) / 1800 + 1) * 1800 + 1560 ))', 't=$(( ((ahora - 1560) / 3600 + 1) * 3600 + 1560 ))'],
   ['base · la ventana de 12 h en vez de 24', L, 'floor(extract(epoch from (now() - instante)) / 86400)', 'floor(extract(epoch from (now() - instante)) / 43200)', true],
-  ['base · SIPAN sin horas válidas cuenta', L, "and leido_en > now() - interval '24 hours' and coalesce(horas_validas, 0) > 0", "and leido_en > now() - interval '24 hours'", true],
+  ['base · SIPAN sin horas válidas cuenta', L, "where red = any($1::text[]) and coalesce(horas_validas, 0) > 0 and fecha >= ", "where red = any($1::text[]) and fecha >= ", true],
+  // [21/12 · pedido de local 1527] SIPAN no mira leido_en (el colector re-escribe las filas viejas en cada corrida)
+  ['base · SIPAN «24 h» vuelve a mirar leido_en', L, "and fecha >= ((now() at time zone 'UTC') - interval '3 hours')::date - 1\n group by red", "and leido_en > now() - interval '24 hours'\n group by red", true],
+  ['base · SIPAN «último dato» vuelve a ser leido_en', L, "least(now(), max(((fecha + 1)::timestamp + interval '3 hours') at time zone 'UTC'))", 'max(leido_en)', true],
   // [21/12] por estación (pedido de local 1443)
   ['estación · el umbral 240 h en vez de 24', R, 'export const CALLADA_H = 24;', 'export const CALLADA_H = 240;'],
   ['estación · habitual con 1 día', R, 'export const ACTIVA_DIAS_MIN = 5;', 'export const ACTIVA_DIAS_MIN = 1;'],

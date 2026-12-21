@@ -127,3 +127,39 @@ test('[21/12] por estación: las consultas de verdad (BCP, SIPAN y una estación
   const est = v.dec.nuevos.map((c) => c.clave).filter((k) => k.startsWith('estacion:')).sort();
   assert.deepEqual(est, ['estacion:bcp:b2', 'estacion:sipan:s7']);
 });
+
+/* [21/12 · pedido de local 1527] SIPAN NO MIRA leido_en: el colector re-escribe en cada corrida las filas de los días anteriores.
+   s8 = la 45: horas válidas sólo hasta hace 10 días, pero TODAS sus filas renovadas hace 1 h. Antes contaba en «24 h» (SIPAN
+   daba 5 con una sola viva) y, sola, la red nunca quedaba «sin dato». */
+async function conS8(db, soloS8) {
+  await db.pg.exec('reset role');
+  if (soloS8) await db.pg.exec("delete from estaciones_obs where red = 'INTA_SIPAN_AV'");
+  await db.pg.exec(`
+    insert into estaciones (red, estacion_id) values ('INTA_SIPAN_AV', 's8') on conflict do nothing;
+    insert into estaciones_obs (red, estacion_id, fecha, lluvia_mm, horas_validas, leido_en, crudo)
+      select 'INTA_SIPAN_AV', 's8', ((now() at time zone 'UTC') - interval '3 hours')::date - d, case when d >= 10 then 0 end,
+             case when d >= 10 then 24 else 0 end, now() - interval '1 hour', '{}'::jsonb from generate_series(0, 20) d;`);
+  await db.pg.exec('set role colector_estaciones');
+}
+
+test('[21/12] SIPAN «24 h»: una fila vieja renovada por el colector NO cuenta (s8 = la 45)', opts, async () => {
+  const db = await base();
+  await conS8(db, false);
+  const ahora = Date.parse((await db.q('select now() as n'))[0].n);
+  const l = await leerTodo({ db, almacen: null, ahoraMs: ahora });
+  assert.equal(l.porRed.sipan.datos.n24, 5);                         // s1-s5; ni s6 (sin horas) ni s8 (horas viejas)
+  assert.ok(ahora - l.porRed.sipan.datos.ultimoDato < 60e3);         // s1-s5 tienen el día de hoy: el último dato es «ahora»
+});
+
+test('[21/12] SIPAN sólo con la estación callada: «sin dato» y «24 h» en cero, aunque el colector renueve las filas', opts, async () => {
+  const db = await base();
+  await conS8(db, true);
+  const ahora = Date.parse((await db.q('select now() as n'))[0].n);
+  const l = await leerTodo({ db, almacen: null, ahoraMs: ahora });
+  assert.equal(l.porRed.sipan.datos.n24, 0);
+  const h = (ahora - l.porRed.sipan.datos.ultimoDato) / H;
+  assert.ok(h > 9 * 24 && h <= 10 * 24, String(h));                  // el fin del día de hace 10 días: entre 9 y 10 días atrás
+  const v = await evaluarAhora({ db, almacen: r2Falso({ ahoraMs: ahora }), ahoraMs: ahora });
+  const sipan = v.porRed.find((r) => r.id === 'sipan');
+  assert.ok(sipan.condiciones.some((c) => c.clave === 'sin-dato:sipan'), JSON.stringify(sipan.condiciones.map((c) => c.clave)));
+});

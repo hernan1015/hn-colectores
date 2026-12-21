@@ -5,7 +5,8 @@
 //   tabla     → de dónde sale el dato:
 //                 'lecturas' = estaciones_lecturas (el parseo de la ronda horaria; `leido_en` = la ronda que lo trajo,
 //                              y sólo se renueva cuando el contenido cambió: es «dato NUEVO», no «se leyó otra vez»);
-//                 'obs'      = estaciones_obs (SIPAN: una fila por estación y día, `leido_en` se renueva en cada corrida);
+//                 'obs'      = estaciones_obs (SIPAN: una fila por estación y día, `leido_en` se renueva en cada corrida:
+//                              por eso no se usa; se mira la fecha y las horas válidas, ver lectura.mjs);
 //                 'metar-r2' = los índices diarios de R2 (metar/AAAA/MM/DD/indice.json): el METAR no va a la base.
 //   cadenciaH → cada cuánto llega una ronda; el umbral de «sin dato» es max(6 h, 3 rondas).
 //   marca     → si tiene marca de cortes en R2 (las de estaciones-privadas/ronda.mjs).
