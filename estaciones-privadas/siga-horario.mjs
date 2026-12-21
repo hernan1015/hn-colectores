@@ -50,6 +50,19 @@ export function pedidosHorario(listado, urlDatoHorario, ahora) {
   return [...activas, ...parte].map((id) => ['h_' + id, BASE + urlDatoHorario + id]);
 }
 
+/**
+ * [21/12] Las dos URLs del SIGA que salen de `js/urlserver.js` → { estaciones, datoHorario } (null si no está).
+ * Antes vivía en ronda.mjs con la regex de la serie SIN las barras (`s*` en vez de `\s*`): no encontraba nunca la URL y
+ * desde el 1/12 las rondas daban `horario: {pedidas: 0}` (informe estaciones-r2-2112, punto 2). El test usa el archivo REAL
+ * (fixtures/siga-urlserver-2026-12-21.js), que además trae copias viejas comentadas: vale la primera, la que está viva.
+ */
+export function urlsSiga(texto) {
+  const t = String(texto || '');
+  const est = t.match(/^\s*var URL_MYSQL_ESTACION_AUTOMATICA\s*=\s*'([^']+)'/m);
+  const hor = t.match(/^\s*var URL_MYSQL_DATO_HORARIO\s*=\s*'([^']+)'/m);
+  return { estaciones: est ? est[1] : null, datoHorario: hor ? hor[1] : null };
+}
+
 /** El resumen PÚBLICO de los pedidos horarios: sólo cantidades (el log de Actions es público: nunca ids). */
 export function resumenHorario(partes) {
   const r = { pedidas: 0, con_datos: 0, vacias: 0, otras: 0 };

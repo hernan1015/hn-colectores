@@ -3,14 +3,16 @@
 // (ver hn-cortex docs/mejora-continua/PASO0-139-fuentes.md). El mail pidiendo permiso a Davis lo manda el maker.
 // Reglas del maker: de a poco y sin disfrazarse. 1 pedido cada 4 s, tandas de 2 min con 30 s de pausa. UA honesto.
 // Ante 403/429/5xx/HTML: corta la fuente en esa ronda; a la 3.ª ronda seguida con corte (marca en R2) no se pide más
-// esa fuente hasta que alguien borre la marca. Nada de rotar IPs, proxys ni UAs de navegador.
+// esa fuente; [21/12] la marca vence sola: cada 6 h, un pedido de prueba (cortes.mjs). Nada de rotar IPs, proxys ni UAs de navegador.
 // Los datos van a R2 (depósito privado, el mismo de los crudos del SIPAN). El registro de Actions es PÚBLICO: sólo
 // se imprimen cantidades, nunca nombres, ids ni coordenadas.
 import fs from 'node:fs';
 import path from 'node:path';
 import { almacenR2 } from '../sipan-alto-valle/lib/almacen.mjs';
 import { clasificar, contador } from './respuesta.mjs';
-import { pedidosHorario, resumenHorario } from './siga-horario.mjs';
+import { pedidosHorario, resumenHorario, urlsSiga } from './siga-horario.mjs';
+import { estadoMarca, marcaNueva, claseError, errorHttp } from './cortes.mjs';
+import { pedidosEntreRios } from './entrerios.mjs';
 import { tocaHelada, UN_PEDIDO } from './heladas.mjs';
 import { pedidosLluviaDiaria } from './ina-diaria.mjs';
 
@@ -35,16 +37,30 @@ function enArgentina(lat, lon) {
 const r2 = almacenR2({ cuenta: process.env.R2_ACCOUNT_ID, clave: process.env.R2_ACCESS_KEY_ID, secreto: process.env.R2_SECRET_ACCESS_KEY, deposito: process.env.R2_BUCKET });
 const esCorte = (r) => r.status === 403 || r.status === 429 || r.status >= 500 || !(r.headers.get('content-type') || '').includes('json');
 
-async function marcaCorte(fuente, hubo) {
-  const k = PREF + fuente + '/_cortes.json';
-  const prev = JSON.parse((await r2.leer(k))?.toString() || '{"seguidos":0}');
-  const nuevo = { seguidos: hubo ? prev.seguidos + 1 : 0, actualizado: ahora.toISOString() };
-  if (hubo || prev.seguidos) await r2.escribir(k, JSON.stringify(nuevo));
-  return nuevo.seguidos;
-}
-async function frenada(fuente) {
+// [21/12] La marca de cortes vence sola (cortes.mjs): con la marca puesta, cada PRUEBA_CADA_H se pide de nuevo; como el
+// pedido corta en el primer 403/429/5xx, a un servidor que sigue cortando le llega UN pedido. Si contesta bien, se levanta.
+const marcas = {}, probando = new Set();
+async function leerMarca(fuente) {
   const m = await r2.leer(PREF + fuente + '/_cortes.json');
-  return m && JSON.parse(m.toString()).seguidos >= 3;
+  if (!m) return null;
+  try { return JSON.parse(m.toString()); } catch { return null; }
+}
+/** resultado: 'ok' | 'corte' | 'error' (o true = corte, false = ok). Devuelve los cortes seguidos. */
+async function marcaCorte(fuente, resultado) {
+  const r = resultado === true ? 'corte' : resultado === false ? 'ok' : resultado;
+  const prev = fuente in marcas ? marcas[fuente] : await leerMarca(fuente);
+  const { marca, escribir } = marcaNueva(prev, r, ahora.toISOString());
+  if (escribir) await r2.escribir(PREF + fuente + '/_cortes.json', JSON.stringify(marca));
+  marcas[fuente] = marca;
+  if (probando.has(fuente)) resumen.prueba_marca = { ...resumen.prueba_marca, [fuente]: r === 'ok' ? 'levantada' : 'sigue (' + r + ')' };
+  return marca.seguidos;
+}
+/** true = esta ronda NO se le pide nada (marca puesta y todavía no toca la prueba). */
+async function frenada(fuente) {
+  marcas[fuente] = await leerMarca(fuente);
+  const est = estadoMarca(marcas[fuente], ahora.getTime());
+  if (est === 'probar') probando.add(fuente);
+  return est === 'frenada';
 }
 
 const resumen = {};
@@ -56,12 +72,13 @@ async function weathercloud() {
     const r = await fetch('https://app.weathercloud.net/map/bgdevices', { method: 'POST', body: 'user=', signal: AbortSignal.timeout(180000),
       headers: { 'User-Agent': UA, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' } });
     if (r.status === 403 || r.status === 429 || r.status >= 500) { resumen.weathercloud = 'corte ' + r.status; await marcaCorte('weathercloud', true); return; }
+    if (!r.ok) throw errorHttp(r.status);
     const j = await r.json();
     const ar = (j.devices || []).filter((d) => enArgentina(d[2], d[3]));
     await r2.escribir(`${PREF}weathercloud/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), devices: ar }));
     resumen.weathercloud = { en_argentina: ar.length, en_linea: ar.filter((d) => d[4] === 2).length };
     await marcaCorte('weathercloud', false);
-  } catch (e) { resumen.weathercloud = 'error'; }
+  } catch (e) { resumen.weathercloud = 'error ' + claseError(e); try { await marcaCorte('weathercloud', 'error'); } catch {} }
 }
 
 // ── WeatherLink: índice 1 vez por día; después una lectura por estación, de a una.
@@ -108,11 +125,12 @@ async function weatherlink() {
 let sigaDatoHorario = null;
 const REDES = [
   { id: 'siga', pedidos: async () => {
-      const cfg = await (await fetch('https://siga.inta.gob.ar/js/urlserver.js', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(60000) })).text();
-      const m = cfg.match(/^\s*var URL_MYSQL_ESTACION_AUTOMATICA\s*=\s*'([^']+)'/m);
-      if (!m) throw new Error('sin URL en urlserver.js');
-      sigaDatoHorario = (cfg.match(/^s*var URL_MYSQL_DATO_HORARIOs*=s*'([^']+)'/m) || [])[1] || null;
-      return [['estaciones', 'https://siga.inta.gob.ar/' + m[1]]];
+      const rc = await fetch('https://siga.inta.gob.ar/js/urlserver.js', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(60000) });
+      if (!rc.ok) throw errorHttp(rc.status, 'urlserver');
+      const u = urlsSiga(await rc.text());   // [21/12] con las barras: antes la serie de 10 min no se encontraba nunca
+      if (!u.estaciones) throw Object.assign(new Error('sin URL en urlserver.js'), { codigo: 'sin_url' });
+      sigaDatoHorario = u.datoHorario;
+      return [['estaciones', 'https://siga.inta.gob.ar/' + u.estaciones]];
     },
     /* [1/12] cada 3 h, la serie de 10 min de cada estación (ver siga-horario.mjs: los minutos medidos) */
     extra: (partes) => pedidosHorario(partes.estaciones && partes.estaciones.cuerpo, sigaDatoHorario, ahora),
@@ -122,16 +140,15 @@ const REDES = [
   { id: 'mendoza', pedidos: async () => [['instantaneas', 'https://agrometeo.mendoza.gov.ar/api/todas_instantaneas.json']] },
   { id: 'sanluis', pedidos: async () => [['mapa', 'https://clima.sanluis.gob.ar/InfoEstaciones.aspx']] },
   { id: 'bcp', pedidos: async () => [['mapa', 'https://info.bcp.org.ar/Estaciones/MapaG_NvoBCP.asp']] },
-  // Entre Ríos, Dirección de Hidráulica: el archivo de la consola de cada estación automática (20, pocas activas).
-  { id: 'entrerios', pedidos: async () => ['basavilbaso', 'bovril', 'ceibas', 'curuguay', 'concordia', 'feliciano', 'racedo',
-      'gualeguay', 'gualeguaychu', 'lapaz', 'larroque', 'loscharruas', 'macia', 'parana', 'sanjose', 'sansalvador',
-      'sauceluna', 'urdinarrain', 'villaparanacito', 'villaguay'].map((e) => [e, `https://www.hidraulica.gob.ar/ema/ema-${e}/downld08.txt`]) },
+  // Entre Ríos, Dirección de Hidráulica: el archivo de la consola de cada estación automática (19, pocas activas; sin
+  // `concordia`, que da 404 desde el 7/12: entrerios.mjs).
+  { id: 'entrerios', pedidos: async () => pedidosEntreRios() },
   // INA, sistema de alerta (a5): el listado de series meteorológicas (temp 53, viento 55, dirección 57, HR 58,
   // presión 60, lluvia diaria 1) y las observaciones de las últimas 6 h, de a 150 series por pedido.
   { id: 'ina', pedidos: async () => {
       const B = 'https://alerta.ina.gob.ar/a5/obs/puntual/';
       const r = await fetch(B + 'series?format=json&var_id=53,55,57,58,60,1', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(120000) });
-      if (!r.ok) throw new Error('series ' + r.status);
+      if (!r.ok) throw errorHttp(r.status, 'series');
       const j = await r.json();
       const filas = Array.isArray(j) ? j : (j.rows || j.series || []);
       const ids = filas.map((s) => s.id).filter((x) => x != null);
@@ -166,7 +183,11 @@ async function redes(soloUnPedido = false) {
       if (Object.keys(partes).length) await r2.escribir(`${PREF}${red.id}/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), partes }));
       await marcaCorte(red.id, corte);
       resumen[red.id] = corte ? 'corte' : red.resumir ? red.resumir(partes) : Object.fromEntries(Object.entries(partes).map(([k, v]) => [k, `${v.status} · ${Math.round(v.cuerpo.length / 1024)} KB`]));
-    } catch (e) { resumen[red.id] = 'error'; }
+    } catch (e) {
+      // [21/12] la clase del error (timeout / red <código> / http <NNN> / parseo…), sin URLs ni mensajes crudos: el log es público
+      resumen[red.id] = 'error ' + claseError(e);
+      try { await marcaCorte(red.id, 'error'); } catch {}
+    }
     await dormir(PASO_MS);
   }
 }
