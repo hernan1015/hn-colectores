@@ -60,7 +60,7 @@ jobs:
       - name: Dependencias (postgres, la de estaciones-parseo)
         run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
       - name: Tests del vigía (sin red)
-        run: node --test vigia-estaciones/test/vigia-estaciones.test.mjs
+        run: node --test vigia-estaciones/test/vigia-estaciones.test.mjs vigia-estaciones/test/por-estacion.test.mjs
       - name: El estado de la corrida anterior (episodios abiertos y avisados)
         uses: actions/cache/restore@v4
         with:
@@ -76,6 +76,7 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           SECO: ${{ github.event_name == 'workflow_dispatch' && inputs.modo != 'real' && '--seco' || '' }}
+          VIGIA_ESTACIONES_CLAVE: ${{ vars.VIGIA_ESTACIONES_CLAVE }}   # [21/12] opcional: «weatherlink:123,ina:4567» (lib/redes.mjs)
         run: node vigia-estaciones/vigia-estaciones.mjs evaluar --estado .vigia-estaciones-estado --salida vigia-estaciones-eval.json $SECO
       - name: Mandar el mail (la evaluación de arriba, sin leer de nuevo)
         id: mail
