@@ -11,7 +11,7 @@ import { pedirGranizo, clasificar, nombreBarrido, tagDe, horaAR, desempaquetar, 
 import { yaExiste } from '../../lib/releases.mjs';
 import { archivar } from '../lib/flujo.mjs';
 import { RE_INDICE, unirIndices } from '../lib/indice.mjs';
-import { evaluarFrescura, leerEstado, tagsAMirar, VENTANA_MIN, huecosDe, HUECOS_VENTANA_MIN } from '../lib/frescura.mjs';
+import { evaluarFrescura, leerEstado, tagsAMirar, VENTANA_MIN, huecosDe, HUECOS_VENTANA_MIN, HUECOS_MIN_AVISO, huecosAvisan, resumenDeAyer } from '../lib/frescura.mjs';
 import { evaluarAhora, ejecutarMandar } from '../vigia-frescura.mjs';
 
 const T0 = Date.parse('2026-11-13T22:23:05Z');          // 19:23 ART
@@ -69,7 +69,7 @@ test('pedirGranizo: UN pedido, User-Agent genérico, cabeceras de la lista, nunc
   const s = satchiFalso();
   const p = await pedirGranizo({ fetchFn: s.fetchFn, ahora: () => T0 });
   assert.equal(s.vistos.length, 1);
-  assert.equal(s.vistos[0].url, URL_GRANIZO + '&_t=20261113T2220Z', 'con el turno de 10 min: saltea la copia vencida de la red');
+  assert.equal(s.vistos[0].url, URL_GRANIZO + '&_t=20261113T2220Z', 'con el turno de 5 min: saltea la copia vencida de la red');
   assert.equal(p.url, s.vistos[0].url, 'el sobre guarda la URL pedida');
   assert.equal(s.vistos[0].init.headers['User-Agent'], UA);
   assert.doesNotMatch(UA, /@|info|hninge|gmail/i, 'sin mail ni nombre en el User-Agent');
@@ -79,8 +79,11 @@ test('pedirGranizo: UN pedido, User-Agent genérico, cabeceras de la lista, nunc
   const s2 = satchiFalso({ headers: { age: '958', 'cache-status': '"Netlify Durable"; hit', 'x-secreto': 'no' } });
   const p1 = await pedirGranizo({ fetchFn: s2.fetchFn, ahora: () => T0 + 6 * 60000 });
   const p2 = await pedirGranizo({ fetchFn: s2.fetchFn, ahora: () => T0 + 7 * 60000 });
-  assert.equal(p1.url, URL_GRANIZO + '&_t=20261113T2220Z');
+  // [granizo-huecos] cada 5 min: el pedido de :x2 y el de :x7 del MISMO turno de 10 min llevan _t distintos (si no, el
+  // segundo reusaría la copia de la red del primero y el pedido de más no serviría para nada)
+  assert.equal(p1.url, URL_GRANIZO + '&_t=20261113T2225Z');
   assert.equal(p2.url, URL_GRANIZO + '&_t=20261113T2230Z');
+  assert.equal((await pedirGranizo({ fetchFn: s2.fetchFn, ahora: () => T0 + 60000 })).url, URL_GRANIZO + '&_t=20261113T2220Z', 'dentro del mismo turno de 5 min, la misma URL');
   assert.deepEqual(p1.cabeceras, { age: '958', 'cache-status': '"Netlify Durable"; hit' }, 'age y cache-status, para medir la caché');
   assert.equal((await pedirGranizo({ fetchFn: s2.fetchFn, ahora: () => T0, saltearCache: false })).url, URL_GRANIZO);
   const e = await pedirGranizo({ fetchFn: satchiFalso({ error: Object.assign(new Error('x'), { name: 'TimeoutError' }) }).fetchFn });
@@ -348,23 +351,74 @@ const archivo1411 = (hasta = '9999') => TURNOS_1411.filter((t) => t.slice(0, 4) 
   return { name: `20261114T${hhmm}Z.${t.endsWith('p') ? 'parcial' : 'buena'}.json.gz`, created_at: iso(ms + 7 * 60000) };
 });
 
-test('[227] vigía: HUECOS con el archivo real del 14/11 — 13:00 sin barrido y 13:20 parcial, aunque el resto ande', () => {
+// [granizo-huecos, 21/12] el umbral: un hueco suelto ya NO manda mail (eran 18 mails del 17 al 21/12 por un archivo al
+// 92-100 %). Estos dos casos son el CONTROL NEGATIVO del pedido: con la regla vieja (un mail por hueco) fallan.
+test('[granizo-huecos] el 14/11 real (13:00 sin barrido y 13:20 parcial, sueltos): SIN mail; se ven en «huecos-sueltos»', () => {
   assert.equal(archivo1411().length, 84);
   const v = evaluarFrescura({ ahoraMs: Date.parse('2026-11-14T17:20:00Z'), barridos: archivo1411(), pedidos: [] });
-  assert.deepEqual([v.tipo, v.avisar], ['huecos', true]);
+  assert.deepEqual([v.tipo, v.avisar, v.clave], ['huecos-sueltos', false, null]);
   assert.deepEqual(v.huecos.map((h) => [h.turno_art, h.tipo]), [['13:00', 'falta'], ['13:20', 'parcial']]);   // 02:50 ya quedó afuera de las 6 h
-  assert.equal(v.clave, 'granizo-archivo-hueco-20261114T1620');
-  assert.match(v.detalle, /13:00 ART \(sin barrido\), 13:20 ART \(sólo parcial\)/);
   assert.equal(HUECOS_VENTANA_MIN, 360);
+  assert.equal(HUECOS_MIN_AVISO, 3);
+  // a la mañana, el de las 02:50 solo: tampoco
+  const m = evaluarFrescura({ ahoraMs: Date.parse('2026-11-14T06:30:00Z'), barridos: archivo1411('0620'), pedidos: [] });
+  assert.deepEqual([m.tipo, m.avisar, m.huecos.map((h) => h.turno_art)], ['huecos-sueltos', false, ['02:50']]);
 });
 
-test('[227] vigía: a la mañana avisa el de las 02:50; la clave es la del hueco MÁS NUEVO (no repite, y un hueco nuevo sí avisa)', () => {
-  const m = evaluarFrescura({ ahoraMs: Date.parse('2026-11-14T06:30:00Z'), barridos: archivo1411('0620'), pedidos: [] });
-  assert.deepEqual([m.tipo, m.huecos.map((h) => h.turno_art), m.clave], ['huecos', ['02:50'], 'granizo-archivo-hueco-20261114T0550']);
-  // una hora después, mismo hueco → misma clave (la caché de Actions no deja mandar otro mail)
-  assert.equal(evaluarFrescura({ ahoraMs: Date.parse('2026-11-14T07:30:00Z'), barridos: archivo1411('0720'), pedidos: [] }).clave, m.clave);
-  // a las 16:20Z aparece el de las 13:00 ART → clave nueva
-  assert.equal(evaluarFrescura({ ahoraMs: Date.parse('2026-11-14T16:20:00Z'), barridos: archivo1411('1610'), pedidos: [] }).clave, 'granizo-archivo-hueco-20261114T1600');
+test('[granizo-huecos] racha: 3 huecos en 6 h o 2 SEGUIDOS sí avisan; la clave es el bloque de 6 h (no un mail por hueco)', () => {
+  const h = (hhmm) => ({ turno_utc: `2026-11-14T${hhmm.slice(0, 2)}:${hhmm.slice(2)}:00.000Z` });
+  assert.equal(huecosAvisan([h('1000')]), false);
+  assert.equal(huecosAvisan([h('1000'), h('1020')]), false, 'dos sueltos: no');
+  assert.equal(huecosAvisan([h('1000'), h('1010')]), true, 'dos seguidos: sí');
+  assert.equal(huecosAvisan([h('1000'), h('1100'), h('1200')]), true, 'tres en 6 h: sí');
+  // el 14/11 real con un tercer hueco (14:00 ART = 17:00Z) → avisa
+  const sin1700 = archivo1411().filter((a) => !a.name.startsWith('20261114T1700Z'));
+  const v = evaluarFrescura({ ahoraMs: Date.parse('2026-11-14T17:20:00Z'), barridos: sin1700, pedidos: [] });
+  assert.deepEqual([v.tipo, v.avisar], ['huecos', true]);
+  assert.deepEqual(v.huecos.map((h) => h.turno_art), ['13:00', '13:20', '14:00']);
+  assert.equal(v.clave, 'granizo-archivo-huecos-20261114T1200');
+  assert.match(v.detalle, /13:00 ART \(sin barrido\), 13:20 ART \(sólo parcial\), 14:00 ART \(sin barrido\)/);
+  // dos seguidos (13:00 y 13:10 ART) → avisa
+  const seguidos = archivo1411().filter((a) => !a.name.startsWith('20261114T1610Z'));
+  const s2 = evaluarFrescura({ ahoraMs: Date.parse('2026-11-14T17:20:00Z'), barridos: seguidos, pedidos: [] });
+  assert.deepEqual([s2.tipo, s2.huecos.map((h) => h.turno_art)], ['huecos', ['13:00', '13:10', '13:20']]);
+  // un hueco nuevo en el MISMO bloque de 6 h no cambia la clave (no repite el mail); en el bloque siguiente, sí
+  const masTarde = sin1700.filter((a) => !a.name.startsWith('20261114T1710Z')).concat([{ name: '20261114T1720Z.buena.json.gz', created_at: iso(Date.parse('2026-11-14T17:27:00Z')) }]);
+  assert.equal(evaluarFrescura({ ahoraMs: Date.parse('2026-11-14T17:30:00Z'), barridos: masTarde, pedidos: [] }).clave, v.clave);
+});
+
+// el día entero: 144 turnos del 14/11 ART (03:00Z del 14 a 02:50Z del 15), menos los que se digan
+const diaEntero = (sacar = [], parciales = []) => {
+  const out = [], ini = Date.parse('2026-11-14T03:00:00Z');
+  for (let i = 0; i < 144; i++) {
+    const ms = ini + i * 600000, hhmm = iso(ms).slice(0, 16).replace(/[-:]/g, '').slice(0, 13);
+    if (sacar.includes(hhmm)) continue;
+    out.push({ name: `${hhmm}Z.${parciales.includes(hhmm) ? 'parcial' : 'buena'}.json.gz`, created_at: iso(ms + 17 * 60000) });
+  }
+  return out;
+};
+
+test('[granizo-huecos] RESUMEN diario: entre las 09:00 y las 11:59 ART, una vez por día, si ayer faltó algo', () => {
+  const ayer = diaEntero(['20261114T1600', '20261114T2050'], ['20261115T0010']);
+  // hoy completo desde las 00:00 ART hasta el turno de las 08:50 ART (11:50Z); a las 11:49 ART, hasta el de las 11:30 ART
+  const hoyHasta = (hasta) => { const o = []; for (let ms = Date.parse('2026-11-15T03:00:00Z'); ms <= Date.parse(hasta); ms += 600000) o.push({ name: iso(ms).slice(0, 16).replace(/[-:]/g, '') + 'Z.buena.json.gz', created_at: iso(ms + 17 * 60000) }); return o; };
+  const hoy = hoyHasta('2026-11-15T11:50:00Z');
+  const a9 = Date.parse('2026-11-15T12:09:00Z');   // 09:09 ART del 15
+  const v = evaluarFrescura({ ahoraMs: a9, barridos: ayer.concat(hoy), pedidos: [] });
+  assert.deepEqual([v.tipo, v.avisar, v.clave], ['resumen', true, 'granizo-archivo-resumen-2026-11-14']);
+  assert.equal(v.resumen.buenos, 141);
+  assert.deepEqual(v.resumen.faltan.map((h) => h.turno_art + ' ' + h.tipo), ['13:00 falta', '17:50 falta', '21:10 parcial']);
+  assert.match(v.asunto, /resumen del 14\/11 · 141 de 144/);
+  // la misma clave toda la mañana (la caché no deja repetir); a las 12:00 ART ya no hay resumen; a las 08:59 tampoco
+  assert.equal(evaluarFrescura({ ahoraMs: Date.parse('2026-11-15T14:49:00Z'), barridos: ayer.concat(hoyHasta('2026-11-15T14:30:00Z')), pedidos: [] }).clave, v.clave);
+  assert.equal(resumenDeAyer({ ahoraMs: Date.parse('2026-11-15T15:00:00Z'), barridos: ayer }), null);
+  assert.equal(resumenDeAyer({ ahoraMs: Date.parse('2026-11-15T11:59:00Z'), barridos: ayer }), null);
+  // día completo → sin resumen; día sin NADA guardado → sin resumen (eso fue «parado»)
+  assert.equal(resumenDeAyer({ ahoraMs: a9, barridos: diaEntero() }), null);
+  assert.equal(resumenDeAyer({ ahoraMs: a9, barridos: hoy }), null);
+  // una racha gana al resumen
+  const racha = ayer.concat(hoy.filter((a) => !/T(1000|1010)Z/.test(a.name)));
+  assert.equal(evaluarFrescura({ ahoraMs: a9, barridos: racha, pedidos: [] }).tipo, 'huecos');
 });
 
 test('[227] vigía: sin huecos → ok; lo que viene DESPUÉS del último guardado no es hueco (todavía puede llegar); los «pedido-» no cuentan', () => {

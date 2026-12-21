@@ -1,6 +1,6 @@
 # 147 · Archivo de barridos de granizo · cómo prenderlo
 
-**Qué hace.** Cada 10 min, un pedido a `satchi-publico?que=granizo&_t=<turno de 10 min UTC>`: la misma function pública que usa SATCHI, con un parámetro que saltea la copia vencida de la red (ver «La caché», abajo). La respuesta ENTERA va a la release diaria `granizo-AAAA-MM-DD` de `hernan1015/hn-radar`, que es privado. Las parciales y las fallas también se guardan, marcadas.
+**Qué hace.** Cada 5 min (desde el 21/12; antes, cada 10), un pedido a `satchi-publico?que=granizo&_t=<turno de 5 min UTC>`: la misma function pública que usa SATCHI, con un parámetro que saltea la copia vencida de la red (ver «La caché», abajo). La respuesta ENTERA va a la release diaria `granizo-AAAA-MM-DD` de `hernan1015/hn-radar`, que es privado. Las parciales y las fallas también se guardan, marcadas.
 
 Un vigía aparte avisa por mail si en 40 min no se guardó nada. Todo está apagado hasta que la variable `GRANIZO_ARCHIVO_ON` valga `si`.
 
@@ -60,9 +60,16 @@ No hace falta ningún secreto nuevo.
 
 - GitHub atrasa los `schedule`, a veces 10 a 30 min, y a veces saltea alguno.
 - **Lo atrasado no se duplica:** el nombre del asset es la hora del scan y el estado, y un nombre que ya está no se vuelve a subir. Una falla sin scan se nombra por el turno de 10 min.
-- **Lo salteado se pierde:** el endpoint sólo da el último scan. Para recuperarlo, hay que recalcularlo desde GOES-19, que es el plan del caso del 13/11. El vigía avisa si el hueco pasa de 40 min (`parado`) y también **cada turno de 10 min que quedó sin barrido bueno** entre dos guardados, en las últimas 6 h (`huecos`, 227).
+- **Lo salteado se pierde:** el endpoint sólo da el último scan. Para recuperarlo, hay que recalcularlo desde GOES-19, que es el plan del caso del 13/11. El vigía avisa si el hueco pasa de 40 min (`parado`) y también cuando hay una **racha** de turnos sin barrido bueno entre dos guardados (3 o más en 6 h, o 2 seguidos: `huecos`); los sueltos van al resumen de la mañana (`resumen`). Desde el 21/12 se pide cada 5 min para que no se pierdan.
 - `concurrency` pone las corridas en fila, así que nunca hay dos a la vez.
 - GitHub **desactiva los `schedule` de un repo público tras 60 días sin actividad.** Si el vigía avisa «parado» sin motivo, mirar eso primero.
+
+## Cada 5 min (granizo-huecos, 21/12)
+
+- **Qué pasaba:** granizo sólo da el ÚLTIMO scan, con unos 17 min de atraso (09:57 → scan 09:40). El pedido y el scan tenían el mismo período (10 min); con cualquier vaivén del atraso, dos pedidos seguidos traían el mismo scan y el siguiente salteaba uno, que se perdía para siempre. Barridos buenos: 142 el 17/12, 144 el 18 y el 19, y **133 el 20/12**.
+- **El arreglo:** dos pedidos por scan. El disparo real es el job `granizo-archivo-disparo` de pg_cron (0148), no el `schedule` de GitHub: **el cambio de horario está en `granizo-archivo/disparo-cada-5.sql`, y lo aplica local**, después de mergear esto. El `schedule` del `.txt` queda igual, por si el cron de GitHub vuelve a andar.
+- **Lo esperado:** 144 barridos buenos por día (uno por scan de 10 min), salvo los scans que NOAA no publique. Un pedido que trae un scan ya guardado no sube nada (el nombre es el scan): sólo suma una línea al índice.
+- **El costo:** unas 288 corridas de Actions por día (el repo es público, sin costo) y unos 288 cálculos de granizo-vivo en Netlify, el doble que antes.
 
 ## Qué avisa el vigía
 
@@ -74,14 +81,15 @@ Manda un mail por episodio, sin repetirlo:
 | `repite` | hubo pedidos, pero todos con un scan ya guardado | SATCHI sirve un scan viejo (la caché de la red, o granizo-vivo trabado) |
 | `fallando` | todos los barridos nuevos son falla | el endpoint: 403 apagado, 429, 5xx, `ok:false` |
 | `parciales` | hay barridos nuevos, pero ninguno bueno (parciales, o parciales y fallas) | los `faltantes` del sobre: NOAA, GLM, Open-Meteo |
-| `huecos` | (227) todo anda, pero en las últimas 6 h hay un turno de 10 min (por la hora del scan) sin barrido bueno y ya se guardó otro después: ése no llega más. El 14/11 faltaron las 02:50 y las 13:00 ART y la de las 13:20 llegó parcial, y el vigía no dijo nada. La clave es el hueco más nuevo: un mail por hueco nuevo | si es uno suelto, el cron atrasado (para un caso, se recalcula desde GOES-19); si son seguidos, Actions → granizo-archivo. ⚠ Supone el scan de disco completo cada 10 min (modo 6 de GOES-19): si NOAA cambia de modo, avisaría de más |
+| `huecos` | (227, umbral del 21/12) todo anda, pero en las últimas 6 h hay **3 o más** turnos de 10 min (por la hora del scan) sin barrido bueno, o **2 seguidos**, y ya se guardó otro después: ésos no llegan más. Un hueco suelto **no** manda mail: va al resumen diario (entre el 17 y el 21/12 hubo 18 mails, uno por hueco, con el archivo al 92-100 %). La clave es el bloque de 6 h UTC del hueco más nuevo, así que son como mucho 4 mails por día | Actions → granizo-archivo (¿corridas salteadas, el disparo de pg_cron?) y el índice del día. ⚠ Supone el scan de disco completo cada 10 min (modo 6 de GOES-19): si NOAA cambia de modo, avisaría de más |
+| `resumen` | (21/12) una vez por día, entre las 09:00 y las 11:59 ART, si AYER (día argentino) faltó algún barrido bueno: «N de 144» y la lista. Si ayer no se guardó nada, no hay resumen (eso fue `parado`). Cualquier otro aviso gana | informativo; para un caso, se recalcula desde GOES-19 |
 | `sin-lectura` | no puede leer hn-radar, también si el repo da 404 (token sin permiso) | el token o la API (como mucho un aviso por día) |
 
 ## La caché (147a)
 
 - El 13/11 a las 21:54 la red de Netlify sirvió un scan de 34 min: `age: 958` y `cache-status: "Netlify Durable"; hit; ttl=-358`. Es la buena guardada `durable` con stale-while-revalidate.
-- El pedido lleva `&_t=AAAAMMDDTHHMMZ`, con el turno de 10 min UTC.
-  - `granizo` no declara `Netlify-Vary`, así que la clave de la red es la URL entera: cada turno es una copia nueva, unos 144 cálculos por día. Un reintento en el mismo turno reusa la copia.
+- El pedido lleva `&_t=AAAAMMDDTHHMMZ`, con el turno de 5 min UTC (el mismo período del pedido; con el de 10, el pedido de :x2 y el de :x7 pedirían la misma URL y el segundo reusaría la copia del primero).
+  - `granizo` no declara `Netlify-Vary`, así que la clave de la red es la URL entera: cada turno es una copia nueva, unos 288 cálculos por día. Un reintento en el mismo turno reusa la copia.
   - `satchi-publico` arma la consulta sólo con los parámetros que conoce, y granizo no lee ninguno. `_t` no está en `PARAMS_LOTE` ni en `QS_CREDENCIAL`, así que no cambia la respuesta ni la saca de la red compartida.
 - Cada sobre guarda `age` y `cache-status`, para medir.
 
@@ -94,6 +102,6 @@ Manda un mail por episodio, sin repetirlo:
 ## Tests
 
 ```bash
-node --test granizo-archivo/test/granizo-archivo.test.mjs   # 27 tests, sin red
-node granizo-archivo/test/control-negativo.mjs              # 38 de 38 mutantes detectados
+node --test granizo-archivo/test/granizo-archivo.test.mjs   # 32 tests, sin red
+node granizo-archivo/test/control-negativo.mjs              # 50 de 50 mutantes detectados
 ```
