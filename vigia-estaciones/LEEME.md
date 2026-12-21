@@ -68,3 +68,17 @@ En hn-colectores GitHub larga los `schedule` unas 5 o 6 veces por **día**, teng
 - **Apagado:** la variable `VIGIA_ESTACIONES_ON = 'no'` corta también la cadena.
 - **Minutos:** unos 30 por corrida, casi todo de espera. El repo es público, así que no se cobran.
 - **Para instalarlo:** copiar `vigia-estaciones.workflow.yml.txt` sobre `.github/workflows/vigia-estaciones.yml` y largar una corrida a mano en `real` para arrancar la cadena.
+
+## Por estación (21/12, pedido de local 1443)
+
+La 45 de SIPAN dejó de publicar el 12/12 a las 13:40 ART: el archivo del INTA no cambia desde ahí. Ningún vigía lo dijo, porque la 40 sigue viva y el vigía miraba la red entera. Ahora, además de la red, se vigila **cada estación** de las redes chicas: **San Luis, EEAOC, BCP, Entre Ríos y SIPAN**.
+
+| Clave | Cuándo |
+|---|---|
+| `estacion:<red>:<id>` | una estación **habitual** (dato en al menos 5 de los últimos 30 días) lleva más de **24 h** callada. En SIPAN se mide por día: el último dato es el fin de su último día con horas válidas, así que la estación que reportó ayer y todavía no hoy no avisa. |
+
+- **Con la red entera caída o sin dato**, las estaciones no se evalúan: avisa el episodio de la red y no llega un mail por cada estación. Sus episodios quedan como estaban.
+- **Una estación callada tanto tiempo que ya no es habitual**, es decir con menos de 5 días de dato en 30, deja de evaluarse. Su episodio queda abierto, sin repetirse.
+- **WeatherLink, INA y SIGA** quedan afuera, salvo sus **estaciones clave**: la variable del repo `VIGIA_ESTACIONES_CLAVE = "weatherlink:123,ina:4567"` (red:id, separadas por coma). Arranca vacía. No hace falta tocar el código, y cada red con claves suma una consulta.
+- **Privacidad:** el id de la estación va en el mail y en el estado, que está en la caché de Actions, privada. En el **registro público** y en el latido las claves van contadas por red (`estacion:sipan×1`) y se imprime `calladas=1/2`.
+- **Tests:** `test/por-estacion.test.mjs`, sin base. El de PGlite prueba las consultas de verdad con el rol del colector. El control negativo suma 13 mutantes.

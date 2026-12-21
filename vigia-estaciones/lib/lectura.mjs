@@ -1,11 +1,12 @@
 // HN AGRO · vigía de estaciones · LA LECTURA (sólo lectura, salvo el latido). USO INTERNO.
 // La base: el MISMO rol de los colectores (colector_estaciones, secreto SIPAN_PG_URL, vía estaciones-parseo/lib/base.mjs con
-// sus defensas). Ese rol ve sus redes por RLS (0147b + 0161): estaciones_lecturas y estaciones_obs. Tres consultas en total.
+// sus defensas). Ese rol ve sus redes por RLS (0147b + 0161): estaciones_lecturas y estaciones_obs. Cinco consultas (las 3 de la red y las 2 por estación), más una por red grande con estaciones clave.
 // R2: el MISMO depósito privado de la ronda (R2_*): las marcas `estaciones-internas/<red>/_cortes.json` y los índices del
 // METAR `metar/AAAA/MM/DD/indice.json` (9 días UTC). Como mucho 8 + 9 = 17 lecturas a R2, ningún pedido a las redes.
 // Las ventanas se miden con el reloj de la BASE (now()) en la base y con `ahoraMs` en R2 (la diferencia es de segundos).
 // Nada de lo que se lee se imprime: sólo cantidades por red.
 import { REDES } from './redes.mjs';
+import { VENTANA_ESTACION_DIAS } from './reglas.mjs';
 
 const DIA = 864e5;
 export const VENTANAS = 8;   // d = 0 (las últimas 24 h) y d = 1..7 (la serie de la mediana)
@@ -33,11 +34,33 @@ select red, (((now() at time zone 'UTC') - interval '3 hours')::date - fecha)::i
    and fecha between ((now() at time zone 'UTC') - interval '3 hours')::date - 7 and ((now() at time zone 'UTC') - interval '3 hours')::date - 1
  group by 1, 2`;
 
+/** [21/12] POR ESTACIÓN (reglas.mjs: estacion:<red>:<id>): en cuántos días de los últimos VENTANA_ESTACION_DIAS reportó cada
+ *  estación y su último instante. Las redes chicas enteras ($1) y, aparte, las estaciones clave ($1 = red, $2 = ids). */
+export const SQL_ESTACIONES_LECTURAS = `
+select red, estacion_id, count(distinct floor(extract(epoch from (now() - instante)) / 86400))::int as dias, max(instante) as ultimo
+  from public.estaciones_lecturas
+ where red = any($1::text[]) and instante > now() - interval '${VENTANA_ESTACION_DIAS} days' and instante <= now() + interval '1 hour'
+ group by 1, 2`;
+export const SQL_ESTACIONES_CLAVE = `
+select red, estacion_id, count(distinct floor(extract(epoch from (now() - instante)) / 86400))::int as dias, max(instante) as ultimo
+  from public.estaciones_lecturas
+ where red = $1 and estacion_id = any($2::text[]) and instante > now() - interval '${VENTANA_ESTACION_DIAS} days' and instante <= now() + interval '1 hour'
+ group by 1, 2`;
+/** SIPAN (una fila por estación y día argentino): los días con horas válidas y el ÚLTIMO de esos días (su fin, 24 h ART, es
+ *  «el último dato»: con el día de hoy o el de ayer no pasan 24 h). */
+export const SQL_ESTACIONES_OBS = `
+select red, estacion_id, count(distinct fecha)::int as dias, to_char(max(fecha), 'YYYY-MM-DD') as ultimo_dia
+  from public.estaciones_obs
+ where red = any($1::text[]) and coalesce(horas_validas, 0) > 0
+   and fecha > ((now() at time zone 'UTC') - interval '3 hours')::date - ${VENTANA_ESTACION_DIAS}
+ group by 1, 2`;
+const finDiaAR = (dia) => { const t = Date.parse(String(dia || '') + 'T03:00:00Z'); return Number.isFinite(t) ? t + 864e5 : null; };
+
 const msDe = (v) => (v == null ? null : (v instanceof Date ? v.getTime() : Date.parse(String(v))));
 const datosVacios = () => ({ ultimoDato: null, n24: 0, serie: Array(VENTANAS - 1).fill(0) });
 
-async function leerBase(db, redes) {
-  const out = {};
+async function leerBase(db, redes, claves = {}) {
+  const out = {}, est = {};
   const lect = redes.filter((r) => r.tabla === 'lecturas'), obs = redes.filter((r) => r.tabla === 'obs');
   for (const r of [...lect, ...obs]) out[r.id] = datosVacios();
   const porRed = Object.fromEntries([...lect, ...obs].map((r) => [r.red, r.id]));
@@ -61,7 +84,21 @@ async function leerBase(db, redes) {
       else if (d >= 1 && d < VENTANAS) out[id].serie[d - 1] = Number(f.n) || 0;
     }
   }
-  return out;
+  // [21/12] por estación: las redes chicas (porEstacion) y las estaciones clave de las grandes
+  const estacion = (id, f, ultimo) => (est[id] = est[id] || []).push({ id: String(f.estacion_id), dias: Number(f.dias) || 0, ultimo });
+  const peL = lect.filter((r) => r.porEstacion), peO = obs.filter((r) => r.porEstacion);
+  for (const r of [...peL, ...peO]) est[r.id] = [];
+  if (peL.length) for (const f of await db.q(SQL_ESTACIONES_LECTURAS, [peL.map((r) => r.red)], 'vigia_estaciones')) {
+    const id = porRed[f.red]; if (id) estacion(id, f, msDe(f.ultimo));
+  }
+  if (peO.length) for (const f of await db.q(SQL_ESTACIONES_OBS, [peO.map((r) => r.red)], 'vigia_estaciones_obs')) {
+    const id = porRed[f.red]; if (id) estacion(id, f, finDiaAR(f.ultimo_dia));
+  }
+  for (const r of lect.filter((x) => !x.porEstacion && (claves[x.id] || []).length)) {
+    est[r.id] = [];
+    for (const f of await db.q(SQL_ESTACIONES_CLAVE, [r.red, claves[r.id]], 'vigia_estaciones_clave')) estacion(r.id, f, msDe(f.ultimo));
+  }
+  return { out, est };
 }
 
 /** El METAR desde sus índices diarios de R2: las estaciones con parte (no NIL) por ventana de 24 h y el último parte. */
@@ -99,13 +136,14 @@ const codigo = (e) => String((e && (e.codigo || e.code || e.message)) || 'error'
  * Todo lo de una corrida. db / almacen pueden ser null (sin la llave): esa parte queda sin intentar (null), no en error.
  * Devuelve { base: 'ok' | 'error <código>' | null, r2: idem, porRed: { id: { datos, marca } } }.
  */
-export async function leerTodo({ db, almacen, ahoraMs, redes = REDES }) {
-  const porRed = Object.fromEntries(redes.map((r) => [r.id, { datos: null, marca: undefined }]));
+export async function leerTodo({ db, almacen, ahoraMs, redes = REDES, claves = {} }) {
+  const porRed = Object.fromEntries(redes.map((r) => [r.id, { datos: null, marca: undefined, estaciones: null }]));
   const res = { base: null, r2: null, porRed };
   if (db) {
     try {
-      const b = await leerBase(db, redes);
+      const { out: b, est } = await leerBase(db, redes, claves);
       for (const [id, datos] of Object.entries(b)) porRed[id].datos = datos;
+      for (const [id, lista] of Object.entries(est)) porRed[id].estaciones = lista;
       res.base = 'ok';
     } catch (e) { res.base = 'error ' + codigo(e); }
   }
