@@ -144,3 +144,16 @@ test('INCIDENTES: urgente avisa UNA vez, no repite, «resuelto» al cerrar; visi
   const lineas = lineasResumen([{ torre: 'torre-a', fallas: [vis, urg] }]);
   assert.ok(lineas.some((l) => /limpiar/.test(l)) && lineas.some((l) => /1 urgente/.test(l)));
 });
+
+test('CONTROL: 7 h de lluvia con banderas y descartes altos no avisan, y quedan SIN evaluar (no se cierran)', () => {
+  const r = evalua(serie(6, (f, t) => { if (t > desdeDia(6) - 7 * H) { f.P = 2; f.DIAG_IRGA_FRAC = 0.3; f.DESCARTES_SONIC_FRAC = 0.3; f.SIGNAL_IRGA = 60; } }));
+  assert.deepEqual(codigos(r), []);
+  for (const c of ['banderas-analizador', 'sonico-descartes', 'analizador-ciego', 'sonico-ciego']) assert.ok(!r.evaluadas.includes(c), c + ' no tendría que estar evaluada');
+});
+
+test('CONTROL: un día entero de lluvia deja la lente SIN evaluar (no da un «resuelto» falso)', () => {
+  const r = evalua(serie(6, (f, t) => { if (t > desdeDia(5)) { f.P = 1; f.SIGNAL_IRGA = 70; } }));
+  assert.ok(!r.evaluadas.includes('lente-sucia'));
+  assert.ok(!codigos(r).includes('lente-sucia:visita'));
+  assert.ok(evalua(serie(6)).evaluadas.includes('lente-sucia'), 'control: sin lluvia sí se evalúa');
+});
