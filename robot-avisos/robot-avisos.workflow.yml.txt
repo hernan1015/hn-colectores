@@ -64,7 +64,7 @@ jobs:
       - name: Dependencias (postgres, la de estaciones-parseo)
         run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
       - name: Tests del robot (sin red)
-        run: node --test robot-avisos/test/robot.test.mjs
+        run: node --test robot-avisos/test/robot.test.mjs robot-avisos/test/torres.test.mjs torre-vivo/test/fallas.test.mjs
       - name: La copia CIFRADA de la memoria en la caché (la principal está en R2; repo público → la caché no lleva nada legible)
         uses: actions/cache/restore@v4
         with:
@@ -83,6 +83,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VIGIA_ESTACIONES_CLAVE: ${{ vars.VIGIA_ESTACIONES_CLAVE }}
           ROBOT_ORIGEN_AL_RESUMEN: ${{ vars.ROBOT_ORIGEN_AL_RESUMEN }}
+          # torres de flujo (torre-vivo): apagado mientras TORRES_ON no sea "si"; depósito R2 PRIVADO aparte
+          TORRES_ON: ${{ vars.TORRES_ON }}
+          TORRES_CONFIG: ${{ vars.TORRES_CONFIG }}
+          TORRES_R2_CUENTA: ${{ secrets.TORRES_R2_CUENTA }}
+          TORRES_R2_ACCESS_KEY_ID: ${{ secrets.TORRES_R2_ACCESS_KEY_ID }}
+          TORRES_R2_SECRET_ACCESS_KEY: ${{ secrets.TORRES_R2_SECRET_ACCESS_KEY }}
+          TORRES_R2_DEPOSITO: ${{ secrets.TORRES_R2_DEPOSITO }}
           SECO: ${{ github.event_name == 'workflow_dispatch' && inputs.modo != 'real' && '--seco' || '' }}
         run: node robot-avisos/robot-avisos.mjs evaluar --estado .robot-avisos-estado --salida robot-avisos-eval.json $SECO
       - name: Mandar los mails (la evaluación de arriba, sin leer de nuevo)

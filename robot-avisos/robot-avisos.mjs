@@ -59,18 +59,21 @@ export async function leerRadar(cliente, ahoraMs) {
  * avisa UNA vez («estado perdido, reconstruyo»); con 'ilegible' además no arregla nada (el tope de intentos no se conoce).
  * `resumenYaSalio`: la marca del día en R2 (por si se perdió el estado). Cada mail lleva su `efecto`: lo que confirma al salir.
  */
-export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(), deps = {}, claves = {}, origenAlResumen = false, memoria = null, resumenYaSalio = false }) {
+export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(), deps = {}, claves = {}, origenAlResumen = false, memoria = null, resumenYaSalio = false, torres = null }) {
   const iso = new Date(ahoraMs).toISOString();
   const perdida = !!memoria && (memoria.origen === 'perdido' || memoria.origen === 'ilegible');
-  const v = await vuelta({ lecturas, estadoPrev: perdida ? null : estadoPrev, ahoraMs, deps, claves, origenAlResumen, sinArreglos: !!memoria && memoria.origen === 'ilegible' });
+  // torres = { externos, lineas, memoria } de torre-vivo/robot-torres.mjs ronda() (TORRES_ON=si): sus incidentes entran como externos
+  const v = await vuelta({ lecturas, estadoPrev: perdida ? null : estadoPrev, ahoraMs, deps, claves, origenAlResumen, sinArreglos: !!memoria && memoria.origen === 'ilegible', externos: torres ? torres.externos : null });
   const estado = v.estado;
+  if (torres && torres.memoria) estado.torres = torres.memoria;                  // bases e histéresis de las torres, en la misma memoria
+  else if (estadoPrev && estadoPrev.torres) estado.torres = estadoPrev.torres;
   if (perdida && !estado.avisoMemoria) estado.avisoMemoria = { cuando: iso, origen: memoria.origen };
   const mails = [];
   const inm = mailInmediato({ avisos: v.avisos, resueltos: v.resueltos, ahoraMs, avisoMemoria: estado.avisoMemoria || null });
   if (inm) mails.push({ tipo: 'inmediato', ...inm, efecto: { avisados: v.avisos.map((a) => a.clave), resueltos: v.resueltos.map((r) => r.clave), memoria: !!estado.avisoMemoria } });
   let conteos = null;
   if (tocaResumen(estado, ahoraMs) && !resumenYaSalio) {
-    const r = armarResumen({ lecturas, estado, ahoraMs, claves });
+    const r = armarResumen({ lecturas, estado, ahoraMs, claves, extras: torres ? torres.lineas : [] });
     mails.push({ tipo: 'resumen', asunto: r.asunto, cuerpo: r.cuerpo, efecto: { resumen: diaAR(ahoraMs) } });
     conteos = r.conteos;
   }
@@ -201,7 +204,17 @@ async function main() {
     };
     const mem = { almacen, dir: dirEstado, clave: claveDeCache(env.R2_SECRET_ACCESS_KEY) };
     const { memoria, resumenYaSalio } = await cargarMemoria({ ...mem, ahoraMs });
-    const v = await evaluarAhora({ lecturas, estadoPrev: memoria.estado, ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si', memoria, resumenYaSalio });
+    // las torres de flujo (torre-vivo), sólo con TORRES_ON=si: leen su propio depósito privado (TORRES_R2_*); si fallan, la vuelta sigue sin ellas
+    let torres = null;
+    if (env.TORRES_ON === 'si') {
+      try {
+        const { ronda } = await import('../torre-vivo/robot-torres.mjs');
+        const { almacenDeEntorno: almTorres } = await import('../torre-vivo/lib/almacen.mjs');
+        const alm = almTorres(env);
+        if (alm) torres = await ronda({ almacen: alm, env, ahoraMs, memoria: (memoria.estado && memoria.estado.torres) || {} });
+      } catch (e) { console.log('robot-avisos: torres sin leer:', (e && e.codigo) || 'error'); }
+    }
+    const v = await evaluarAhora({ lecturas, estadoPrev: memoria.estado, ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si', memoria, resumenYaSalio, torres });
     let reg = { motivo: 'seco' }, guardado = { motivo: 'seco' };
     if (!seco) {
       guardado = await guardarMemoria(mem, v.estadoSiNoSale, ahoraMs);     // lo que vale si NO sale ningún mail
