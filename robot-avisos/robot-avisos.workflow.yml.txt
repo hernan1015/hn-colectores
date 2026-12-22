@@ -1,0 +1,109 @@
+# HN AGRO · ROBOT DE AVISOS (pedido de local 2026-12-22_1313). Ver robot-avisos/LEEME.md. USO INTERNO.
+# PARA INSTALARLO (el token de pc-nanci no tiene el permiso «workflow»; lo hace el maker):
+#   1. copiar este archivo a .github/workflows/robot-avisos.yml;
+#   2. BORRAR .github/workflows/granizo-frescura.yml y .github/workflows/vigia-estaciones.yml (el robot los reemplaza: sus
+#      mails sueltos son los que se van). granizo-frescura no se puede apagar con una variable sin apagar también el archivo
+#      de granizo (comparten GRANIZO_ARCHIVO_ON): por eso se borra el archivo;
+#   3. Actions → robot-avisos → Run workflow → real, para arrancar la cadena.
+# Cada 30 min: lee la base, R2 y hn-radar (granizo y radar); ante un hueco de más de 2 h mira el ORIGEN y lo NUESTRO, ARREGLA
+# lo que puede (cancela la vuelta trabada, relanza la Action, levanta el freno de cortes, relanza el parseo, pide el relleno
+# del METAR) y manda UN mail por incidente sólo si no lo arregló; «resuelto» cuando vuelve. Entre las 09 y las 12 ART, UN
+# resumen diario (SATCHI + estaciones). Todo queda en registro_procesos (proceso robot_avisos; SQL en robot-avisos/sql/).
+# El mail: los MISMOS secretos de siempre (SATCHI_SMTP_HOST/PORT/USER/PASS, FROM opcional, SATCHI_VIGIA_DESTINO).
+# La base: SIPAN_PG_URL (rol colector_estaciones). R2: los R2_*. hn-radar: RADAR_TOKEN (sólo lectura acá).
+# Relanzar y cancelar: el GITHUB_TOKEN de la corrida con `actions: write` (todo lo que se relanza vive en este repo).
+# Incidentes: el estado va en la caché de Actions (una entrada por corrida que cambia algo; se restaura la más nueva).
+# LA CADENA (como vigia-estaciones, pedido de local 1332): GitHub larga los schedule pocas veces por día en este repo; cada
+# corrida REAL evalúa, espera el próximo :26/:56 y se relanza. La SECA va en otro grupo y no se relanza.
+# Variables: ROBOT_AVISOS_ON = 'no' lo apaga (también la cadena). ROBOT_ORIGEN_AL_RESUMEN = 'si' manda los incidentes de
+# ORIGEN sólo al resumen (plan §6.1). VIGIA_ESTACIONES_CLAVE, la de siempre.
+# Minutos: ~30 por corrida (casi todo espera; el repo es público). El registro es PÚBLICO: sólo cantidades y claves de fuente.
+name: robot-avisos
+on:
+  schedule:
+    - cron: '26,56 * * * *'    # respaldo de la cadena; lejos de la ronda (:11), del granizo (:07/:17/…) y de la hora en punto
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: 'seco = lee y muestra (sin sondas, sin arreglos, sin mail, sin estado) · real = como el programado'
+        type: choice
+        options: [seco, real]
+        default: seco
+permissions:
+  contents: read
+  actions: write    # relanzar la cadena y las Actions que se arreglan; cancelar una vuelta trabada
+concurrency:
+  group: robot-avisos-${{ (github.event_name == 'workflow_dispatch' && inputs.modo != 'real') && 'seco' || 'real' }}
+  cancel-in-progress: false
+jobs:
+  robot:
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.ROBOT_AVISOS_ON != 'no' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45    # ~2-4 de evaluación (más las sondas si hay hueco) + hasta 30 de espera al próximo turno
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            robot-avisos
+            vigia-estaciones
+            vigia
+            granizo-archivo
+            lib
+            estaciones-privadas
+            estaciones-parseo
+            sipan-alto-valle/lib
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Dependencias (postgres, la de estaciones-parseo)
+        run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
+      - name: Tests del robot (sin red)
+        run: node --test robot-avisos/test/robot.test.mjs
+      - name: El estado de la corrida anterior (incidentes, historial, resúmenes)
+        uses: actions/cache/restore@v4
+        with:
+          path: .robot-avisos-estado
+          key: robot-avisos-estado-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: robot-avisos-estado-
+      - name: Evaluar, diagnosticar y arreglar
+        id: ev
+        env:
+          PARSEO_PG_URL: ${{ secrets.SIPAN_PG_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          RADAR_TOKEN: ${{ secrets.RADAR_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VIGIA_ESTACIONES_CLAVE: ${{ vars.VIGIA_ESTACIONES_CLAVE }}
+          ROBOT_ORIGEN_AL_RESUMEN: ${{ vars.ROBOT_ORIGEN_AL_RESUMEN }}
+          SECO: ${{ github.event_name == 'workflow_dispatch' && inputs.modo != 'real' && '--seco' || '' }}
+        run: node robot-avisos/robot-avisos.mjs evaluar --estado .robot-avisos-estado --salida robot-avisos-eval.json $SECO
+      - name: Mandar los mails (la evaluación de arriba, sin leer de nuevo)
+        id: mail
+        if: steps.ev.outputs.avisar == 'si' && (github.event_name == 'schedule' || inputs.modo == 'real')
+        env:
+          SATCHI_SMTP_HOST: ${{ secrets.SATCHI_SMTP_HOST }}
+          SATCHI_SMTP_PORT: ${{ secrets.SATCHI_SMTP_PORT }}
+          SATCHI_SMTP_USER: ${{ secrets.SATCHI_SMTP_USER }}
+          SATCHI_SMTP_PASS: ${{ secrets.SATCHI_SMTP_PASS }}
+          SATCHI_SMTP_FROM: ${{ secrets.SATCHI_SMTP_FROM }}
+          SATCHI_VIGIA_DESTINO: ${{ secrets.SATCHI_VIGIA_DESTINO }}
+        run: node robot-avisos/robot-avisos.mjs mandar --evaluacion robot-avisos-eval.json --estado .robot-avisos-estado
+      - name: Guardar el estado (si cambió o si salió el mail)
+        if: ${{ always() && (github.event_name == 'schedule' || inputs.modo == 'real') && (steps.ev.outputs.cambio == 'si' || steps.mail.outcome == 'success') && hashFiles('.robot-avisos-estado/estado.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .robot-avisos-estado
+          key: robot-avisos-estado-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Esperar el próximo turno (:26 o :56) · sólo la cadena real
+        if: ${{ always() && vars.ROBOT_AVISOS_ON != 'no' && (github.event_name == 'schedule' || inputs.modo == 'real') }}
+        run: |
+          ahora=$(date +%s); t=$(( ((ahora - 1560) / 1800 + 1) * 1800 + 1560 ))   # 1560 s = minuto 26; cada 1800 s
+          [ $t -gt $ahora ] && sleep $(( t - ahora )) || true
+      - name: Relanzar la cadena
+        if: ${{ always() && vars.ROBOT_AVISOS_ON != 'no' && (github.event_name == 'schedule' || inputs.modo == 'real') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run robot-avisos -R "$GITHUB_REPOSITORY" -f modo=real

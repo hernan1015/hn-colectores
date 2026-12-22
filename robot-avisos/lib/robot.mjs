@@ -1,0 +1,178 @@
+// HN AGRO · robot de avisos · LA VUELTA: qué está en hueco, qué se diagnostica, qué se arregla y qué mail sale. USO INTERNO.
+// Reglas del pedido (local 2026-12-22_1313):
+//   · INCIDENTE = una fuente sin dato nuevo hace más de su umbral (2 h; las de cadencia larga, cadencia + 1 h), o el robot
+//     que no puede leer lo nuestro (base, R2, el archivo de granizo, el del radar), o una estación CLAVE de más de 2 h.
+//   · Al abrirse, el robot DIAGNOSTICA y ARREGLA. Si hizo algo, espera UNA vuelta: si el dato volvió, no hay mail (queda
+//     «arreglado solo» para el resumen). Si no volvió, o no había nada que hacer, sale UN mail con lo que encontró y lo que
+//     hizo. No se repite mientras dure. Cuando vuelve el dato y se había avisado, sale un «resuelto» corto.
+//   · Una estación sola callada (la Davis) NO es incidente: va al resumen diario (lo arma resumen.mjs).
+//   · Con `origenAlResumen`, un incidente de causa ORIGEN no manda mail: va al resumen (decide el maker; plan §6.1).
+//   · Los arreglos tienen tope: MAX_INTENTOS por incidente, y re-diagnóstico de los ya avisados cada REDIAG_H.
+// Todo inyectado (lecturas, sondas, Actions, R2, reloj): los tests la corren sin red.
+import { FUENTES, UMBRAL_MIN_H } from './fuentes.mjs';
+import { juntarHechos, diagnosticar, ejecutar, TEXTO_ACCION } from './diagnostico.mjs';
+import { leerNombre } from '../../granizo-archivo/lib/barrido.mjs';
+
+export const MAX_INTENTOS = 2;
+export const REDIAG_H = 2;
+export const HISTORIAL_DIAS = 3;
+const H = 3600e3;
+const hs = (ms) => Math.round(ms / H * 10) / 10;
+export const fmtAR = (ms) => { const s = new Date(ms - 3 * H).toISOString(); return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}`; };
+
+/** El ms del scan de un barrido de granizo (nombre AAAAMMDDTHHMMZ.<estado>.json.gz); null si no es uno con scan. */
+export function scanMs(nombre) {
+  const n = leerNombre(nombre);
+  if (!n || n.porPedido) return null;
+  const h = n.hora;
+  return { ms: Date.UTC(+h.slice(0, 4), +h.slice(4, 6) - 1, +h.slice(6, 8), +h.slice(9, 11), +h.slice(11, 13)), estado: n.estado };
+}
+/** El ms de una línea del manifiesto del radar («RMA1/20261222013000», hora ARGENTINA). */
+export function slotMs(linea) {
+  const m = /^[A-Z0-9]+\/(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})\d{2}$/.exec(String(linea).trim());
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) + 3 * H : null;
+}
+
+/**
+ * Lo NUESTRO de cada fuente: { id: ms | null (sin dato) | undefined (no se pudo leer) }.
+ * `lecturas` = { estaciones: salida de vigia-estaciones leerTodo, granizo: { barridos } | null, radar: { lineas } | null }.
+ */
+export function ultimosNuestros(lecturas) {
+  const out = {};
+  const est = lecturas.estaciones;
+  for (const f of FUENTES.filter((x) => x.tipo === 'estaciones')) {
+    const d = est && est.porRed && est.porRed[f.id] && est.porRed[f.id].datos;
+    out[f.id] = d ? d.ultimoDato : undefined;
+  }
+  if (lecturas.granizo) {
+    let m = null;
+    for (const b of lecturas.granizo.barridos || []) { const s = scanMs(b.name); if (s && s.estado !== 'falla' && (m == null || s.ms > m)) m = s.ms; }
+    out.granizo = m;
+  } else out.granizo = undefined;
+  if (lecturas.radar) {
+    let m = null;
+    for (const l of lecturas.radar.lineas || []) { const t = slotMs(l); if (t != null && (m == null || t > m)) m = t; }
+    out.radar = m;
+  } else out.radar = undefined;
+  return out;
+}
+
+/** Las condiciones abiertas de esta vuelta y las claves que se pudieron evaluar. */
+export function condiciones({ lecturas, ahoraMs, claves = {} }) {
+  const nuestros = ultimosNuestros(lecturas);
+  const abiertas = [], evaluadas = new Set();
+  for (const f of FUENTES) {
+    const ult = nuestros[f.id];
+    if (ult === undefined) continue;
+    evaluadas.add('fuente:' + f.id);
+    if (ult == null || ahoraMs - ult > f.umbralH * H) abiertas.push({ clave: 'fuente:' + f.id, tipo: 'fuente', fuente: f, nuestroMs: ult });
+  }
+  const est = lecturas.estaciones || {};
+  for (const [que, nombre] of [['base', 'la base de estaciones'], ['r2', 'R2 (marcas y METAR)']]) {
+    if (est[que] == null) continue;
+    evaluadas.add('lectura:' + que);
+    if (est[que] !== 'ok') abiertas.push({ clave: 'lectura:' + que, tipo: 'lectura', nombre: `el robot no puede leer ${nombre}`, detalle: String(est[que]).slice(0, 60) });
+  }
+  for (const [que, nombre] of [['granizo', 'el archivo de granizo (hn-radar)'], ['radar', 'el archivo del radar (hn-radar)']]) {
+    evaluadas.add('lectura:' + que);
+    if (lecturas[que] == null) abiertas.push({ clave: 'lectura:' + que, tipo: 'lectura', nombre: `el robot no puede leer ${nombre}`, fuente: FUENTES.find((f) => f.id === que) });
+  }
+  // las estaciones CLAVE (VIGIA_ESTACIONES_CLAVE): más de 2 h sin dato, con la red viva (si la red entera cayó, ya avisa la red)
+  for (const [red, ids] of Object.entries(claves)) {
+    const lista = est.porRed && est.porRed[red] && est.porRed[red].estaciones;
+    if (!Array.isArray(lista) || abiertas.some((c) => c.clave === 'fuente:' + red)) continue;
+    for (const id of ids) {
+      const e = lista.find((x) => x.id === String(id));
+      const clave = `estacion:${red}:${id}`;
+      evaluadas.add(clave);
+      if (!e || e.ultimo == null || ahoraMs - e.ultimo > UMBRAL_MIN_H * H)
+        abiertas.push({ clave, tipo: 'estacion', red, id: String(id), nombre: `la estación clave ${id} (${red})`, nuestroMs: e ? e.ultimo : null });
+    }
+  }
+  return { abiertas, evaluadas: [...evaluadas], nuestros };
+}
+
+const titulo = (c, ahoraMs) => c.tipo === 'fuente'
+  ? `${c.fuente.nombre}: ${c.nuestroMs == null ? 'sin dato' : hs(ahoraMs - c.nuestroMs) + ' h sin dato nuevo'}`
+  : c.tipo === 'estacion' ? `${c.nombre}: ${c.nuestroMs == null ? 'sin dato' : hs(ahoraMs - c.nuestroMs) + ' h sin dato'}` : c.nombre;
+const CAUSA = { origen: 'de ORIGEN (la fuente no tiene dato)', nuestra: 'NUESTRA', formato: 'cambio de formato de la fuente', desconocida: 'sin causa clara', lectura: 'el robot no puede leer', estacion: 'la estación o su fuente' };
+
+/**
+ * UNA VUELTA. deps = { sondear(id), actions, almacen, repoVisible } (cualquiera puede faltar: esa parte no se mira / no se hace).
+ * → { estadoSiNoSale, estadoSiSale, avisos: [inc], resueltos: [inc], eventos: [{ clave, evento, causa, acciones }] }
+ */
+export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves = {}, origenAlResumen = false }) {
+  const prev = estadoPrev && estadoPrev.v === 2 ? estadoPrev : { v: 2, incidentes: {}, historial: [], resumenes: {} };
+  const { abiertas, evaluadas } = condiciones({ lecturas, ahoraMs, claves });
+  const iso = new Date(ahoraMs).toISOString();
+  const inc = {}, avisos = [], resueltos = [], eventos = [], historial = [...(prev.historial || [])];
+
+  for (const c of abiertas) {
+    const p = prev.incidentes[c.clave];
+    const i = p ? { ...p, acciones: [...(p.acciones || [])] } : { desde: iso, causa: null, hallazgos: [], acciones: [], queHacer: null, intentos: 0, avisado: null, esperando: false, ultimoDiag: null };
+    i.titulo = titulo(c, ahoraMs);
+    i.nombre = c.fuente ? c.fuente.nombre : c.nombre;
+    const fuente = c.fuente;
+    const toca = !p || p.esperando || ahoraMs - Date.parse(p.ultimoDiag || p.desde) >= REDIAG_H * H;
+    let hizo = [];
+    if (fuente && toca && (c.tipo === 'fuente' || c.tipo === 'lectura')) {
+      const hechos = await juntarHechos(fuente, { ahoraMs, ...deps, sondear: c.tipo === 'fuente' ? deps.sondear : null });
+      const d = c.tipo === 'fuente' ? diagnosticar(fuente, hechos, { nuestroMs: c.nuestroMs, ahoraMs })
+        : { causa: 'lectura', hallazgos: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? [`El RADAR_TOKEN ${hechos.token === 'vencido' ? 'está vencido o revocado' : 'no tiene permiso sobre hn-radar'}.`] : ['No se pudo leer hn-radar (¿la API de GitHub?).'],
+          acciones: [], queHacer: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? 'renovar el secreto RADAR_TOKEN de hn-colectores (Settings → Secrets → Actions)' : null };
+      i.causa = d.causa; i.hallazgos = d.hallazgos; i.queHacer = d.queHacer; i.ultimoDiag = iso;
+      i.rellena = fuente.rellena; i.comoRellena = fuente.comoRellena;
+      if (d.acciones.length && i.intentos < MAX_INTENTOS && deps.actions) {
+        hizo = await ejecutar(d.acciones, { actions: deps.actions, almacen: deps.almacen, fuente, ahoraMs });
+        i.intentos++;
+        i.acciones.push(...hizo.map((a) => ({ ...a, cuando: iso })));
+      } else if (d.acciones.length && !deps.actions) i.hallazgos.push('El robot no tiene permiso de Actions para arreglarlo.');
+    } else if (!p) {
+      i.causa = c.tipo === 'lectura' ? 'lectura' : c.tipo === 'estacion' ? 'estacion' : 'desconocida';
+      i.hallazgos = c.detalle ? [`Error: ${c.detalle}.`] : c.tipo === 'estacion' ? ['El resto de la red llega: es esta estación o su fuente.'] : [];
+    }
+    i.esperando = hizo.some((a) => a.ok) && !i.avisado && !(p && p.esperando);   // se espera UNA vuelta, no dos seguidas
+    // ¿mail ahora? Nunca dos veces; no mientras se espera la verificación de un arreglo; la lectura recién en la 2.ª vuelta.
+    const silencioOrigen = origenAlResumen && i.causa === 'origen';
+    if (!i.avisado && !i.esperando && !silencioOrigen && !(c.tipo === 'lectura' && !p)) avisos.push({ clave: c.clave, ...i });
+    if (!p || hizo.length) eventos.push({ clave: c.clave, evento: p ? 'arreglo' : 'abre', causa: i.causa, acciones: hizo.map((a) => a.tipo + (a.ok ? '' : ':falló')) });
+    inc[c.clave] = i;
+  }
+
+  const posibles = new Set(evaluadas);
+  for (const [clave, p] of Object.entries(prev.incidentes)) {
+    if (inc[clave]) continue;
+    if (!posibles.has(clave)) { inc[clave] = p; continue; }        // esta vuelta no la pudo mirar: queda como estaba
+    const arreglado = (p.acciones || []).some((a) => a.ok);
+    const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo) };
+    historial.push(h);
+    if (p.avisado) resueltos.push({ ...p, clave, hasta: iso });
+    eventos.push({ clave, evento: 'cierra', causa: p.causa, acciones: [], arreglado });
+  }
+  const limite = ahoraMs - HISTORIAL_DIAS * 24 * H;
+  const hist = historial.filter((h) => Date.parse(h.hasta) >= limite);
+  const estadoSiNoSale = { v: 2, incidentes: inc, historial: hist, resumenes: prev.resumenes || {} };
+  const incSale = Object.fromEntries(Object.entries(inc).map(([k, v]) => [k, avisos.some((a) => a.clave === k) ? { ...v, avisado: iso } : v]));
+  const estadoSiSale = { ...estadoSiNoSale, incidentes: incSale };
+  return { estadoSiNoSale, estadoSiSale, avisos, resueltos, eventos };
+}
+
+/** EL MAIL INMEDIATO de la vuelta (avisos + resueltos), o null. Una línea de «qué hacer» que se entienda desde el celular. */
+export function mailInmediato({ avisos, resueltos, ahoraMs }) {
+  if (!avisos.length && !resueltos.length) return null;
+  const p = [];
+  for (const a of avisos) {
+    p.push('⚠ ' + a.titulo, `  Desde: ${fmtAR(Date.parse(a.desde))} ART · causa: ${CAUSA[a.causa] || a.causa}`);
+    p.push('  QUÉ HAY QUE HACER: ' + (a.queHacer || (a.causa === 'origen' ? 'nada: es de la fuente; se sigue vigilando y llega «resuelto» cuando vuelva' : 'nada por ahora; se sigue vigilando')));
+    if (a.hallazgos && a.hallazgos.length) p.push('  Qué encontré:', ...a.hallazgos.map((h) => '   · ' + h));
+    p.push('  Qué hice: ' + (a.acciones && a.acciones.length ? a.acciones.map((x) => (TEXTO_ACCION[x.tipo] || x.tipo) + (x.ok ? '' : ' (FALLÓ)')).join('; ') : 'nada (no había nada que arreglar desde acá)'));
+    if (a.comoRellena) p.push('  Relleno: ' + a.comoRellena);
+    p.push('  Clave: ' + a.clave, '');
+  }
+  for (const r of resueltos) p.push(`✔ RESUELTO · ${r.nombre}: volvió el dato (incidente de ${fmtAR(Date.parse(r.desde))} a ${fmtAR(Date.parse(r.hasta))} ART)`, '');
+  p.push(`Vuelta del ${fmtAR(ahoraMs)} ART · robot-avisos (hn-colectores, GitHub Actions). El resumen de todo va en el mail diario de las 9.`);
+  const asunto = avisos.length === 1 && !resueltos.length ? '⚠ HN AGRO: ' + avisos[0].titulo
+    : avisos.length ? `⚠ HN AGRO: ${avisos.length} incidente(s)${resueltos.length ? ' y ' + resueltos.length + ' resuelto(s)' : ''}`
+      : resueltos.length === 1 ? '✔ HN AGRO resuelto: ' + resueltos[0].nombre : `✔ HN AGRO: ${resueltos.length} resueltos`;
+  return { asunto: asunto.slice(0, 200), cuerpo: p.join('\n') };
+}
