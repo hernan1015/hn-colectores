@@ -18,6 +18,7 @@ test('dos torres sintéticas, 35 días: sana sin avisos, enferma con cada falla 
     assert.equal(r.can[t].faltan, 0, `${t}: huecos`);
     assert.equal(r.can[t].dobles, 0, `${t}: dobles`);
     assert.equal(r.can[t].presentes, r.can[t].esperados, `${t}: presentes`);
+    assert.equal(r.can[t].parciales, 0, `${t}: crudos parciales`);
   }
   assert.equal(r.sana.incidentes, 0, 'la torre SANA no puede dar ningún incidente: ' + JSON.stringify(r.sana.detalle));
   assert.equal(r.sana.avisos, 0);

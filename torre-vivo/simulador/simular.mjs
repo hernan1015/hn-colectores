@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { manejar } from '../lib/receptor.mjs';
 import { almacenCarpetaConSubida } from '../lib/almacen.mjs';
-import { nombreVariable } from '../lib/credenciales.mjs';
+import { nombreVariable, generarToken } from '../lib/credenciales.mjs';
 import { faltantes } from '../lib/inventario.mjs';
 import { ronda } from '../robot-torres.mjs';
 import { vueltaIncidentes } from '../lib/incidentes.mjs';
@@ -58,8 +58,9 @@ export async function simular({ ameriflux = null, dias = 35, crudoSeg = 30, crud
   const fuente = ameriflux ? leerAmeriflux(ameriflux, t0 - DIA, fin) : sintetica(t0 - DIA, fin);
   const carpeta = dir || fs.mkdtempSync(path.join(os.tmpdir(), 'torre-sim-'));
   const almacen = almacenCarpetaConSubida(carpeta);
-  const tokens = { 'sim-sana': crypto.randomBytes(24).toString('hex'), 'sim-enferma': crypto.randomBytes(24).toString('hex') };
-  const env = { TORRES_CONFIG: JSON.stringify({ 'sim-sana': { alta: new Date(t0).toISOString() }, 'sim-enferma': { alta: new Date(t0).toISOString() } }) };
+  const tokens = { 'sim-sana': generarToken(), 'sim-enferma': generarToken() };
+  const cfgSim = { alta: new Date(t0).toISOString(), crudoHz, crudoSegundos: crudoSeg };      // el simulador genera horas de crudo REDUCIDAS (crudoSeg)
+  const env = { TORRES_CONFIG: JSON.stringify({ 'sim-sana': cfgSim, 'sim-enferma': cfgSim }) };
   for (const [t, k] of Object.entries(tokens)) env[nombreVariable(t)] = crypto.createHash('sha256').update(k).digest('hex');
   const receptor = async (pedido, ms) => manejar(pedido, { almacen, env, ahoraMs: ms });
   receptor.subirFirmado = (url, buf, ms) => almacen.subirFirmado(url, buf, ms);
@@ -89,7 +90,7 @@ export async function simular({ ameriflux = null, dias = 35, crudoSeg = 30, crud
   for (const t of torres) {
     const f = await faltantes(almacen, t.id, { desdeMs: t0, ahoraMs: fin + 10 * 60e3, crudo: crudoSeg > 0 });
     const claves = (await almacen.listar(`torres/${t.id}/`)).filter((k) => /\/(resumen|crudo)\//.test(k));
-    can[t.id] = { esperados: f.esperados, presentes: f.presentes, faltan: f.faltan.length, sinDato: f.sinDato, dobles: claves.length - new Set(claves).size, archivos: claves.length, ...t.cuenta };
+    can[t.id] = { esperados: f.esperados, presentes: f.presentes, faltan: f.faltan.length, parciales: f.parciales.length, sinDato: f.sinDato, dobles: claves.length - new Set(claves).size, archivos: claves.length, ...t.cuenta };
   }
   const tabla = armarTabla(fallas, linea, t0);
   const sana = linea.filter((l) => l.clave.startsWith('torre:sim-sana:'));

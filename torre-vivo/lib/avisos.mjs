@@ -27,14 +27,25 @@ export function externosDeTorres(resultados) {
   return { abiertas, evaluadas };
 }
 
+const pct = (q) => `FC ${q.FC} %, LE ${q.LE} %, H ${q.H} %`;
+/** El rótulo del QC: «ayer» SÓLO si el día es ayer; si no, la fecha real del último día completo, o «ayer: sin datos». */
+export function rotuloQc(q) {
+  if (!q || !q.dia) return 'ayer: sin datos';
+  if (q.esAyer) return `datos buenos ayer: ${pct(q)}`;
+  return `ayer: sin datos completos (último día completo ${q.dia}: ${pct(q)})`;
+}
+
 /** Las líneas de la sección TORRES del resumen diario: por torre, estado, QC y la lista de tareas para la visita. */
 export function lineasResumen(resultados, { qc = {} } = {}) {
   const p = ['TORRES DE FLUJO (lo urgente ya salió por mail; esto es para la próxima visita)'];
-  for (const { torre, fallas } of resultados) {
+  for (const { torre, fallas, noEvaluadas = [], ilegibles = 0 } of resultados) {
     const q = qc[torre];
     const urg = fallas.filter((f) => f.severidad === 'urgente'), vis = fallas.filter((f) => f.severidad === 'visita'), com = fallas.filter((f) => f.severidad === 'comunicacion');
-    p.push(`· ${torre}: ${urg.length ? urg.length + ' urgente(s) abierta(s)' : 'sin urgencias'}${com.length ? ' · comunicación cortada (se arregla sola)' : ''}` +
-      (q ? ` · datos buenos ayer: FC ${q.FC} %, LE ${q.LE} %, H ${q.H} %` : ''));
+    p.push(`· ${torre}: ${urg.length ? urg.length + ' urgente(s) abierta(s)' : noEvaluadas.length ? 'sin urgencias entre lo que se pudo evaluar' : 'sin urgencias'}${com.length ? ' · comunicación cortada (se arregla sola)' : ''}` +
+      (q !== undefined ? ` · ${rotuloQc(q)}` : ''));
+    // revisión n3 de Codex (#37, bloqueante 3): lo que NO se pudo evaluar porque faltan sus columnas, dicho explícitamente
+    if (noEvaluadas.length) p.push(`  NO EVALUADAS (no se sabe si están bien): ${noEvaluadas.map((x) => `${x.codigo} (${x.motivo})`).join('; ')}`);
+    if (ilegibles) p.push(`  ${ilegibles} archivo(s) ilegible(s) o sin mediciones en la ventana: no cuentan como dato`);
     if (vis.length) {
       p.push('  Tareas para el técnico:');
       for (const f of vis) p.push(`   - ${f.queHacer}${f.queLlevar ? ` (llevar: ${f.queLlevar})` : ''} — ${f.evidencia[0] || ''}`);

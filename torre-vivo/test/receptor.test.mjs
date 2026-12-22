@@ -10,7 +10,8 @@ import { TOKENS, entorno, carpeta, cab, filaSana } from './ayuda.mjs';
 const T0 = Date.UTC(2018, 11, 1, 12, 0);
 const archivo = (torre, finMs, extra) => Buffer.from(escribirResumen(torre, [filaSana(finMs, extra)]));
 const post = (torre, nombre, buf, extraH = {}) => ({ metodo: 'POST', ruta: '/torre/v1/archivo', query: { nombre }, headers: cab(torre, { 'x-sha256': sha256(buf), ...extraH }), cuerpo: buf });
-const crudo = (torre, iniMs, filas = 40) => escribirCrudo(torre, iniMs, 20, Array.from({ length: filas }, (_, i) => [(i / 20).toFixed(2), 1, 0, 0.01, 25, 16, 800, 0, 0, 96]));
+// un crudo SANO cubre la hora entera (revisión n3 de Codex: 40 muestras ya no son «sano»): 10 Hz × 3600 s = 36 000 filas
+const crudo = (torre, iniMs, filas = 36000, hz = 10) => escribirCrudo(torre, iniMs, hz, Array.from({ length: filas }, (_, i) => [(i / hz).toFixed(2), 1, 0, 0.01, 25, 16, 800, 0, 0, 96]));
 
 test('un resumen sano entra (201) y queda en su clave', async () => {
   const c = carpeta(); const env = entorno();
@@ -65,8 +66,8 @@ test('ROTO por formato: resumen cortado, filas= mentido, gzip del crudo cortado 
     assert.equal((await manejar(post('torre-a', n, mentido), { almacen: c.almacen, env, ahoraMs: T0 })).status, 422);
     const ini = T0 - 3600e3, nc = nombreCrudo('torre-a', ini), cr = crudo('torre-a', ini);
     assert.equal((await manejar(post('torre-a', nc, cr.subarray(0, cr.length - 30)), { almacen: c.almacen, env, ahoraMs: T0 })).status, 422);
-    // un crudo que dice 41 filas y trae 40 (el gzip cierra bien, pero falta una fila)
-    const txt = zlib.gunzipSync(cr).toString().replace('filas=40', 'filas=41');
+    // un crudo que dice una fila más de las que trae (el gzip cierra bien, pero falta una fila)
+    const txt = zlib.gunzipSync(cr).toString().replace('filas=36000', 'filas=36001');
     assert.equal((await manejar(post('torre-a', nc, zlib.gzipSync(txt)), { almacen: c.almacen, env, ahoraMs: T0 })).status, 422);
     assert.equal((await manejar(post('torre-a', n, b), { almacen: c.almacen, env, ahoraMs: T0 })).status, 201);
     assert.equal((await manejar(post('torre-a', nc, cr), { almacen: c.almacen, env, ahoraMs: T0 })).status, 201);
@@ -113,9 +114,9 @@ test('CRUDO grande: /archivo lo manda a /subida; subida → PUT firmado → conf
 });
 
 test('PENDIENTES tras un corte: lista exactamente lo que falta; sin-dato lo saca · control: sin corte no falta nada', async () => {
-  const c = carpeta(); const env = entorno({ 'torre-a': { crudo: false } });
+  const ahora = T0 + 6 * 3600e3;
+  const c = carpeta(); const env = entorno({ 'torre-a': { crudo: false, alta: new Date(ahora - 6 * 3600e3).toISOString() } });
   try {
-    const ahora = T0 + 6 * 3600e3;
     const todos = []; for (let t = ahora - 6 * 3600e3 + 1800e3; t <= ahora - 1800e3; t += 1800e3) todos.push(t);
     const corte = new Set(todos.slice(3, 7));
     for (const t of todos) if (!corte.has(t)) await manejar(post('torre-a', nombreResumen('torre-a', t), archivo('torre-a', t)), { almacen: c.almacen, env, ahoraMs: ahora });
@@ -156,7 +157,7 @@ test('ADAPTADOR: un ASCII de 4 encabezados con hora local entra convertido al fo
     assert.equal(res.cuerpo.nombre, nombreResumen('torre-b', Date.UTC(2018, 11, 1, 12, 0)));
     const guardado = (await c.almacen.leer(claveDe(leerNombre(res.cuerpo.nombre)))).toString();
     assert.match(guardado, /-4\.2,130\.5,70\.1,0\.31/);
-    assert.equal((await c.almacen.listar('torres/torre-b/original/')).length, 1);
+    assert.equal((await c.almacen.listar('torres/torre-b/original/')).filter((k) => k.endsWith('.orig')).length, 1);
     // sin la columna obligatoria en el mapeo → 422
     const mal = Buffer.from(txt.replace('u_star', 'otra'));
     assert.equal((await manejar({ metodo: 'POST', ruta: '/torre/v1/archivo', query: { nombre: 'X.dat' }, headers: cab('torre-b', { 'x-sha256': sha256(mal) }), cuerpo: mal }, { almacen: c.almacen, env, ahoraMs: T0 })).status, 422);

@@ -18,21 +18,34 @@ export const DIAS_VENTANA = 6, DIAS_BASE = 3;
 const DIA = 24 * H;
 const med = (xs) => { const v = xs.filter((x) => x != null).sort((a, b) => a - b); if (!v.length) return null; const m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
 
-/** Las medias horas de una torre entre desde y hasta (con caché por clave: una clave ya leída no se vuelve a pedir). */
+/** ¿La fila trae alguna MEDICIÓN? (un archivo legible con todo en -9999 no es «la torre habló») */
+export const MEDICIONES = Object.freeze(['FC', 'LE', 'H', 'USTAR', 'WS', 'TA', 'RH', 'CO2', 'H2O']);
+export const conMedicion = (f) => MEDICIONES.some((c) => f[c] != null && Number.isFinite(f[c]));
+
+/**
+ * Las medias horas de una torre entre desde y hasta (con caché por clave: una clave ya leída no se vuelve a pedir).
+ * Revisión n3 de Codex (#38, bloqueante 2): `ultimoMs` («la torre habló») sale SÓLO de filas con mediciones VÁLIDAS: un
+ * objeto presente pero ilegible, inválido o sin ninguna medición no cuenta (se cuenta aparte en `ilegibles`).
+ */
 export async function leerFilas(almacen, torre, desdeMs, hastaMs, cache = new Map()) {
   const filas = [];
-  let ultimoMs = null;
+  let ultimoMs = null, ilegibles = 0;
   for (let d = Date.parse(diaUTC(desdeMs)); d <= hastaMs; d += DIA) {
     for (const k of await almacen.listar(`torres/${torre}/resumen/${diaUTC(d)}/`)) {
       const n = deClave(k);
       if (!n || n.ms <= desdeMs || n.ms > hastaMs) continue;
-      if (!cache.has(k)) { const b = await almacen.leer(k); const r = b ? leerResumen(b, n) : { ok: false }; cache.set(k, r.ok ? r.filas : []); }
-      filas.push(...cache.get(k));
-      if (ultimoMs == null || n.ms > ultimoMs) ultimoMs = n.ms;
+      if (!cache.has(k)) { const b = await almacen.leer(k); const r = b ? leerResumen(b, n) : { ok: false }; cache.set(k, r.ok ? r.filas : null); }
+      const fs = cache.get(k);
+      if (!fs) { ilegibles++; continue; }
+      filas.push(...fs);
+      const validas = fs.filter(conMedicion);
+      if (!validas.length) { ilegibles++; continue; }
+      const ult = Math.max(...validas.map((f) => f.ms));
+      if (ultimoMs == null || ult > ultimoMs) ultimoMs = ult;
     }
   }
   filas.sort((a, b) => a.ms - b.ms);
-  return { filas, ultimoMs };
+  return { filas, ultimoMs, ilegibles };
 }
 
 /**
@@ -47,7 +60,7 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
     const cfg = configDe(env, torre);
     let lat = null;
     try { const b = await almacen.leer(`torres/${torre}/latido.json`); lat = b ? JSON.parse(b.toString()) : null; } catch { lat = null; }
-    const { filas, ultimoMs } = await leerFilas(almacen, torre, ahoraMs - DIAS_VENTANA * DIA, ahoraMs, cache);
+    const { filas, ultimoMs, ilegibles } = await leerFilas(almacen, torre, ahoraMs - DIAS_VENTANA * DIA, ahoraMs, cache);
     const visita = cfg.visita || cfg.alta;
     const b = bases[torre];
     if (!b || (visita && b.desde && Date.parse(visita) > Date.parse(b.desde))) {
@@ -55,17 +68,22 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
       const primeros = filas.filter((f) => f.ms > desde && f.ms <= desde + DIAS_BASE * DIA);
       if (desde != null && ahoraMs - desde >= DIAS_BASE * DIA && primeros.length >= DIAS_BASE * 40) bases[torre] = lineaDeBase(primeros);
     }
-    datos[torre] = { cfg, lat, filas, ultimoMs };
+    datos[torre] = { cfg, lat, filas, ultimoMs, ilegibles };
   }
   const resultados = [], qc = {};
   for (const torre of lista) {
-    const { cfg, lat, filas, ultimoMs } = datos[torre];
+    const { cfg, lat, filas, ultimoMs, ilegibles } = datos[torre];
     const otros = lista.filter((t) => t !== torre).map((t) => med(datos[t].filas.filter((f) => f.ms > ahoraMs - 48 * H && mediodiaLocal(f.ms)).map((f) => f.CO2))).filter((x) => x != null);
     const r = evaluarTorre({ filas, ahoraMs, ultimoArchivoMs: ultimoMs, latido: lat, base: bases[torre] || {}, red: { co2Mediodia: med(otros) }, abiertas: (memoria.abiertas || {})[torre] || [],
       estaciones: (afuera[torre] && afuera[torre].estaciones) || [], satelite: (afuera[torre] && afuera[torre].satelite) || [] });
-    resultados.push({ torre, ...r });
-    const ayer = porDia(filas, { completos: true }).pop();
-    if (ayer) qc[torre] = qcSerie(ayer.filas, cfg).buenosPct;
+    resultados.push({ torre, ...r, ilegibles });
+    // revisión n3 de Codex (#38, bloqueante 4): «datos buenos AYER» sólo si el día es efectivamente ayer (día local de la torre);
+    // si ayer no está completo, se rotula la fecha real del último día completo, o «ayer: sin datos»
+    const diaAyer = diaLocal(ahoraMs - DIA);
+    const completos = porDia(filas.filter(conMedicion), { completos: true }).filter((d) => d.dia <= diaAyer);
+    const deAyer = completos.find((d) => d.dia === diaAyer);
+    const ultimo = deAyer || completos[completos.length - 1];
+    qc[torre] = ultimo ? { dia: ultimo.dia, esAyer: !!deAyer, ...qcSerie(ultimo.filas, cfg).buenosPct } : { dia: null, esAyer: false };
   }
   const externos = externosDeTorres(resultados);
   const abiertas = Object.fromEntries(resultados.map((x) => [x.torre, x.fallas.map((f) => f.codigo)]));
@@ -73,6 +91,7 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
     conteos: { torres: lista.length, urgentes: externos.abiertas.filter((a) => a.avisar).length, visita: externos.abiertas.filter((a) => a.severidad === 'visita').length } };
 }
 const mediodiaLocal = (ms) => { const h = new Date(ms - 3 * H).getUTCHours(); return h >= 12 && h <= 17; };
+const diaLocal = (ms) => new Date(ms - 3 * H).toISOString().slice(0, 10);       // como fallas.porDia (hora argentina)
 
 async function main() {
   if (process.argv[2] !== 'evaluar') throw new Error('modo: evaluar');
