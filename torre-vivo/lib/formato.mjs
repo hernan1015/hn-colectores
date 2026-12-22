@@ -11,7 +11,8 @@
 //     SEG,U,V,W,TS,CO2,H2O,DIAG_SONIC,DIAG_IRGA,SIGNAL
 //     0.00,1.234,-0.456,0.012,25.31,16.02,812.3,0,0,96
 //
-// La cabecera con `filas=` es lo que deja detectar un archivo CORTADO aunque el gzip cierre bien. El checksum (sha256 de
+// La cabecera con `filas=` deja detectar un archivo CORTADO aunque el gzip cierre bien; además el crudo tiene que CUBRIR la
+// hora (ver leerCrudo y COBERTURA_MIN: si no, entra como PARCIAL y sigue faltando). El checksum (sha256 de
 // los bytes tal como viajan) lo manda la torre aparte, en el pedido. Cualquier otro formato entra por un ADAPTADOR
 // (adaptadores/), que lo pasa a éste: el receptor nunca exige una marca de torre.
 import zlib from 'node:zlib';
@@ -42,6 +43,19 @@ export const OBLIGATORIAS_RESUMEN = Object.freeze(['TIMESTAMP_START', 'TIMESTAMP
 export const COLUMNAS_CRUDO = Object.freeze(['SEG', 'U', 'V', 'W', 'TS', 'CO2', 'H2O', 'DIAG_SONIC', 'DIAG_IRGA', 'SIGNAL']);
 
 export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+// ---------- el nombre ORIGINAL que manda la torre (revisión n3 de Codex, bloqueante 1: path traversal) ----------
+// El nombre que la torre pone en `?nombre=` (el de su datalogger, si usa un adaptador) NUNCA entra en una clave de
+// almacenamiento: las claves se arman sólo con partes controladas (torre autenticada, tipo, sello y sha). Igual se valida
+// ANTES de todo con una lista blanca, para cortar en la puerta cualquier intento: sólo letras ASCII, dígitos, «.», «_» y «-»,
+// sin «..», empezando con letra o dígito, de 1 a NOMBRE_MAX caracteres. Nada de «/», «\», «%» (codificados), espacios ni NUL.
+export const NOMBRE_MAX = 100;
+export function nombreOriginalSeguro(nombre) {
+  if (typeof nombre !== 'string') return false;
+  if (nombre.length < 1 || nombre.length > NOMBRE_MAX) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(nombre)) return false;
+  return !nombre.includes('..');
+}
 
 // ---------- tiempos ----------
 const p2 = (n) => String(n).padStart(2, '0');
@@ -154,11 +168,30 @@ export function escribirCrudo(torre, inicioMs, hz, filas, nivel = 6) {
   return zlib.gzipSync(Buffer.from(out.join('\n') + '\n'), { level: nivel });
 }
 
+// ---------- la COBERTURA del crudo (revisión n3 de Codex, bloqueante 2) ----------
+// Un crudo es COMPLETO sólo si cubre la hora: muestras esperadas = hz × duración (3600 s; `crudoSegundos` de la torre en
+// TORRES_CONFIG existe SÓLO para el simulador, que genera horas reducidas), con una TOLERANCIA del 1 %: al menos el 99 %
+// (COBERTURA_MIN) de las ranuras de 1/hz s de la hora tienen que tener una muestra VÁLIDA. Una muestra es válida si:
+//   · su SEG es un número, dentro de [0, duración) y MAYOR que el de la anterior (tiempos monótonos dentro de la hora);
+//   · cae en una ranura propia (dos muestras en la misma ranura de 1/hz cuentan una vez: no se «cubre» apretando filas);
+//   · U, V, W, TS, CO2 y H2O son números finitos, distintos de -9999 y dentro de un rango físico (RANGO_CRUDO).
+// Lo ESTRUCTURAL roto (gzip, cabecera, filas= que no coincide, columnas) se rechaza (422: llegó roto, la torre reenvía).
+// Lo que llega entero pero NO cubre la hora (pocas filas, tiempos fuera de la hora o hacia atrás, valores inválidos, hz
+// distinto del declarado para la torre) se acepta como PARCIAL: se guarda aparte (crudo-parcial/) y el inventario lo sigue
+// contando como FALTANTE (y lo lista en «parciales»), nunca como presente.
+export const COBERTURA_MIN = 0.99;
+// CO2 y H2O: las unidades cambian con el instrumento (densidad o fracción molar) y el ruido puede dar valores apenas negativos:
+// para ellos sólo se exige un número finito, distinto de -9999 y de magnitud razonable.
+export const RANGO_CRUDO = Object.freeze({ U: [-60, 60], V: [-60, 60], W: [-20, 20], TS: [-60, 70], CO2: [-1e5, 1e5], H2O: [-1e5, 1e5] });
+const I_MED = ['U', 'V', 'W', 'TS', 'CO2', 'H2O'].map((c) => [c, COLUMNAS_CRUDO.indexOf(c)]);
+
 /**
- * Valida un crudo (gzip entero, cabecera, cantidad de filas, columnas). No devuelve las filas (pueden ser 72 000):
- * con `conFilas` sí (para los tests y el control de covarianzas del simulador).
+ * Valida un crudo y mide su COBERTURA de la hora. No devuelve las filas (pueden ser 72 000) salvo con `conFilas`.
+ * opciones: { segundos = 3600, hz = null (el declarado para la torre: si no coincide, es parcial), conFilas = false }
+ * → { ok: false, motivo }   (roto: 422)
+ * | { ok: true, hz, filas, esperadas, validas, cobertura, parcial, motivoParcial, datos }
  */
-export function leerCrudo(buf, esperado = null, { conFilas = false } = {}) {
+export function leerCrudo(buf, esperado = null, { conFilas = false, segundos = 3600, hz: hzDeclarado = null } = {}) {
   let txt;
   try { txt = zlib.gunzipSync(buf).toString('utf8'); } catch { return { ok: false, motivo: 'gzip roto o cortado' }; }
   if (!txt.endsWith('\n')) return { ok: false, motivo: 'cortado (sin fin de línea final)' };
@@ -167,23 +200,48 @@ export function leerCrudo(buf, esperado = null, { conFilas = false } = {}) {
   if (!cab) return { ok: false, motivo: 'sin cabecera hn-torre crudo v1' };
   if (esperado && (cab.torre !== esperado.torre || deSello(cab.inicio) !== esperado.ms)) return { ok: false, motivo: 'la cabecera no coincide con el nombre' };
   const n = Number(cab.filas), hz = Number(cab.hz);
-  if (!Number.isInteger(n) || n < 1 || !(hz > 0 && hz <= 100)) return { ok: false, motivo: 'filas= o hz= inválido' };
+  if (!Number.isInteger(n) || n < 1 || !(hz >= 1 && hz <= 100)) return { ok: false, motivo: 'filas= o hz= inválido' };
   if ((lineas[1] || '') !== COLUMNAS_CRUDO.join(',')) return { ok: false, motivo: 'columnas del crudo distintas de las del formato' };
   if (lineas.length - 2 !== n) return { ok: false, motivo: `filas: dice ${n}, trae ${lineas.length - 2}` };
   const nc = COLUMNAS_CRUDO.length;
   const filas = conFilas ? [] : null;
+  const dur = Number(segundos) > 0 ? Number(segundos) : 3600;
+  const esperadas = Math.max(1, Math.round(hz * dur));
+  const ranuras = new Uint8Array(esperadas);
+  let validas = 0, antSeg = -Infinity, fueraHora = 0, atras = 0, invalidos = 0;
   for (let i = 2; i < lineas.length; i++) {
     const v = lineas[i].split(',');
     if (v.length !== nc) return { ok: false, motivo: 'una fila con otra cantidad de columnas' };
     if (conFilas) filas.push(v.map(Number));
+    const seg = v[0] === '' ? NaN : Number(v[0]);
+    if (!Number.isFinite(seg) || seg < 0 || seg >= dur) { fueraHora++; continue; }
+    if (!(seg > antSeg)) { atras++; continue; }
+    antSeg = seg;
+    let sana = true;
+    for (const [c, j] of I_MED) {
+      const x = v[j] === '' ? NaN : Number(v[j]);
+      if (!Number.isFinite(x) || x === FALTA || x < RANGO_CRUDO[c][0] || x > RANGO_CRUDO[c][1]) { sana = false; break; }
+    }
+    if (!sana) { invalidos++; continue; }
+    const k = Math.min(esperadas - 1, Math.floor(seg * hz + 1e-6));
+    if (!ranuras[k]) { ranuras[k] = 1; validas++; }
   }
-  return { ok: true, hz, filas: n, datos: filas };
+  const cobertura = validas / esperadas;
+  const otroHz = hzDeclarado != null && Number(hzDeclarado) !== hz;
+  const motivos = [];
+  if (otroHz) motivos.push(`hz=${hz}, pero la torre está declarada a ${hzDeclarado} Hz`);
+  if (cobertura < COBERTURA_MIN) motivos.push(`cubre el ${Math.floor(cobertura * 1000) / 10} % de la hora (${validas} de ${esperadas} muestras válidas)`);
+  if (fueraHora) motivos.push(`${fueraHora} muestra(s) con el tiempo fuera de la hora`);
+  if (atras) motivos.push(`${atras} muestra(s) con el tiempo hacia atrás o repetido`);
+  if (invalidos) motivos.push(`${invalidos} muestra(s) con valores inválidos`);
+  const parcial = otroHz || cobertura < COBERTURA_MIN;
+  return { ok: true, hz, filas: n, esperadas, validas, cobertura, parcial, motivoParcial: parcial ? motivos.join('; ') : null, datos: filas };
 }
 
-/** Valida según el tipo del nombre. */
-export function validar(nombre, buf) {
+/** Valida según el tipo del nombre. `opciones` = las del crudo ({ segundos, hz }, de la configuración de la torre). */
+export function validar(nombre, buf, opciones = {}) {
   const n = leerNombre(nombre);
   if (!n) return { ok: false, motivo: 'nombre fuera del formato' };
-  const r = n.tipo === 'resumen' ? leerResumen(buf, n) : leerCrudo(buf, n);
+  const r = n.tipo === 'resumen' ? leerResumen(buf, n) : leerCrudo(buf, n, opciones);
   return { ...r, n };
 }

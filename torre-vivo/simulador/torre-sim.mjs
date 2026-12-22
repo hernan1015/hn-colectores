@@ -111,12 +111,21 @@ export function crearTorre({ id, token, fuente, fallas = [], crudo = { hz: 20, s
     await receptor({ metodo: 'POST', ruta: '/torre/v1/latido', headers: cab, cuerpo: Buffer.from(JSON.stringify({ cola: cola.size })) }, ms);
     if (volvio || ms - est.ultimoPendientes >= H) {
       est.ultimoPendientes = ms;
-      const p = await receptor({ metodo: 'GET', ruta: '/torre/v1/pendientes', query: { horas: 72 }, headers: cab }, ms);
-      if (p.status === 200) {
-        cuenta.pedidosAtrasados++;
+      // el inventario va PAGINADO desde el último punto confirmado: se sigue `siguiente` hasta `completo`
+      let query = {};
+      for (let pagina = 0; pagina < 50; pagina++) {
+        const p = await receptor({ metodo: 'GET', ruta: '/torre/v1/pendientes', query, headers: cab }, ms);
+        if (p.status !== 200) break;
+        if (!pagina) cuenta.pedidosAtrasados++;
         const sinDato = [];
-        for (const n of p.cuerpo.faltan) { if (memoria.has(n)) { if (!cola.has(n)) cuenta.reenviadosPorPendientes++; cola.add(n); } else if (!esFuturo(n, ms)) sinDato.push(n); }
+        for (const n of p.cuerpo.faltan || []) {
+          // un PARCIAL ya mandado: la torre no tiene nada mejor que el que mandó → lo declara sin dato (hueco real, aparte)
+          if (memoria.has(n) && !(p.cuerpo.parciales || []).includes(n)) { if (!cola.has(n)) cuenta.reenviadosPorPendientes++; cola.add(n); }
+          else if (!esFuturo(n, ms) && !cola.has(n)) sinDato.push(n);
+        }
         if (sinDato.length) { cuenta.sinDato += sinDato.length; await receptor({ metodo: 'POST', ruta: '/torre/v1/sin-dato', headers: cab, cuerpo: Buffer.from(JSON.stringify({ nombres: sinDato })) }, ms); }
+        if (p.cuerpo.completo || !p.cuerpo.hay_mas) break;
+        query = Object.fromEntries(Object.entries(p.cuerpo.siguiente || {}).filter(([, v]) => v).map(([k, v]) => ['desde_' + k, v]));
       }
     }
     for (const n of [...cola].sort()) {
@@ -134,7 +143,7 @@ export function crearTorre({ id, token, fuente, fallas = [], crudo = { hz: 20, s
       if (res.status === 422) { cuenta.rechazos++; continue; }                    // roto: queda en la cola
       if (res.status >= 500) continue;
       if (prob.duplicado && rnd() < prob.duplicado) { cuenta.duplicadosEnviados++; continue; }   // se perdió la respuesta: lo va a volver a mandar
-      if (res.status === 200 || res.status === 201 || res.status === 409) cola.delete(n);
+      if (res.status === 200 || res.status === 201 || res.status === 202 || res.status === 409) { cola.delete(n); if (res.status === 202) cuenta.parciales = (cuenta.parciales || 0) + 1; }
     }
   }
   return { id, cerrar, enviar, memoria, cola, est, cuenta, activa };
