@@ -11,7 +11,7 @@ const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const COPIAR = ['robot-avisos', 'vigia-estaciones', 'estaciones-privadas', 'granizo-archivo', 'vigia', 'lib', 'estaciones-parseo', 'sipan-alto-valle'];
 const T = 'robot-avisos/test/robot.test.mjs';
 const RB = 'robot-avisos/lib/robot.mjs', D = 'robot-avisos/lib/diagnostico.mjs', F = 'robot-avisos/lib/fuentes.mjs', RS = 'robot-avisos/lib/resumen.mjs';
-const S = 'robot-avisos/lib/sondas.mjs', M = 'robot-avisos/robot-avisos.mjs';
+const S = 'robot-avisos/lib/sondas.mjs', M = 'robot-avisos/robot-avisos.mjs', ME = 'robot-avisos/lib/memoria.mjs';
 
 // [qué rompe, archivo, buscar, reemplazo]
 const MUTANTES = [
@@ -19,9 +19,12 @@ const MUTANTES = [
   ['umbral · 1 h (avisa con < 2 h)', F, 'export const UMBRAL_MIN_H = 2;', 'export const UMBRAL_MIN_H = 1;'],
   ['origen · no mira la sonda (relanza igual)', D, "if (o.estado === 'ok') {\n    const nuevo", "if (false) {\n    const nuevo"],
   ['origen · cualquier dato del origen cuenta como nuevo', D, 'const nuevo = o.ultimoMs != null && o.ultimoMs > (nuestroMs == null ? 0 : nuestroMs) + MARGEN_ORIGEN_MIN * MIN;', 'const nuevo = o.ultimoMs != null;'],
-  ['origen · «no contesta» se toma como nuestro', D, "if (o.estado === 'no-contesta') {", "if (o.estado === 'nunca') {"],
+  // revisión n3 · bloqueante 1: la sonda que falla no confirma el origen
+  ['sonda caída · vuelve a contar como origen confirmado', D, 'hallazgos.push(`No se pudo consultar la fuente (', "return { causa: 'origen', hallazgos, acciones, queHacer: null }; hallazgos.push(`No se pudo consultar la fuente ("],
+  ['sonda caída · origenAlResumen silencia también lo desconocido', RB, "origenAlResumen && i.causa === 'origen';", "origenAlResumen && (i.causa === 'origen' || i.causa === 'desconocida');"],
+  ['sonda 403 · relanza igual (insiste con la fuente que frena)', D, 'const nosFrena = sinConsulta && (o.http === 403 || o.http === 429);', 'const nosFrena = false;'],
   ['arreglo · no relanza', D, "if (!queHacer) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs });", ''],
-  ['arreglo · no cancela la trabada', D, "acciones.push({ tipo: 'cancelar', run: enCurso.id }, ", 'acciones.push('],
+  ['arreglo · no cancela la trabada', D, "acciones.push({ tipo: 'cancelar', run: enCurso.id });", ''],
   ['arreglo · no levanta el freno', D, "if (o.estado === 'ok') acciones.push({ tipo: 'levantar-marca' });", ''],
   ['arreglo · no relanza el parseo', D, "acciones.push({ tipo: 'parseo', horas });", ''],
   ['relleno · no pide el relleno', D, "acciones.push({ tipo: 'rellenar', workflow: fuente.workflow, inputs: { ...fuente.relleno, desde } });", ''],
@@ -29,7 +32,7 @@ const MUTANTES = [
   ['mail · repite en cada vuelta', RB, 'if (!i.avisado && !i.esperando', 'if (!i.esperando'],
   ['mail · no espera la verificación del arreglo', RB, 'if (!i.avisado && !i.esperando', 'if (!i.avisado'],
   ['mail · espera para siempre (nunca avisa tras el arreglo)', RB, ' && !(p && p.esperando);', ';'],
-  ['mail · sin «resuelto»', RB, 'if (p.avisado) resueltos.push(', 'if (false) resueltos.push('],
+  ['mail · sin «resuelto»', RB, 'if (p.avisado) pendientes[clave] =', 'if (false) pendientes[clave] ='],
   ['mail · la lectura avisa en la 1.ª vuelta', RB, " && !(c.tipo === 'lectura' && !p)", ''],
   ['mail · origenAlResumen no silencia', RB, "const silencioOrigen = origenAlResumen && i.causa === 'origen';", 'const silencioOrigen = false;'],
   ['incidente · cierra la red que no se pudo leer', RB, 'if (!posibles.has(clave)) { inc[clave] = p; continue; }', ''],
@@ -40,8 +43,27 @@ const MUTANTES = [
   ['resumen · sin las calladas', RS, "(calladas.length ? ` · ${calladas.length} callada(s) más de 24 h: ${calladas.join(', ')}` : '')", "''"],
   ['sondas · reintenta / no corta con 403', S, 'const corta = (s) => s === 403 || s === 429 || s >= 500;', 'const corta = (s) => false;'],
   ['sondas · sin pausa entre pedidos', S, 'if (n++) await dormir(PASO_MS);', 'n++;'],
-  ['mandar · guarda el estado aunque el mail falle', M, 'for (const m of ev.mails) { await enviar({ ...cfg, asunto: m.asunto, cuerpo: m.cuerpo }); n++; }', 'for (const m of ev.mails) { try { await enviar({ ...cfg, asunto: m.asunto, cuerpo: m.cuerpo }); } catch {} n++; }'],
-  ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(v.estadoSiNoSale.incidentes))', 'const publico = { abiertos: Object.keys(v.estadoSiNoSale.incidentes)'],
+  ['mandar · da por avisado aunque el mail falle', M, 'catch { fallados.push(m.tipo); continue; }', 'catch { fallados.push(m.tipo); }'],
+  // revisión n3 · bloqueante 2: cada mail se confirma por separado y el «resuelto» espera a salir
+  ['resuelto · el pendiente se olvida si falló el envío', RB, 'for (const [k, r] of Object.entries(prev.pendientes || {})) pendientes[k] = r;', ''],
+  ['resuelto · se da por entregado sin mandarlo', RB, 'for (const k of efecto.resueltos || []) delete e.pendientes[k];', ''],
+  ['mandar · confirma todo junto al final (si falla el 2.º, repite el 1.º)', M,
+    '    await guardarMemoria(mem, estado, cuando);\n    enviados.push(m.tipo);\n    if (m.efecto && m.efecto.resumen) await marcarResumen(almacen, m.efecto.resumen, cuando);\n  }\n',
+    '    enviados.push(m.tipo);\n    if (m.efecto && m.efecto.resumen) await marcarResumen(almacen, m.efecto.resumen, cuando);\n  }\n  if (!fallados.length) await guardarMemoria(mem, estado, cuando);\n'],
+  ['mandar · no marca el resumen del día en R2', M, 'if (m.efecto && m.efecto.resumen) await marcarResumen(', 'if (false) await marcarResumen('],
+  // revisión n3 · bloqueante 3: la memoria no depende sólo de la caché
+  ['memoria · sólo la caché (no lee R2)', ME, 'const b = await almacen.leer(CLAVE_R2);', 'const b = null;'],
+  ['memoria · no escribe R2', ME, 'await almacen.escribir(CLAVE_R2, txt); ', ''],
+  ['memoria · no elige la copia más nueva', ME, 'if (deR2 && (!deCache || ms(deR2) >= ms(deCache)))', 'if (deR2)'],
+  ['memoria · estado perdido sin aviso', M, 'if (perdida && !estado.avisoMemoria) estado.avisoMemoria =', 'if (false) estado.avisoMemoria ='],
+  ['memoria · el aviso de estado perdido se repite', RB, 'if (efecto.memoria) delete e.avisoMemoria;', ''],
+  ['memoria · ignora la marca del resumen del día', M, 'if (tocaResumen(estado, ahoraMs) && !resumenYaSalio)', 'if (tocaResumen(estado, ahoraMs))'],
+  ['memoria · ilegible arregla igual (pasa el tope)', M, "sinArreglos: !!memoria && memoria.origen === 'ilegible'", 'sinArreglos: false'],
+  // la cadena cada media hora
+  ['cadena · nunca se frena', M, 'return { relanzar: seguidas < n,', 'return { relanzar: true,'],
+  ['cadena · avisa en cada corrida frenada', M, 'avisar: seguidas === n,', 'avisar: seguidas >= n,'],
+
+  ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
 ];
 
 const base = process.env.ROBOT_TMP || os.tmpdir();

@@ -6,7 +6,9 @@
 //     «arreglado solo» para el resumen). Si no volvió, o no había nada que hacer, sale UN mail con lo que encontró y lo que
 //     hizo. No se repite mientras dure. Cuando vuelve el dato y se había avisado, sale un «resuelto» corto.
 //   · Una estación sola callada (la Davis) NO es incidente: va al resumen diario (lo arma resumen.mjs).
-//   · Con `origenAlResumen`, un incidente de causa ORIGEN no manda mail: va al resumen (decide el maker; plan §6.1).
+//   · Con `origenAlResumen`, un incidente de causa ORIGEN CONFIRMADO (la fuente contestó y no tiene dato nuevo) no manda
+//     mail: va al resumen (decide el maker; plan §6.1). Si la sonda no pudo consultar la fuente, la causa NO es «origen»
+//     y el aviso sale igual (revisión n3, bloqueante 1).
 //   · Los arreglos tienen tope: MAX_INTENTOS por incidente, y re-diagnóstico de los ya avisados cada REDIAG_H.
 // Todo inyectado (lecturas, sondas, Actions, R2, reloj): los tests la corren sin red.
 import { FUENTES, UMBRAL_MIN_H } from './fuentes.mjs';
@@ -101,11 +103,15 @@ const CAUSA = { origen: 'de ORIGEN (la fuente no tiene dato)', nuestra: 'NUESTRA
  * UNA VUELTA. deps = { sondear(id), actions, almacen, repoVisible } (cualquiera puede faltar: esa parte no se mira / no se hace).
  * → { estadoSiNoSale, estadoSiSale, avisos: [inc], resueltos: [inc], eventos: [{ clave, evento, causa, acciones }] }
  */
-export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves = {}, origenAlResumen = false }) {
+export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves = {}, origenAlResumen = false, sinArreglos = false }) {
   const prev = estadoPrev && estadoPrev.v === 2 ? estadoPrev : { v: 2, incidentes: {}, historial: [], resumenes: {} };
+  // «resuelto» PENDIENTE de aviso (revisión n3, bloqueante 2): un incidente avisado que se cerró queda acá hasta que el
+  // «resuelto» salga de verdad (lo borra aplicarEfecto, en robot-avisos.mjs mandar). Si el envío falla, sigue acá.
+  const pendientes = {};
+  for (const [k, r] of Object.entries(prev.pendientes || {})) pendientes[k] = r;
   const { abiertas, evaluadas } = condiciones({ lecturas, ahoraMs, claves });
   const iso = new Date(ahoraMs).toISOString();
-  const inc = {}, avisos = [], resueltos = [], eventos = [], historial = [...(prev.historial || [])];
+  const inc = {}, avisos = [], eventos = [], historial = [...(prev.historial || [])];
 
   for (const c of abiertas) {
     const p = prev.incidentes[c.clave];
@@ -122,7 +128,8 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
           acciones: [], queHacer: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? 'renovar el secreto RADAR_TOKEN de hn-colectores (Settings → Secrets → Actions)' : null };
       i.causa = d.causa; i.hallazgos = d.hallazgos; i.queHacer = d.queHacer; i.ultimoDiag = iso;
       i.rellena = fuente.rellena; i.comoRellena = fuente.comoRellena;
-      if (d.acciones.length && i.intentos < MAX_INTENTOS && deps.actions) {
+      if (d.acciones.length && sinArreglos) i.hallazgos.push('No arreglé nada: no pude leer mi memoria y no sé cuántos intentos van.');
+      else if (d.acciones.length && i.intentos < MAX_INTENTOS && deps.actions) {
         hizo = await ejecutar(d.acciones, { actions: deps.actions, almacen: deps.almacen, fuente, ahoraMs });
         i.intentos++;
         i.acciones.push(...hizo.map((a) => ({ ...a, cuando: iso })));
@@ -146,21 +153,39 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     const arreglado = (p.acciones || []).some((a) => a.ok);
     const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo) };
     historial.push(h);
-    if (p.avisado) resueltos.push({ ...p, clave, hasta: iso });
+    if (p.avisado) pendientes[clave] = { nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa };
     eventos.push({ clave, evento: 'cierra', causa: p.causa, acciones: [], arreglado });
   }
+  const resueltos = Object.entries(pendientes).map(([clave, r]) => ({ ...r, clave }));
   const limite = ahoraMs - HISTORIAL_DIAS * 24 * H;
   const hist = historial.filter((h) => Date.parse(h.hasta) >= limite);
-  const estadoSiNoSale = { v: 2, incidentes: inc, historial: hist, resumenes: prev.resumenes || {} };
-  const incSale = Object.fromEntries(Object.entries(inc).map(([k, v]) => [k, avisos.some((a) => a.clave === k) ? { ...v, avisado: iso } : v]));
-  const estadoSiSale = { ...estadoSiNoSale, incidentes: incSale };
-  return { estadoSiNoSale, estadoSiSale, avisos, resueltos, eventos };
+  const estado = { v: 2, incidentes: inc, historial: hist, resumenes: prev.resumenes || {}, pendientes };
+  if (prev.avisoMemoria) estado.avisoMemoria = prev.avisoMemoria;
+  return { estado, estadoSiNoSale: estado, avisos, resueltos, eventos };
+}
+
+/**
+ * Lo que un mail confirma cuando SALE (revisión n3, bloqueante 2: cada mail se confirma por separado).
+ * efecto = { avisados: [clave], resueltos: [clave], resumen: 'AAAA-MM-DD', memoria: true }
+ */
+export function aplicarEfecto(estado, efecto = {}, iso) {
+  const e = { ...estado, incidentes: { ...(estado.incidentes || {}) }, pendientes: { ...(estado.pendientes || {}) }, resumenes: { ...(estado.resumenes || {}) } };
+  for (const k of efecto.avisados || []) if (e.incidentes[k]) e.incidentes[k] = { ...e.incidentes[k], avisado: iso };
+  for (const k of efecto.resueltos || []) delete e.pendientes[k];
+  if (efecto.resumen) {
+    const corte = new Date(Date.parse(iso) - 7 * 24 * H - 3 * H).toISOString().slice(0, 10);
+    e.resumenes = { ...Object.fromEntries(Object.entries(e.resumenes).filter(([d]) => d >= corte)), [efecto.resumen]: iso };
+  }
+  if (efecto.memoria) delete e.avisoMemoria;
+  return e;
 }
 
 /** EL MAIL INMEDIATO de la vuelta (avisos + resueltos), o null. Una línea de «qué hacer» que se entienda desde el celular. */
-export function mailInmediato({ avisos, resueltos, ahoraMs }) {
-  if (!avisos.length && !resueltos.length) return null;
+export function mailInmediato({ avisos, resueltos, ahoraMs, avisoMemoria = null }) {
+  if (!avisos.length && !resueltos.length && !avisoMemoria) return null;
   const p = [];
+  if (avisoMemoria) p.push(`⚠ ESTADO PERDIDO, RECONSTRUYO: el robot no encontró su memoria (${avisoMemoria.origen === 'ilegible' ? 'R2 no se pudo leer y no hay caché' : 'ni en R2 ni en la caché'}) el ${fmtAR(Date.parse(avisoMemoria.cuando))} ART.`,
+    '  Los incidentes abiertos se vuelven a evaluar desde cero: puede llegar de nuevo un aviso ya mandado. QUÉ HAY QUE HACER: nada; si se repite, mirar R2 (robot-avisos/estado.json).', '');
   for (const a of avisos) {
     p.push('⚠ ' + a.titulo, `  Desde: ${fmtAR(Date.parse(a.desde))} ART · causa: ${CAUSA[a.causa] || a.causa}`);
     p.push('  QUÉ HAY QUE HACER: ' + (a.queHacer || (a.causa === 'origen' ? 'nada: es de la fuente; se sigue vigilando y llega «resuelto» cuando vuelva' : 'nada por ahora; se sigue vigilando')));
@@ -173,6 +198,7 @@ export function mailInmediato({ avisos, resueltos, ahoraMs }) {
   p.push(`Vuelta del ${fmtAR(ahoraMs)} ART · robot-avisos (hn-colectores, GitHub Actions). El resumen de todo va en el mail diario de las 9.`);
   const asunto = avisos.length === 1 && !resueltos.length ? '⚠ HN AGRO: ' + avisos[0].titulo
     : avisos.length ? `⚠ HN AGRO: ${avisos.length} incidente(s)${resueltos.length ? ' y ' + resueltos.length + ' resuelto(s)' : ''}`
-      : resueltos.length === 1 ? '✔ HN AGRO resuelto: ' + resueltos[0].nombre : `✔ HN AGRO: ${resueltos.length} resueltos`;
+      : resueltos.length === 1 ? '✔ HN AGRO resuelto: ' + resueltos[0].nombre : resueltos.length ? `✔ HN AGRO: ${resueltos.length} resueltos`
+        : '⚠ HN AGRO: el robot de avisos perdió su estado y lo reconstruye';
   return { asunto: asunto.slice(0, 200), cuerpo: p.join('\n') };
 }

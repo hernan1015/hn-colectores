@@ -3,31 +3,40 @@
 // sin dato, DESPUÉS de diagnosticar (origen o nuestro) y de intentar el arreglo.
 //   node robot-avisos/robot-avisos.mjs evaluar --estado <dir> --salida eval.json [--seco]
 //        → lee (base, R2, hn-radar), diagnostica, ARREGLA (relanza, cancela, levanta el freno, pide el relleno), deja
-//          <dir>/estado.json (lo que vale si NO sale el mail) y la fila de registro_procesos; avisar/cambio en GITHUB_OUTPUT.
+//          la MEMORIA (lo que vale si NO sale el mail) en R2 (robot-avisos/estado.json, privado) y en <dir>/estado.json (la
+//          copia de la caché), y la fila de registro_procesos; avisar/cambio en GITHUB_OUTPUT. Ver lib/memoria.mjs.
 //          --seco: sólo lee y muestra (sin sondas de origen, sin arreglos, sin estado, sin registro).
 //   node robot-avisos/robot-avisos.mjs mandar --evaluacion eval.json --estado <dir>
-//        → los mails (SATCHI_SMTP_*, SATCHI_VIGIA_DESTINO); SÓLO si salieron todos deja <dir>/estado.json con lo avisado.
+//        → los mails (SATCHI_SMTP_*, SATCHI_VIGIA_DESTINO), CADA UNO confirmado al salir: su efecto (avisado, «resuelto»
+//          entregado, resumen del día) se guarda en la memoria en el acto; el que falla queda pendiente para la vuelta siguiente.
+//   node robot-avisos/robot-avisos.mjs cadena   → ¿se relanza la cadena? (freno tras FRENO_CADENA corridas en rojo, 1 mail)
 // Entorno: PARSEO_PG_URL (rol colector_estaciones), R2_* (los de la ronda), RADAR_TOKEN (lectura de hn-radar), GITHUB_TOKEN y
 // GITHUB_REPOSITORY (Actions de este repo: relanzar y cancelar), VIGIA_ESTACIONES_CLAVE, ROBOT_ORIGEN_AL_RESUMEN (si/no).
 // El registro de Actions es PÚBLICO: se imprimen sólo cantidades y claves de fuente (las de estación, contadas).
 import fs from 'node:fs';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REDES, estacionesClave } from '../vigia-estaciones/lib/redes.mjs';
 import { leerTodo } from '../vigia-estaciones/lib/lectura.mjs';
 import { clavesPublicas } from '../vigia-estaciones/vigia-estaciones.mjs';
 import { leerEstado as leerGranizo } from '../granizo-archivo/lib/frescura.mjs';
-import { vuelta, mailInmediato } from './lib/robot.mjs';
+import { vuelta, mailInmediato, aplicarEfecto } from './lib/robot.mjs';
+import { leerMemoria, guardarMemoria, resumenMarcado, marcarResumen } from './lib/memoria.mjs';
 import { armarResumen, tocaResumen, diaAR } from './lib/resumen.mjs';
 import { sondear } from './lib/sondas.mjs';
 import { clienteActions } from './lib/actions.mjs';
 
-const ARCHIVO_ESTADO = 'estado.json';
 export const PROCESO = 'robot_avisos';
 export const PROCESO_LATIDO_VIEJO = 'vigia_estaciones';   // doctor-latido (hn-agro) mira éste: se sigue escribiendo hasta cambiarlo
+export const FRENO_CADENA = 4;                            // corridas seguidas con error → la cadena deja de relanzarse (avisa 1 vez)
+const FALLAS = new Set(['failure', 'timed_out', 'startup_failure']);
 
-export function leerEstadoDir(dir) { try { return JSON.parse(fs.readFileSync(path.join(dir, ARCHIVO_ESTADO), 'utf8')); } catch { return null; } }
-function escribirEstado(dir, e) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, ARCHIVO_ESTADO), JSON.stringify(e)); }
+/** La memoria de la vuelta (R2 + caché) y si el resumen de hoy ya salió (la marca del día, aparte del estado). */
+export async function cargarMemoria({ almacen, dir, ahoraMs }) {
+  const memoria = await leerMemoria({ almacen, dir });
+  let resumenYaSalio = false;
+  if (tocaResumen(memoria.estado, ahoraMs)) resumenYaSalio = (await resumenMarcado(almacen, diaAR(ahoraMs))) === true;
+  return { memoria, resumenYaSalio };
+}
 
 /** El archivo del radar: las líneas de manifiesto.txt de dia-<ayer> y dia-<hoy> (hn-radar). null si no se pudo leer. */
 export async function leerRadar(cliente, ahoraMs) {
@@ -44,24 +53,34 @@ export async function leerRadar(cliente, ahoraMs) {
 }
 
 /** La corrida entera, con todo inyectable. lecturas = { estaciones, granizo, radar }. */
-export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(), deps = {}, claves = {}, origenAlResumen = false }) {
-  const v = await vuelta({ lecturas, estadoPrev, ahoraMs, deps, claves, origenAlResumen });
+/**
+ * `memoria` = { origen: 'r2' | 'cache' | 'perdido' | 'ilegible' } (de leerMemoria): con 'perdido' o 'ilegible' la vuelta lo
+ * avisa UNA vez («estado perdido, reconstruyo»); con 'ilegible' además no arregla nada (el tope de intentos no se conoce).
+ * `resumenYaSalio`: la marca del día en R2 (por si se perdió el estado). Cada mail lleva su `efecto`: lo que confirma al salir.
+ */
+export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(), deps = {}, claves = {}, origenAlResumen = false, memoria = null, resumenYaSalio = false }) {
+  const iso = new Date(ahoraMs).toISOString();
+  const perdida = !!memoria && (memoria.origen === 'perdido' || memoria.origen === 'ilegible');
+  const v = await vuelta({ lecturas, estadoPrev: perdida ? null : estadoPrev, ahoraMs, deps, claves, origenAlResumen, sinArreglos: !!memoria && memoria.origen === 'ilegible' });
+  const estado = v.estado;
+  if (perdida && !estado.avisoMemoria) estado.avisoMemoria = { cuando: iso, origen: memoria.origen };
   const mails = [];
-  const inm = mailInmediato({ avisos: v.avisos, resueltos: v.resueltos, ahoraMs });
-  if (inm) mails.push({ tipo: 'inmediato', ...inm });
-  let estadoSiSale = v.estadoSiSale;
+  const inm = mailInmediato({ avisos: v.avisos, resueltos: v.resueltos, ahoraMs, avisoMemoria: estado.avisoMemoria || null });
+  if (inm) mails.push({ tipo: 'inmediato', ...inm, efecto: { avisados: v.avisos.map((a) => a.clave), resueltos: v.resueltos.map((r) => r.clave), memoria: !!estado.avisoMemoria } });
   let conteos = null;
-  if (tocaResumen(v.estadoSiNoSale, ahoraMs)) {
-    const r = armarResumen({ lecturas, estado: v.estadoSiNoSale, ahoraMs, claves });
-    mails.push({ tipo: 'resumen', asunto: r.asunto, cuerpo: r.cuerpo });
+  if (tocaResumen(estado, ahoraMs) && !resumenYaSalio) {
+    const r = armarResumen({ lecturas, estado, ahoraMs, claves });
+    mails.push({ tipo: 'resumen', asunto: r.asunto, cuerpo: r.cuerpo, efecto: { resumen: diaAR(ahoraMs) } });
     conteos = r.conteos;
-    estadoSiSale = { ...estadoSiSale, resumenes: { ...Object.fromEntries(Object.entries(estadoSiSale.resumenes || {}).filter(([d]) => d >= diaAR(ahoraMs - 7 * 864e5))), [diaAR(ahoraMs)]: new Date(ahoraMs).toISOString() } };
   }
-  const publico = { abiertos: clavesPublicas(Object.keys(v.estadoSiNoSale.incidentes)), avisos: clavesPublicas(v.avisos.map((a) => a.clave)),
+  // si salen TODOS (para los tests y para comparar); mandar confirma uno por uno
+  const estadoSiSale = mails.reduce((e, m) => aplicarEfecto(e, m.efecto, iso), estado);
+  const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes)), avisos: clavesPublicas(v.avisos.map((a) => a.clave)),
     resueltos: clavesPublicas(v.resueltos.map((r) => r.clave)), eventos: v.eventos.length,
-    acciones: v.eventos.flatMap((e) => e.acciones).length, mails: mails.map((m) => m.tipo) };
-  return { ahora: new Date(ahoraMs).toISOString(), mails, estadoSiNoSale: v.estadoSiNoSale, estadoSiSale, eventos: v.eventos, publico, conteos,
-    cambio: JSON.stringify(estadoPrev) !== JSON.stringify(v.estadoSiNoSale) };
+    acciones: v.eventos.flatMap((e) => e.acciones).length, mails: mails.map((m) => m.tipo), memoria: memoria ? memoria.origen : null };
+  const sinGuardado = (e) => { if (!e) return e; const { guardado, ...r } = e; return r; };
+  return { ahora: iso, mails, estadoSiNoSale: estado, estadoSiSale, eventos: v.eventos, publico, conteos,
+    cambio: JSON.stringify(sinGuardado(estadoPrev)) !== JSON.stringify(estado) };
 }
 
 /** registro_procesos: una fila por vuelta con los eventos (incidente, causa, acción y resultado) y el latido viejo. */
@@ -77,16 +96,46 @@ export async function registrar(db, ev, { lecturaOk }) {
   return out;
 }
 
-export async function ejecutarMandar(ev, { enviar, cfg, dirEstado }) {
+/**
+ * Los mails, CADA UNO CONFIRMADO POR SEPARADO (revisión n3, bloqueante 2): tras cada envío que sale, se aplica su efecto
+ * (avisado, «resuelto» entregado, resumen del día, aviso de memoria) y se guarda la memoria (R2 + caché) en el acto. Si uno
+ * falla, su efecto NO se aplica (el «resuelto» queda pendiente y se reintenta la vuelta siguiente) y se sigue con el otro.
+ * Base: el estado que dejó evaluar (ev.estadoSiNoSale). Tira al final si alguno falló (la corrida queda en rojo).
+ */
+export async function ejecutarMandar(ev, { enviar, cfg, dirEstado, almacen = null, ahoraMs = Date.now() }) {
   if (!ev || !ev.mails || !ev.mails.length) return { enviados: 0, motivo: 'nada que mandar' };
-  let n = 0;
-  for (const m of ev.mails) { await enviar({ ...cfg, asunto: m.asunto, cuerpo: m.cuerpo }); n++; }
-  escribirEstado(dirEstado, ev.estadoSiSale);                     // SÓLO si salieron todos: si no, se reintenta la vuelta siguiente
-  return { enviados: n };
+  const mem = { almacen, dir: dirEstado };
+  const cuando = Math.max(ahoraMs, Date.parse(ev.ahora) + 1);
+  let estado = ev.estadoSiNoSale;
+  const enviados = [], fallados = [];
+  for (const m of ev.mails) {
+    try { await enviar({ ...cfg, asunto: m.asunto, cuerpo: m.cuerpo }); } catch { fallados.push(m.tipo); continue; }
+    estado = aplicarEfecto(estado, m.efecto, ev.ahora);
+    await guardarMemoria(mem, estado, cuando);
+    enviados.push(m.tipo);
+    if (m.efecto && m.efecto.resumen) await marcarResumen(almacen, m.efecto.resumen, cuando);
+  }
+  if (fallados.length) throw Object.assign(new Error(`no salió: ${fallados.join(', ')} (salió: ${enviados.join(', ') || 'nada'})`), { enviados, fallados });
+  return { enviados: enviados.length };
+}
+
+/** LA CADENA: ¿se relanza? Con FRENO_CADENA corridas seguidas con error (esta incluida) se frena y avisa UNA vez. */
+export function decidirCadena({ previas = [], actualFallo, n = FRENO_CADENA }) {
+  if (!actualFallo) return { relanzar: true, avisar: false, seguidas: 0 };
+  let seguidas = 1;
+  for (const c of previas) { if (FALLAS.has(c)) seguidas++; else break; }
+  return { relanzar: seguidas < n, avisar: seguidas === n, seguidas };
 }
 
 function arg(n) { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; }
 const limpio = (e) => String((e && e.message) || e).replace(/https?:\/\/\S+/g, '<url>').replace(/postgres(ql)?:\/\/\S+/g, '<pg>').slice(0, 120);
+
+/** Las credenciales R2_* de la ronda (depósito PRIVADO), o null. */
+async function almacenDeEntorno(env) {
+  if (!(env.R2_ACCOUNT_ID && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY && env.R2_BUCKET)) return null;
+  const { almacenR2 } = await import('../sipan-alto-valle/lib/almacen.mjs');
+  return almacenR2({ cuenta: env.R2_ACCOUNT_ID, clave: env.R2_ACCESS_KEY_ID, secreto: env.R2_SECRET_ACCESS_KEY, deposito: env.R2_BUCKET });
+}
 
 async function main() {
   const modo = process.argv[2];
@@ -95,17 +144,14 @@ async function main() {
   if (modo === 'evaluar') {
     const seco = process.argv.includes('--seco');
     const ahoraMs = Date.now();
-    let db = null, almacen = null, radar = null;
+    let db = null, radar = null;
+    let almacen = await almacenDeEntorno(env);
     if (env.PARSEO_PG_URL) {
       try { const { conectarPg } = await import('../estaciones-parseo/lib/base.mjs'); db = await conectarPg({ url: env.PARSEO_PG_URL }); }
       catch (e) { db = { q: async () => { throw Object.assign(new Error('conectar'), { codigo: String((e && e.codigo) || 'conectar') }); }, cerrar: async () => {} }; }
     }
-    if (env.R2_ACCOUNT_ID && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY && env.R2_BUCKET) {
-      const { almacenR2 } = await import('../sipan-alto-valle/lib/almacen.mjs');
-      almacen = almacenR2({ cuenta: env.R2_ACCOUNT_ID, clave: env.R2_ACCESS_KEY_ID, secreto: env.R2_SECRET_ACCESS_KEY, deposito: env.R2_BUCKET });
-    }
     if (env.RADAR_TOKEN) { const { clienteReleases } = await import('../lib/releases.mjs'); try { radar = clienteReleases({ token: env.RADAR_TOKEN, repo: 'hernan1015/hn-radar', userAgent: 'hn-colectores-robot-avisos' }); } catch { radar = null; } }
-    const sinLlave = (que) => ({ q: async () => { throw Object.assign(new Error(que), { codigo: 'sin_llave' }); }, leer: async () => { throw Object.assign(new Error(que), { codigo: 'sin_llave' }); }, listar: async () => { throw new Error(que); }, cerrar: async () => {} });
+    const sinLlave = (que) => ({ q: async () => { throw Object.assign(new Error(que), { codigo: 'sin_llave' }); }, leer: async () => { throw Object.assign(new Error(que), { codigo: 'sin_llave' }); }, escribir: async () => { throw new Error(que); }, listar: async () => { throw new Error(que); }, cerrar: async () => {} });
     if (!seco && !db) db = sinLlave('base');
     if (!seco && !almacen) almacen = sinLlave('r2');
     const claves = estacionesClave(env.VIGIA_ESTACIONES_CLAVE);
@@ -119,15 +165,17 @@ async function main() {
       actions: clienteActions({ token: env.GITHUB_TOKEN, repo: env.GITHUB_REPOSITORY }),
       almacen, repoVisible: radar ? () => radar.repoVisible() : null,
     };
-    const v = await evaluarAhora({ lecturas, estadoPrev: leerEstadoDir(dirEstado), ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si' });
-    let reg = { motivo: 'seco' };
+    const mem = { almacen, dir: dirEstado };
+    const { memoria, resumenYaSalio } = await cargarMemoria({ ...mem, ahoraMs });
+    const v = await evaluarAhora({ lecturas, estadoPrev: memoria.estado, ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si', memoria, resumenYaSalio });
+    let reg = { motivo: 'seco' }, guardado = { motivo: 'seco' };
     if (!seco) {
-      escribirEstado(dirEstado, v.estadoSiNoSale);
+      guardado = await guardarMemoria(mem, v.estadoSiNoSale, ahoraMs);     // lo que vale si NO sale ningún mail
       reg = await registrar(db, v, { lecturaOk: lecturas.estaciones.base === 'ok' && lecturas.estaciones.r2 === 'ok' && !!lecturas.granizo && !!lecturas.radar });
     }
     if (db && db.cerrar) await db.cerrar();
     console.log('robot-avisos:', JSON.stringify({ base: lecturas.estaciones.base, r2: lecturas.estaciones.r2, granizo: lecturas.granizo ? 'ok' : 'sin-lectura',
-      radar: lecturas.radar ? 'ok' : 'sin-lectura', ...v.publico, registro: reg }));
+      radar: lecturas.radar ? 'ok' : 'sin-lectura', ...v.publico, memoriaR2: memoria.r2, guardado, registro: reg }));
     const salida = arg('--salida');
     if (salida) fs.writeFileSync(salida, JSON.stringify(v));
     if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `avisar=${v.mails.length ? 'si' : 'no'}\ncambio=${!seco && v.cambio ? 'si' : 'no'}\n`);
@@ -137,11 +185,34 @@ async function main() {
     const f = arg('--evaluacion');
     if (!f) throw new Error('mandar necesita --evaluacion (la de evaluar): no se vuelve a leer');
     const { mandar, desdeEntorno } = await import('../vigia/lib/correo.mjs');
-    const r = await ejecutarMandar(JSON.parse(fs.readFileSync(f, 'utf8')), { enviar: mandar, cfg: desdeEntorno(), dirEstado });
+    const r = await ejecutarMandar(JSON.parse(fs.readFileSync(f, 'utf8')), { enviar: mandar, cfg: desdeEntorno(), dirEstado, almacen: await almacenDeEntorno(env) });
     console.log('robot-avisos:', r.enviados ? r.enviados + ' mail(s) enviado(s)' : r.motivo);
     return;
   }
-  throw new Error('modo: evaluar | mandar');
+  if (modo === 'cadena') {
+    // ¿se relanza la cadena? Lee las corridas anteriores de este workflow (sólo conclusiones) y decide; si se frena, UN mail.
+    let previas = [];
+    try {
+      const act = clienteActions({ token: env.GITHUB_TOKEN, repo: env.GITHUB_REPOSITORY });
+      const cs = act ? await act.corridas('robot-avisos.yml', 20) : [];
+      previas = cs.filter((c) => String(c.id) !== String(env.GITHUB_RUN_ID) && c.status === 'completed').map((c) => c.conclusion);
+    } catch { previas = []; }          // sin poder leer: no se frena (mejor seguir vigilando)
+    const d = decidirCadena({ previas, actualFallo: env.ESTA_FALLO === 'true' });
+    console.log('robot-avisos cadena:', JSON.stringify(d));
+    if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `relanzar=${d.relanzar ? 'si' : 'no'}\n`);
+    if (d.avisar) {
+      const { mandar, desdeEntorno } = await import('../vigia/lib/correo.mjs');
+      try {
+        await mandar({ ...desdeEntorno(), asunto: '⚠ HN AGRO: el robot de avisos se frenó',
+          cuerpo: `El robot de avisos falló ${d.seguidas} corridas seguidas y dejó de relanzarse (para no gastar minutos en vano).\n` +
+            'QUÉ HAY QUE HACER: mirar Actions → robot-avisos (el paso en rojo). Las corridas programadas lo vuelven a intentar solas; si una sale bien, la cadena sigue.\n' +
+            'Mientras tanto NO hay vigilancia de SATCHI ni de las estaciones.' });
+        console.log('robot-avisos cadena: aviso de freno enviado');
+      } catch (e) { console.log('robot-avisos cadena: no salió el aviso de freno', limpio(e)); }
+    }
+    return;
+  }
+  throw new Error('modo: evaluar | mandar | cadena');
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) {

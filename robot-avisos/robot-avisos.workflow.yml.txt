@@ -12,9 +12,12 @@
 # El mail: los MISMOS secretos de siempre (SATCHI_SMTP_HOST/PORT/USER/PASS, FROM opcional, SATCHI_VIGIA_DESTINO).
 # La base: SIPAN_PG_URL (rol colector_estaciones). R2: los R2_*. hn-radar: RADAR_TOKEN (sólo lectura acá).
 # Relanzar y cancelar: el GITHUB_TOKEN de la corrida con `actions: write` (todo lo que se relanza vive en este repo).
-# Incidentes: el estado va en la caché de Actions (una entrada por corrida que cambia algo; se restaura la más nueva).
+# La MEMORIA (incidentes, intentos, avisos, resúmenes): PRINCIPAL en R2 privado (robot-avisos/estado.json, el depósito de la
+# ronda, con los mismos R2_*), y copia en la caché de Actions; se usa la más nueva. Cada mail se confirma al salir (revisión
+# n3 de Codex). Si se pierden las dos, la vuelta lo dice una vez («estado perdido, reconstruyo») y sigue.
 # LA CADENA (como vigia-estaciones, pedido de local 1332): GitHub larga los schedule pocas veces por día en este repo; cada
 # corrida REAL evalúa, espera el próximo :26/:56 y se relanza. La SECA va en otro grupo y no se relanza.
+# FRENO: con 4 corridas seguidas en rojo la cadena deja de relanzarse y manda UN mail; los schedule la retoman si salen bien.
 # Variables: ROBOT_AVISOS_ON = 'no' lo apaga (también la cadena). ROBOT_ORIGEN_AL_RESUMEN = 'si' manda los incidentes de
 # ORIGEN sólo al resumen (plan §6.1). VIGIA_ESTACIONES_CLAVE, la de siempre.
 # Minutos: ~30 por corrida (casi todo espera; el repo es público). El registro es PÚBLICO: sólo cantidades y claves de fuente.
@@ -60,7 +63,7 @@ jobs:
         run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
       - name: Tests del robot (sin red)
         run: node --test robot-avisos/test/robot.test.mjs
-      - name: El estado de la corrida anterior (incidentes, historial, resúmenes)
+      - name: La copia de la memoria en la caché (la principal está en R2)
         uses: actions/cache/restore@v4
         with:
           path: .robot-avisos-estado
@@ -90,20 +93,37 @@ jobs:
           SATCHI_SMTP_PASS: ${{ secrets.SATCHI_SMTP_PASS }}
           SATCHI_SMTP_FROM: ${{ secrets.SATCHI_SMTP_FROM }}
           SATCHI_VIGIA_DESTINO: ${{ secrets.SATCHI_VIGIA_DESTINO }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: node robot-avisos/robot-avisos.mjs mandar --evaluacion robot-avisos-eval.json --estado .robot-avisos-estado
-      - name: Guardar el estado (si cambió o si salió el mail)
-        if: ${{ always() && (github.event_name == 'schedule' || inputs.modo == 'real') && (steps.ev.outputs.cambio == 'si' || steps.mail.outcome == 'success') && hashFiles('.robot-avisos-estado/estado.json') != '' }}
+      - name: Guardar la copia de la memoria en la caché (siempre: cada mail ya se confirmó en R2 al salir)
+        if: ${{ always() && (github.event_name == 'schedule' || inputs.modo == 'real') && hashFiles('.robot-avisos-estado/estado.json') != '' }}
         uses: actions/cache/save@v4
         with:
           path: .robot-avisos-estado
           key: robot-avisos-estado-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Esperar el próximo turno (:26 o :56) · sólo la cadena real
+      - name: ¿Sigue la cadena? (freno tras 4 corridas seguidas en rojo; avisa UNA vez)
+        id: cadena
         if: ${{ always() && vars.ROBOT_AVISOS_ON != 'no' && (github.event_name == 'schedule' || inputs.modo == 'real') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ESTA_FALLO: ${{ job.status != 'success' }}
+          SATCHI_SMTP_HOST: ${{ secrets.SATCHI_SMTP_HOST }}
+          SATCHI_SMTP_PORT: ${{ secrets.SATCHI_SMTP_PORT }}
+          SATCHI_SMTP_USER: ${{ secrets.SATCHI_SMTP_USER }}
+          SATCHI_SMTP_PASS: ${{ secrets.SATCHI_SMTP_PASS }}
+          SATCHI_SMTP_FROM: ${{ secrets.SATCHI_SMTP_FROM }}
+          SATCHI_VIGIA_DESTINO: ${{ secrets.SATCHI_VIGIA_DESTINO }}
+        run: node robot-avisos/robot-avisos.mjs cadena || echo 'relanzar=si' >> "$GITHUB_OUTPUT"
+      - name: Esperar el próximo turno (:26 o :56) · sólo la cadena real
+        if: ${{ always() && vars.ROBOT_AVISOS_ON != 'no' && (github.event_name == 'schedule' || inputs.modo == 'real') && steps.cadena.outputs.relanzar != 'no' }}
         run: |
           ahora=$(date +%s); t=$(( ((ahora - 1560) / 1800 + 1) * 1800 + 1560 ))   # 1560 s = minuto 26; cada 1800 s
           [ $t -gt $ahora ] && sleep $(( t - ahora )) || true
       - name: Relanzar la cadena
-        if: ${{ always() && vars.ROBOT_AVISOS_ON != 'no' && (github.event_name == 'schedule' || inputs.modo == 'real') }}
+        if: ${{ always() && vars.ROBOT_AVISOS_ON != 'no' && (github.event_name == 'schedule' || inputs.modo == 'real') && steps.cadena.outputs.relanzar != 'no' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run robot-avisos -R "$GITHUB_REPOSITORY" -f modo=real

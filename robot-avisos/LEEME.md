@@ -19,7 +19,8 @@ El 20/12 llegaron 11 mails de SATCHI y el 21/12, 7, más unos 8 de estaciones, u
 1. **Lee lo nuestro.** Para la base y R2, con las mismas consultas de `vigia-estaciones/lib/lectura.mjs`. Para el granizo, las releases `granizo-*` (`granizo-archivo/lib/frescura.mjs`). Para el radar, `manifiesto.txt` de `dia-<ayer>` y `dia-<hoy>`. En una vuelta sana no sale **ningún** pedido afuera.
 2. **Hueco → diagnóstico** (`lib/diagnostico.mjs`):
    - **Origen** (`lib/sondas.mjs`). Hace 1 o 2 pedidos con el UA y las URL de la ronda y lee la respuesta con el **mismo parser** del parseo. Ante 403, 429 o 5xx no reintenta.
-     - Si el origen no tiene un dato más nuevo que el nuestro, o no contesta, la causa es **origen**: no se relanza nada.
+     - Si el origen **contestó** y no tiene un dato más nuevo que el nuestro, la causa es **origen** (confirmado): no se relanza nada.
+     - Si la sonda **no pudo consultar** la fuente (403, 429, 5xx, tiempo, red), eso **no** confirma el origen: el mail dice «no se pudo consultar la fuente» y se sigue con lo nuestro (Actions, R2, freno, vuelta trabada). Si no aparece nada nuestro, la causa queda «desconocida», nunca «origen». Con 403 o 429 (la fuente nos frena) no se relanza el colector, para no insistir.
    - **Lo nuestro.** Mira, en este orden:
      - las corridas del workflow: si falló, en qué paso; si quedó trabada más allá de su tope;
      - el `RADAR_TOKEN`;
@@ -39,12 +40,30 @@ El 20/12 llegaron 11 mails de SATCHI y el 21/12, 7, más unos 8 de estaciones, u
      - si se puede rellenar.
    - No se repite. Cuando vuelve el dato, llega **«resuelto»**.
    - Si el robot no puede leer algo, avisa recién en la 2.ª vuelta seguida.
-5. **El registro.** Una fila por vuelta en `registro_procesos` (`robot_avisos`), con los eventos: incidente, causa, acción y resultado. El estado queda en la caché de Actions.
+5. **El registro.** Una fila por vuelta en `registro_procesos` (`robot_avisos`), con los eventos: incidente, causa, acción y resultado.
 6. **El resumen** sale de 09 a 12 ART, una vez por día. Lleva:
    - granizo de ayer, N de 144, y cuáles faltaron;
    - radar de ayer, imágenes por radar;
    - por red, cuántas estaciones reportaron contra las habituales, más las calladas con id;
    - «N cortes · X arreglados solos · Y de origen · Z abiertos».
+
+**`ROBOT_ORIGEN_AL_RESUMEN=si`** manda al resumen **sólo** los incidentes de origen **confirmado** (la fuente contestó y no tiene dato nuevo). Con la sonda caída el aviso sale igual.
+
+## La memoria (revisión n3 de Codex)
+
+- **Dónde vive.** La principal es `robot-avisos/estado.json` en R2, en el depósito **privado** de la ronda (`R2_BUCKET`, el de los crudos de estaciones), con los mismos `R2_*` que el robot ya usaba para las marcas: ningún secreto nuevo. La copia es la caché de Actions. Se usa la **más nueva** (campo `guardado`), así una escritura fallida en una la cubre la otra.
+  - Se descartó una rama `estado-robot`: hn-colectores es público y el estado lleva ids de estaciones clave.
+  - No toca la base: la memoria no está en Supabase.
+- **Qué guarda.** Los incidentes abiertos con sus intentos de arreglo (el tope de 2 sobrevive), lo avisado, los «resuelto» **pendientes de aviso**, el historial de 3 días y los resúmenes mandados. Aparte, una marca por día `robot-avisos/resumen/<día>.json`: si se pierde el estado, el resumen del día no se repite.
+- **Cada mail se confirma al salir.** `mandar` aplica el efecto de cada mail (avisado, «resuelto» entregado, resumen del día) y guarda la memoria **después** de que ese mail salió. Si falla uno, su efecto no se aplica y se reintenta en la vuelta siguiente; el que ya salió no se repite. Un incidente avisado que se cierra queda como «resuelto pendiente» hasta que el «resuelto» sale de verdad.
+- **Si se pierde.**
+  - Sin la caché, pero con R2: no pasa nada (no se repiten ni el mail ni los arreglos).
+  - Sin R2 y sin la caché: la primera vuelta lo dice en un mail **único**, «estado perdido, reconstruyo», y sigue. Los incidentes abiertos se evalúan de nuevo: puede repetirse un aviso ya mandado; el resumen del día no se repite si está la marca.
+  - R2 **ilegible** (error, no «falta») y sin caché: lo mismo, y además esa vuelta **no arregla nada**, porque no se sabe cuántos intentos van.
+
+## La cadena
+
+Cada corrida real se relanza al terminar (`always()`). **Freno:** con 4 corridas seguidas en rojo (`FRENO_CADENA`), la cadena deja de relanzarse y manda **un** mail («el robot de avisos se frenó»). Las corridas programadas (`schedule`) la retoman solas si una sale bien. Si no se pueden leer las corridas anteriores, no se frena.
 
 **Qué NO dispara mail:** una estación sola callada (la Davis), una caída de estaciones, los huecos sueltos del granizo y un incidente que el robot arregló solo. Todo eso va al resumen.
 
@@ -55,12 +74,13 @@ El granizo (SATCHI da sólo el último scan), WeatherLink, Weathercloud, Mendoza
 ## Archivos
 
 - `robot-avisos.mjs`: `evaluar` (lee, diagnostica, arregla y deja el estado) y `mandar` (los mails; el estado con lo avisado se guarda **sólo** si salieron).
+- `lib/memoria.mjs`: la memoria en R2 y en la caché (leer, guardar, la marca del resumen).
 - `lib/fuentes.mjs`, `lib/sondas.mjs`, `lib/actions.mjs` (GitHub API: corridas, paso fallido, relanzar, cancelar), `lib/diagnostico.mjs`, `lib/robot.mjs` (la máquina de incidentes y el mail inmediato) y `lib/resumen.mjs`.
 - `robot-avisos.workflow.yml.txt`: copiarlo a `.github/workflows/robot-avisos.yml` y **borrar** `granizo-frescura.yml` y `vigia-estaciones.yml`. El token de pc-nanci no tiene `workflow`.
 - `sql/robot-avisos_PROPUESTA.sql`: suma `robot_avisos` a la política de `registro_procesos`. **Sin aplicar.**
 - Tests:
-  - `test/robot.test.mjs`: 21, sin red; lo corre el workflow;
-  - `test/control-negativo.mjs`: 27 mutantes, cada uno tiene que dar rojo.
+  - `test/robot.test.mjs`: 32, sin red; lo corre el workflow;
+  - `test/control-negativo.mjs`: 42 mutantes, cada uno tiene que dar rojo.
 
 ## Secretos y variables
 
@@ -75,3 +95,10 @@ Variables:
 - `ROBOT_AVISOS_ON = no` lo apaga;
 - `ROBOT_ORIGEN_AL_RESUMEN = si` hace que los incidentes de origen no manden mail;
 - `VIGIA_ESTACIONES_CLAVE`, la de siempre.
+
+## Observaciones pendientes (revisión n3 de Codex)
+
+- El workflow sigue como `.yml.txt`: hay que instalarlo y borrar `granizo-frescura.yml` y `vigia-estaciones.yml` (lo hace el maker). El archivo de granizo (`granizo-archivo.yml`) sigue independiente.
+- El latido viejo se sigue escribiendo como `vigia_estaciones` hasta que `doctor-latido` (hn-agro) mire `robot_avisos`. El registro nuevo depende de aplicar `sql/robot-avisos_PROPUESTA.sql`; un error al insertar no corta la corrida (queda en el log, contado).
+- El tope de 2 intentos es **por incidente**; la cadena ahora tiene su propio freno (arriba).
+- Si se pierden R2 y la caché a la vez, un incidente abierto puede avisarse de nuevo (lo dice el mail de «estado perdido»).

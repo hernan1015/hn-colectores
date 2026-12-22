@@ -7,13 +7,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { evaluarAhora, ejecutarMandar, registrar } from '../robot-avisos.mjs';
+import { evaluarAhora, ejecutarMandar, registrar, cargarMemoria, decidirCadena } from '../robot-avisos.mjs';
+import { leerMemoria, guardarMemoria, leerCache, claveResumen } from '../lib/memoria.mjs';
 import { diagnosticar, msDeClaveR2 } from '../lib/diagnostico.mjs';
 import { sondear, pedidor } from '../lib/sondas.mjs';
 import { POR_ID } from '../lib/fuentes.mjs';
 import { AHORA, AHORA_RESUMEN, H, MIN, lecturas, actionsFalso, almacenFalso, sondasFalsas, terminada, enCurso, nombreBarrido } from './escenario.mjs';
 
-const correr = (o) => evaluarAhora({ ahoraMs: AHORA, estadoPrev: null, ...o });
+const TMP = fs.mkdtempSync(path.join(process.env.ROBOT_TMP || os.tmpdir(), 'robot-avisos-'));
+test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+const correr = (o) =>evaluarAhora({ ahoraMs: AHORA, estadoPrev: null, ...o });
 const tipos = (v) => v.mails.map((m) => m.tipo);
 
 test('todo sano: ni mail, ni sondas, ni Actions', async () => {
@@ -177,11 +180,181 @@ test('no puede leer el archivo de granizo: avisa recién en la 2.ª vuelta y dic
   assert.match(v2.mails[0].cuerpo, /renovar el secreto RADAR_TOKEN/);
 });
 
-test('ROBOT_ORIGEN_AL_RESUMEN: un incidente de origen no manda mail (queda para el resumen)', async () => {
-  const deps = { sondear: sondasFalsas({ bcp: { estado: 'no-contesta', ultimoMs: null, http: 503 } }), actions: actionsFalso(), almacen: almacenFalso() };
+test('ROBOT_ORIGEN_AL_RESUMEN: un incidente de origen CONFIRMADO (la fuente contestó sin dato nuevo) no manda mail', async () => {
+  const deps = { sondear: sondasFalsas({ bcp: { estado: 'ok', ultimoMs: AHORA - 5.5 * H } }), actions: actionsFalso(), almacen: almacenFalso() };
   const v = await correr({ lecturas: lecturas(AHORA, { bcp: { ultimoDato: AHORA - 5 * H } }), deps, origenAlResumen: true });
   assert.deepEqual(v.mails, []);
   assert.equal(v.estadoSiNoSale.incidentes['fuente:bcp'].causa, 'origen');
+});
+
+// ── revisión n3 de Codex, bloqueante 1: una sonda que FALLA no confirma el origen
+test('sonda 503 + Action fallida: NO es «origen»; relanza y, si no vuelve, aviso inmediato aunque ROBOT_ORIGEN_AL_RESUMEN=si', async () => {
+  const act = actionsFalso({ corridas: { 'estaciones-privadas.yml': [terminada(AHORA, { conclusion: 'failure' })] } });
+  const sond = sondasFalsas({ bcp: { estado: 'no-contesta', ultimoMs: null, http: 503 } });
+  const deps = { sondear: sond, actions: act, almacen: almacenFalso() };
+  const caida = { bcp: { ultimoDato: AHORA - 5 * H } };
+  const v1 = await correr({ lecturas: lecturas(AHORA, caida), deps, origenAlResumen: true });
+  const i = v1.estadoSiNoSale.incidentes['fuente:bcp'];
+  assert.notEqual(i.causa, 'origen', 'una sonda caída no confirma el origen');
+  assert.ok(i.hallazgos.some((h) => /no se pudo consultar la fuente/i.test(h)));
+  assert.ok(i.hallazgos.some((h) => /Action fallida/.test(h)), 'sigue diagnosticando lo nuestro');
+  assert.deepEqual(act.llamadas.filter((l) => l[0] === 'relanzar').map((l) => l[1]), ['estaciones-privadas.yml']);
+  assert.deepEqual(v1.mails, [], 'espera una vuelta para ver si el arreglo anduvo');
+  const t2 = AHORA + 30 * MIN;
+  const v2 = await evaluarAhora({ lecturas: lecturas(t2, caida), estadoPrev: v1.estadoSiSale, ahoraMs: t2, deps, origenAlResumen: true });
+  assert.deepEqual(tipos(v2), ['inmediato']);
+  assert.match(v2.mails[0].cuerpo, /Action fallida/);
+  assert.match(v2.mails[0].cuerpo, /no se pudo consultar la fuente/i);
+});
+
+test('sonda caída y el relanzar falla: el aviso inmediato sale en la MISMA vuelta (ROBOT_ORIGEN_AL_RESUMEN=si)', async () => {
+  const act = actionsFalso({ corridas: { 'estaciones-privadas.yml': [terminada(AHORA, { conclusion: 'failure' })] }, falla: true });
+  const deps = { sondear: sondasFalsas({ eeaoc: { estado: 'no-contesta', ultimoMs: null, http: null } }), actions: act, almacen: almacenFalso() };
+  const v = await correr({ lecturas: lecturas(AHORA, { eeaoc: { ultimoDato: AHORA - 4 * H } }), deps, origenAlResumen: true });
+  assert.deepEqual(tipos(v), ['inmediato']);
+  assert.match(v.mails[0].cuerpo, /Action fallida/);
+  assert.match(v.mails[0].cuerpo, /No se pudo consultar la fuente \(sin respuesta o sin red\)/);
+});
+
+test('sonda caída y lo nuestro sano: causa «desconocida» (no origen), y el aviso sale con origenAlResumen', async () => {
+  const act = actionsFalso({ corridas: { 'sipan-alto-valle.yml': [enCurso(AHORA, 20)] } });
+  const deps = { sondear: sondasFalsas({ sipan: { estado: 'no-contesta', ultimoMs: null, http: 502 } }), actions: act, almacen: almacenFalso() };
+  const v = await correr({ lecturas: lecturas(AHORA, { sipan: { ultimoDato: AHORA - 12 * H } }), deps, origenAlResumen: true });
+  assert.equal(v.estadoSiNoSale.incidentes['fuente:sipan'].causa, 'desconocida');
+  assert.deepEqual(tipos(v), ['inmediato']);
+  assert.match(v.mails[0].cuerpo, /NO está confirmado que sea el origen/);
+});
+
+test('la fuente nos frena (403): no se relanza el colector (no insistir), pero se avisa', async () => {
+  const act = actionsFalso({ corridas: { 'estaciones-privadas.yml': [terminada(AHORA, { conclusion: 'failure' })] } });
+  const deps = { sondear: sondasFalsas({ bcp: { estado: 'no-contesta', ultimoMs: null, http: 403 } }), actions: act, almacen: almacenFalso() };
+  const v = await correr({ lecturas: lecturas(AHORA, { bcp: { ultimoDato: AHORA - 5 * H } }), deps, origenAlResumen: true });
+  assert.equal(act.llamadas.filter((l) => l[0] === 'relanzar').length, 0);
+  assert.deepEqual(tipos(v), ['inmediato']);
+  assert.match(v.mails[0].cuerpo, /nos frena \(HTTP 403\)/);
+});
+
+// ── revisión n3, bloqueante 2: el «resuelto» y cada mail se confirman al salir
+test('«resuelto» que no sale: queda pendiente y se reintenta la vuelta siguiente; después no se repite', async () => {
+  const dir = fs.mkdtempSync(path.join(TMP, 'res-'));
+  const deps = { sondear: sondasFalsas({ mendoza: { estado: 'ok', ultimoMs: AHORA - 3.2 * H } }) };
+  const v1 = await correr({ lecturas: lecturas(AHORA, { mendoza: { ultimoDato: AHORA - 3 * H } }), deps });
+  await ejecutarMandar(v1, { enviar: async () => ({}), cfg: {}, dirEstado: dir });
+  const t2 = AHORA + 30 * MIN;
+  const v2 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: leerCache(dir), ahoraMs: t2, deps });
+  assert.match(v2.mails[0].asunto, /resuelto/i);
+  await guardarMemoria({ dir }, v2.estadoSiNoSale, t2);                  // lo que deja evaluar
+  await assert.rejects(ejecutarMandar(v2, { enviar: async () => { throw new Error('smtp'); }, cfg: {}, dirEstado: dir }));
+  const t3 = AHORA + 60 * MIN;
+  const v3 = await evaluarAhora({ lecturas: lecturas(t3), estadoPrev: leerCache(dir), ahoraMs: t3, deps });
+  assert.deepEqual(tipos(v3), ['inmediato'], 'el «resuelto» se reintenta');
+  assert.match(v3.mails[0].asunto, /resuelto: Mendoza/);
+  await ejecutarMandar(v3, { enviar: async () => ({}), cfg: {}, dirEstado: dir });
+  const t4 = AHORA + 90 * MIN;
+  const v4 = await evaluarAhora({ lecturas: lecturas(t4), estadoPrev: leerCache(dir), ahoraMs: t4, deps });
+  assert.deepEqual(v4.mails, [], 'una vez entregado, no se repite');
+});
+
+test('mandar: si sale el inmediato y falla el resumen, el inmediato NO se repite y el resumen sí se reintenta', async () => {
+  const dir = fs.mkdtempSync(path.join(TMP, 'dos-'));
+  const alm = almacenFalso();
+  const deps = { sondear: sondasFalsas({ mendoza: { estado: 'ok', ultimoMs: AHORA_RESUMEN - 3.2 * H } }) };
+  const caida = { mendoza: { ultimoDato: AHORA_RESUMEN - 3 * H } };
+  const v1 = await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN, caida), estadoPrev: null, ahoraMs: AHORA_RESUMEN, deps });
+  assert.deepEqual(tipos(v1), ['inmediato', 'resumen']);
+  const salieron = [];
+  await assert.rejects(ejecutarMandar(v1, { enviar: async (m) => { if (/resumen/.test(m.asunto)) throw new Error('smtp'); salieron.push(m.asunto); }, cfg: {}, dirEstado: dir, almacen: alm }));
+  assert.equal(salieron.length, 1);
+  const t2 = AHORA_RESUMEN + 30 * MIN;
+  const v2 = await evaluarAhora({ lecturas: lecturas(t2, caida), estadoPrev: (await leerMemoria({ almacen: alm, dir })).estado, ahoraMs: t2, deps });
+  assert.deepEqual(tipos(v2), ['resumen'], 'el inmediato ya salió: sólo se reintenta el resumen');
+  await ejecutarMandar(v2, { enviar: async () => ({}), cfg: {}, dirEstado: dir, almacen: alm });
+  assert.ok(await alm.leer(claveResumen('2026-12-22')), 'la marca del resumen del día queda en R2 (aparte del estado)');
+});
+
+test('mandar: si no sale ningún mail, la memoria no cambia (nada se da por avisado)', async () => {
+  const dir = fs.mkdtempSync(path.join(TMP, 'nada-'));
+  const ev = { ahora: new Date(AHORA).toISOString(), mails: [{ tipo: 'inmediato', asunto: 'a', cuerpo: 'b', efecto: { avisados: ['x'] } }], estadoSiNoSale: { v: 2, incidentes: { x: { avisado: null } } } };
+  await assert.rejects(ejecutarMandar(ev, { enviar: async () => { throw new Error('smtp'); }, cfg: {}, dirEstado: dir }));
+  assert.equal(fs.existsSync(path.join(dir, 'estado.json')), false);
+  const r = await ejecutarMandar(ev, { enviar: async () => ({ ok: true }), cfg: {}, dirEstado: dir });
+  assert.equal(r.enviados, 1);
+  assert.equal(leerCache(dir).incidentes.x.avisado, ev.ahora);
+});
+
+// ── revisión n3, bloqueante 3: la memoria no depende sólo de la caché
+async function incidenteAvisadoConTope() {
+  // un incidente nuestro avisado y con los 2 intentos gastados, guardado en R2 y en la caché
+  const act = actionsFalso({ corridas: { 'colector.yml': [terminada(AHORA, { conclusion: 'failure' })] } });
+  const deps = { sondear: sondasFalsas({ radar: { estado: 'ok', ultimoMs: AHORA - 10 * MIN } }), actions: act, almacen: almacenFalso(), repoVisible: async () => true };
+  const viejo = { radar: { lineas: ['RMA1/20261222100000'] } };
+  let prev = null;
+  for (const t of [AHORA, AHORA + 30 * MIN, AHORA + 3 * H]) prev = (await evaluarAhora({ lecturas: lecturas(t, viejo), estadoPrev: prev, ahoraMs: t, deps })).estadoSiSale;
+  assert.equal(act.llamadas.filter((l) => l[0] === 'relanzar').length, 2);
+  return { prev, viejo };
+}
+
+test('caché borrada con un incidente abierto: la memoria de R2 lo tiene → ni mail repetido ni arreglos de más', async () => {
+  const { prev, viejo } = await incidenteAvisadoConTope();
+  const alm = almacenFalso(), dir = fs.mkdtempSync(path.join(TMP, 'cache-'));
+  await guardarMemoria({ almacen: alm, dir }, prev, AHORA + 3 * H);
+  fs.rmSync(dir, { recursive: true, force: true });                     // se perdió la caché de Actions
+  const t = AHORA + 6 * H;
+  const { memoria } = await cargarMemoria({ almacen: alm, dir, ahoraMs: t });
+  assert.equal(memoria.origen, 'r2');
+  const act = actionsFalso({ corridas: { 'colector.yml': [terminada(t, { conclusion: 'failure' })] } });
+  const v = await evaluarAhora({ lecturas: lecturas(t, viejo), estadoPrev: memoria.estado, memoria, ahoraMs: t,
+    deps: { sondear: sondasFalsas({ radar: { estado: 'ok', ultimoMs: t - 10 * MIN } }), actions: act, almacen: almacenFalso(), repoVisible: async () => true } });
+  assert.deepEqual(v.mails, [], 'no repite el aviso');
+  assert.equal(act.llamadas.filter((l) => l[0] === 'relanzar' || l[0] === 'cancelar').length, 0, 'el tope de intentos sobrevive');
+});
+
+test('memoria: se usa la copia MÁS NUEVA (si R2 no se pudo escribir, la caché la cubre)', async () => {
+  const alm = almacenFalso(), dir = fs.mkdtempSync(path.join(TMP, 'nueva-'));
+  await guardarMemoria({ almacen: alm, dir }, { v: 2, incidentes: { viejo: {} } }, AHORA);
+  await guardarMemoria({ dir }, { v: 2, incidentes: { nuevo: {} } }, AHORA + MIN);
+  const m = await leerMemoria({ almacen: alm, dir });
+  assert.equal(m.origen, 'cache');
+  assert.deepEqual(Object.keys(m.estado.incidentes), ['nuevo']);
+});
+
+test('R2 y caché perdidos: UN aviso «estado perdido, reconstruyo», sigue vigilando, y no repite el resumen ya mandado', async () => {
+  const alm = almacenFalso({ [claveResumen('2026-12-22')]: '{"enviado":"x"}' }), dir = fs.mkdtempSync(path.join(TMP, 'perdido-'));
+  const { memoria, resumenYaSalio } = await cargarMemoria({ almacen: alm, dir, ahoraMs: AHORA_RESUMEN });
+  assert.equal(memoria.origen, 'perdido');
+  assert.equal(resumenYaSalio, true);
+  const v1 = await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: memoria.estado, memoria, resumenYaSalio, ahoraMs: AHORA_RESUMEN, deps: {} });
+  assert.deepEqual(tipos(v1), ['inmediato'], 'sin el resumen repetido');
+  assert.match(v1.mails[0].cuerpo, /ESTADO PERDIDO, RECONSTRUYO/);
+  await guardarMemoria({ almacen: alm, dir }, v1.estadoSiNoSale, AHORA_RESUMEN);
+  await ejecutarMandar(v1, { enviar: async () => ({}), cfg: {}, dirEstado: dir, almacen: alm });
+  const t2 = AHORA_RESUMEN + 30 * MIN;
+  const c2 = await cargarMemoria({ almacen: alm, dir, ahoraMs: t2 });
+  assert.equal(c2.memoria.origen, 'r2');
+  const v2 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: c2.memoria.estado, memoria: c2.memoria, resumenYaSalio: c2.resumenYaSalio, ahoraMs: t2, deps: {} });
+  assert.deepEqual(v2.mails, [], 'el aviso de memoria es único');
+});
+
+test('R2 ilegible y sin caché: avisa, pero no arregla nada (no se sabe cuántos intentos van)', async () => {
+  const roto = { leer: async () => { throw new Error('R2 leer: HTTP 500'); }, escribir: async () => { throw new Error('x'); } };
+  const { memoria } = await cargarMemoria({ almacen: roto, dir: path.join(TMP, 'no-existe-' + Date.now()), ahoraMs: AHORA });
+  assert.equal(memoria.origen, 'ilegible');
+  const act = actionsFalso({ corridas: { 'estaciones-privadas.yml': [terminada(AHORA, { conclusion: 'failure' })] } });
+  const v = await evaluarAhora({ lecturas: lecturas(AHORA, { mendoza: { ultimoDato: AHORA - 3 * H } }), estadoPrev: null, memoria, ahoraMs: AHORA,
+    deps: { sondear: sondasFalsas({ mendoza: { estado: 'ok', ultimoMs: AHORA - 10 * MIN } }), actions: act, almacen: almacenFalso() } });
+  assert.equal(act.llamadas.filter((l) => l[0] === 'relanzar').length, 0);
+  assert.deepEqual(tipos(v), ['inmediato']);
+  assert.match(v.mails[0].cuerpo, /ESTADO PERDIDO/);
+  assert.match(v.mails[0].cuerpo, /No arreglé nada/);
+});
+
+// ── la cadena cada media hora: freno tras FRENO_CADENA corridas seguidas con error
+test('cadena: con 4 corridas seguidas en rojo se frena y avisa UNA vez; una verde la reanuda', () => {
+  assert.deepEqual(decidirCadena({ previas: ['failure', 'failure'], actualFallo: false }), { relanzar: true, avisar: false, seguidas: 0 });
+  assert.equal(decidirCadena({ previas: ['failure', 'failure'], actualFallo: true }).relanzar, true);
+  assert.deepEqual(decidirCadena({ previas: ['failure', 'timed_out', 'failure', 'success'], actualFallo: true }), { relanzar: false, avisar: true, seguidas: 4 });
+  assert.deepEqual(decidirCadena({ previas: ['failure', 'failure', 'failure', 'failure'], actualFallo: true }), { relanzar: false, avisar: false, seguidas: 5 });
+  assert.equal(decidirCadena({ previas: ['failure', 'success', 'failure', 'failure'], actualFallo: true }).relanzar, true);
 });
 
 test('una red que no se pudo leer conserva su incidente (no lo da por resuelto)', async () => {
@@ -191,16 +364,6 @@ test('una red que no se pudo leer conserva su incidente (no lo da por resuelto)'
   const v2 = await evaluarAhora({ lecturas: l, estadoPrev: v1.estadoSiSale, ahoraMs: AHORA + 30 * MIN, deps });
   assert.ok(v2.estadoSiNoSale.incidentes['fuente:mendoza']);
   assert.deepEqual(v2.mails, []);
-});
-
-test('mandar: el estado con lo avisado se escribe SÓLO si salieron los mails', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robot-avisos-'));
-  const ev = { mails: [{ asunto: 'a', cuerpo: 'b' }], estadoSiSale: { v: 2, incidentes: { x: { avisado: 'y' } } } };
-  await assert.rejects(ejecutarMandar(ev, { enviar: async () => { throw new Error('smtp'); }, cfg: {}, dirEstado: dir }));
-  assert.equal(fs.existsSync(path.join(dir, 'estado.json')), false);
-  const r = await ejecutarMandar(ev, { enviar: async () => ({ ok: true }), cfg: {}, dirEstado: dir });
-  assert.equal(r.enviados, 1);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'estado.json'), 'utf8')).incidentes.x.avisado, 'y');
 });
 
 test('registro_procesos: una fila robot_avisos con los eventos y el latido viejo', async () => {

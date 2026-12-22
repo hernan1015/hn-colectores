@@ -1,6 +1,9 @@
 // HN AGRO · robot de avisos · EL DIAGNÓSTICO Y EL ARREGLO de un hueco. USO INTERNO.
 // Orden del pedido (local 2026-12-22_1313, punto 3):
-//   1. el ORIGEN: si la fuente tampoco tiene dato nuevo → causa «origen» (no se relanza nada, se sigue vigilando);
+//   1. el ORIGEN: si la fuente CONTESTÓ y tampoco tiene dato nuevo → causa «origen» (no se relanza nada, se sigue
+//      vigilando). Si la sonda NO PUDO consultarla (403/429/5xx, tiempo, red), eso NO confirma el origen (revisión n3 de
+//      Codex, bloqueante 1): se dice «no se pudo consultar la fuente» y se sigue con lo nuestro como si no hubiera sonda.
+//      Con 403/429 (la fuente nos frena) no se relanza el colector, para no insistir;
 //   2. LO NUESTRO, en orden: la Action (¿corrió?, ¿falló y en qué paso?, ¿quedó trabada?), el token, R2 y la base, el freno
 //      (`_cortes.json`, el del esCorte del 28-30/11);
 //   3. el ARREGLO: cancelar la trabada, relanzar, levantar el freno si el origen ya contesta, relanzar el parseo, rellenar.
@@ -64,15 +67,14 @@ export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs }) {
   const o = hechos.origen || { estado: 'sin-sonda' };
   const nuestro = nuestroMs == null ? 'nunca' : `hace ${hs(ahoraMs - nuestroMs)} h`;
   // 1 · el origen
-  if (o.estado === 'no-contesta') {
-    hallazgos.push(`La fuente no contesta${o.http ? ' (HTTP ' + o.http + ')' : ''}: el problema es del origen.`);
-    return { causa: 'origen', hallazgos, acciones, queHacer: null };
-  }
-  if (o.estado === 'formato') {
+  const sinConsulta = o.estado === 'no-contesta';
+  const nosFrena = sinConsulta && (o.http === 403 || o.http === 429);
+  if (sinConsulta) {
+    hallazgos.push(`No se pudo consultar la fuente (${o.http ? 'HTTP ' + o.http : 'sin respuesta o sin red'}): no se sabe si es del origen; se mira lo nuestro.`);
+  } else if (o.estado === 'formato') {
     hallazgos.push('La fuente contesta, pero con un formato que el robot no entiende: puede haber cambiado.');
     return { causa: 'formato', hallazgos, acciones, queHacer: `revisar el lector de ${fuente.nombre} (cambio de formato de la fuente)` };
-  }
-  if (o.estado === 'ok') {
+  } else if (o.estado === 'ok') {
     const nuevo = o.ultimoMs != null && o.ultimoMs > (nuestroMs == null ? 0 : nuestroMs) + MARGEN_ORIGEN_MIN * MIN;
     if (!nuevo) {
       hallazgos.push(`La fuente tampoco tiene dato nuevo (su último: ${o.ultimoMs == null ? 'ninguno' : 'hace ' + hs(ahoraMs - o.ultimoMs) + ' h'}; el nuestro: ${nuestro}): es la telemetría de origen.`);
@@ -93,12 +95,14 @@ export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs }) {
     const ult = cs.find((c) => c.status === 'completed');
     if (enCurso && ahoraMs - enCurso.creada > fuente.topeMin * MIN) {
       hallazgos.push(`La vuelta de ${fuente.workflow} está trabada (en curso hace ${Math.round((ahoraMs - enCurso.creada) / MIN)} min; el tope es ${fuente.topeMin}).`);
-      acciones.push({ tipo: 'cancelar', run: enCurso.id }, { tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs });
+      acciones.push({ tipo: 'cancelar', run: enCurso.id });
+      if (!nosFrena) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs });
     } else if (!enCurso) {
-      if (ult && ult.conclusion === 'failure') hallazgos.push(`La última corrida de ${fuente.workflow} falló en el paso «${hechos.pasoFallido || '¿?'}».`);
+      if (ult && ult.conclusion === 'failure') hallazgos.push(`Action fallida: la última corrida de ${fuente.workflow} falló en el paso «${hechos.pasoFallido || '¿?'}».`);
       else if (!ult) hallazgos.push(`${fuente.workflow} no tiene corridas recientes.`);
       else hallazgos.push(`${fuente.workflow} no está corriendo (la última terminó hace ${Math.round((ahoraMs - (ult.actualizada || ult.creada)) / MIN)} min, ${ult.conclusion}).`);
-      if (!queHacer) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs });
+      if (!queHacer && nosFrena) hallazgos.push(`La fuente nos frena (HTTP ${o.http}): no relanzo ${fuente.workflow} para no insistir.`);
+      else if (!queHacer) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs });
     } else hallazgos.push(`${fuente.workflow} está corriendo (hace ${Math.round((ahoraMs - enCurso.creada) / MIN)} min).`);
   } else if (fuente.workflow) hallazgos.push('No se pudieron leer las corridas de Actions' + (hechos.actionsError ? ` (${hechos.actionsError})` : '') + '.');
   // 4 · R2, la base y el freno (sólo las redes de la ronda)
@@ -127,7 +131,8 @@ export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs }) {
   const causa = o.estado === 'ok' || acciones.length || queHacer ? 'nuestra' : 'desconocida';
   if (causa === 'nuestra' && !acciones.length && !queHacer && fuente.workflow)
     queHacer = `mirar la última corrida de ${fuente.workflow} en Actions: corre pero no guarda el dato`;
-  if (causa === 'desconocida') hallazgos.push('Lo nuestro se ve sano: lo más probable es que sea el origen.');
+  if (causa === 'desconocida') hallazgos.push(sinConsulta ? 'Lo nuestro se ve sano, pero la fuente no se pudo consultar: NO está confirmado que sea el origen.'
+    : 'Lo nuestro se ve sano: lo más probable es que sea el origen.');
   return { causa, hallazgos, acciones, queHacer };
 }
 

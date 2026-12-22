@@ -6,6 +6,8 @@
 // Para no inventar un parser nuevo, la respuesta se envuelve como la guarda la ronda ({ partes: { nombre: { status, tipo,
 // cuerpo } } }) y se lee con el MISMO parser del parseo (estaciones-parseo/fuentes/<id>.mjs): el último `instante`.
 // Devuelve { estado: 'ok' | 'no-contesta' | 'formato' | 'sin-sonda', ultimoMs (ms | null), pedidos, http }.
+// OJO: 'no-contesta' = NO SE PUDO CONSULTAR (403/429/5xx, tiempo, red). NO confirma que el origen esté sin dato: el
+// diagnóstico lo trata como «desconocido» y sigue mirando lo nuestro (revisión n3 de Codex, bloqueante 1).
 // Nada de lo que se lee se imprime ni se guarda: sólo el instante más nuevo.
 import mendoza from '../../estaciones-parseo/fuentes/mendoza.mjs';
 import eeaoc from '../../estaciones-parseo/fuentes/eeaoc.mjs';
