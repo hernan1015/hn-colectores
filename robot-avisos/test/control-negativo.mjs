@@ -60,8 +60,19 @@ const MUTANTES = [
   ['memoria · ignora la marca del resumen del día', M, 'if (tocaResumen(estado, ahoraMs) && !resumenYaSalio)', 'if (tocaResumen(estado, ahoraMs))'],
   ['memoria · ilegible arregla igual (pasa el tope)', M, "sinArreglos: !!memoria && memoria.origen === 'ilegible'", 'sinArreglos: false'],
   // la cadena cada media hora
-  ['cadena · nunca se frena', M, 'return { relanzar: seguidas < n,', 'return { relanzar: true,'],
-  ['cadena · avisa en cada corrida frenada', M, 'avisar: seguidas === n,', 'avisar: seguidas >= n,'],
+  ['cadena · nunca se frena', M, 'return { frena: seguidas >= n, seguidas };', 'return { frena: false, seguidas };'],
+  ['cadena · frena con 3 seguidas', M, 'return { frena: seguidas >= n, seguidas };', 'return { frena: seguidas >= n - 1, seguidas };'],
+  // revisión n3 v2 · bloqueante 2: el freno se confirma sólo cuando salió el aviso
+  ['freno · frena aunque el aviso falle (el código viejo)', M, "return { relanzar: true, aviso: 'fallo'", "return { relanzar: false, aviso: 'fallo'"],
+  ['freno · el aviso pendiente no queda en la memoria', M, 'await guardarMemoria(mem, { ...estado, freno: { pendiente:', 'void ({ ...estado, freno: { pendiente:'],
+  ['freno · no anota que el aviso salió (lo repite)', M, 'freno: { avisado: iso, seguidas: d.seguidas }', 'freno: { pendiente: iso, seguidas: d.seguidas }'],
+  ['freno · avisa en cada corrida frenada', M, 'if (freno && freno.avisado) return', 'if (false) return'],
+  ['freno · una verde no lo borra (el próximo freno no avisa)', M, 'if (freno && !actualFallo)', 'if (false)'],
+  ['freno · evaluar pisa el freno de la memoria', RB, 'if (prev.freno) estado.freno = prev.freno;', ''],
+  // revisión n3 v2 · bloqueante 1: la caché (repo público) no lleva nada legible
+  ['caché · se escribe en claro (el código viejo)', ME, 'fs.writeFileSync(path.join(dir, ARCHIVO_CACHE), cifrar(txt, clave))', 'fs.writeFileSync(path.join(dir, ARCHIVO_CACHE), txt)'],
+  ['caché · sin clave escribe igual', ME, 'if (dir && clave) { try {', 'if (dir) { try {'],
+  ['caché · acepta una copia en claro (plantada)', ME, 'JSON.parse(descifrar(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), \'utf8\'), clave))', 'JSON.parse(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), \'utf8\'))'],
 
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
 ];

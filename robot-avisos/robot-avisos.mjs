@@ -9,7 +9,8 @@
 //   node robot-avisos/robot-avisos.mjs mandar --evaluacion eval.json --estado <dir>
 //        → los mails (SATCHI_SMTP_*, SATCHI_VIGIA_DESTINO), CADA UNO confirmado al salir: su efecto (avisado, «resuelto»
 //          entregado, resumen del día) se guarda en la memoria en el acto; el que falla queda pendiente para la vuelta siguiente.
-//   node robot-avisos/robot-avisos.mjs cadena   → ¿se relanza la cadena? (freno tras FRENO_CADENA corridas en rojo, 1 mail)
+//   node robot-avisos/robot-avisos.mjs cadena --estado <dir> → ¿se relanza? (freno tras FRENO_CADENA corridas en rojo, confirmado
+//        sólo cuando salió su mail; si falla, sigue relanzando y lo reintenta: ejecutarCadena)
 // Entorno: PARSEO_PG_URL (rol colector_estaciones), R2_* (los de la ronda), RADAR_TOKEN (lectura de hn-radar), GITHUB_TOKEN y
 // GITHUB_REPOSITORY (Actions de este repo: relanzar y cancelar), VIGIA_ESTACIONES_CLAVE, ROBOT_ORIGEN_AL_RESUMEN (si/no).
 // El registro de Actions es PÚBLICO: se imprimen sólo cantidades y claves de fuente (las de estación, contadas).
@@ -20,7 +21,7 @@ import { leerTodo } from '../vigia-estaciones/lib/lectura.mjs';
 import { clavesPublicas } from '../vigia-estaciones/vigia-estaciones.mjs';
 import { leerEstado as leerGranizo } from '../granizo-archivo/lib/frescura.mjs';
 import { vuelta, mailInmediato, aplicarEfecto } from './lib/robot.mjs';
-import { leerMemoria, guardarMemoria, resumenMarcado, marcarResumen } from './lib/memoria.mjs';
+import { leerMemoria, guardarMemoria, resumenMarcado, marcarResumen, claveDeCache } from './lib/memoria.mjs';
 import { armarResumen, tocaResumen, diaAR } from './lib/resumen.mjs';
 import { sondear } from './lib/sondas.mjs';
 import { clienteActions } from './lib/actions.mjs';
@@ -31,8 +32,8 @@ export const FRENO_CADENA = 4;                            // corridas seguidas c
 const FALLAS = new Set(['failure', 'timed_out', 'startup_failure']);
 
 /** La memoria de la vuelta (R2 + caché) y si el resumen de hoy ya salió (la marca del día, aparte del estado). */
-export async function cargarMemoria({ almacen, dir, ahoraMs }) {
-  const memoria = await leerMemoria({ almacen, dir });
+export async function cargarMemoria({ almacen, dir, clave, ahoraMs }) {
+  const memoria = await leerMemoria({ almacen, dir, clave });
   let resumenYaSalio = false;
   if (tocaResumen(memoria.estado, ahoraMs)) resumenYaSalio = (await resumenMarcado(almacen, diaAR(ahoraMs))) === true;
   return { memoria, resumenYaSalio };
@@ -102,9 +103,9 @@ export async function registrar(db, ev, { lecturaOk }) {
  * falla, su efecto NO se aplica (el «resuelto» queda pendiente y se reintenta la vuelta siguiente) y se sigue con el otro.
  * Base: el estado que dejó evaluar (ev.estadoSiNoSale). Tira al final si alguno falló (la corrida queda en rojo).
  */
-export async function ejecutarMandar(ev, { enviar, cfg, dirEstado, almacen = null, ahoraMs = Date.now() }) {
+export async function ejecutarMandar(ev, { enviar, cfg, dirEstado, almacen = null, claveCache = null, ahoraMs = Date.now() }) {
   if (!ev || !ev.mails || !ev.mails.length) return { enviados: 0, motivo: 'nada que mandar' };
-  const mem = { almacen, dir: dirEstado };
+  const mem = { almacen, dir: dirEstado, clave: claveCache };
   const cuando = Math.max(ahoraMs, Date.parse(ev.ahora) + 1);
   let estado = ev.estadoSiNoSale;
   const enviados = [], fallados = [];
@@ -119,12 +120,45 @@ export async function ejecutarMandar(ev, { enviar, cfg, dirEstado, almacen = nul
   return { enviados: enviados.length };
 }
 
-/** LA CADENA: ¿se relanza? Con FRENO_CADENA corridas seguidas con error (esta incluida) se frena y avisa UNA vez. */
+/** LA CADENA: ¿toca frenar? Con FRENO_CADENA corridas seguidas con error (esta incluida). Sólo cuenta: el freno lo
+ *  CONFIRMA ejecutarCadena, y recién después de que salió el aviso de freno. */
 export function decidirCadena({ previas = [], actualFallo, n = FRENO_CADENA }) {
-  if (!actualFallo) return { relanzar: true, avisar: false, seguidas: 0 };
+  if (!actualFallo) return { frena: false, seguidas: 0 };
   let seguidas = 1;
   for (const c of previas) { if (FALLAS.has(c)) seguidas++; else break; }
-  return { relanzar: seguidas < n, avisar: seguidas === n, seguidas };
+  return { frena: seguidas >= n, seguidas };
+}
+
+export const AVISO_FRENO = (seguidas) => ({ asunto: '⚠ HN AGRO: el robot de avisos se frenó',
+  cuerpo: `El robot de avisos falló ${seguidas} corridas seguidas y dejó de relanzarse (para no gastar minutos en vano).\n` +
+    'QUÉ HAY QUE HACER: mirar Actions → robot-avisos (el paso en rojo). Las corridas programadas lo vuelven a intentar solas; si una sale bien, la cadena sigue.\n' +
+    'Mientras tanto NO hay vigilancia de SATCHI ni de las estaciones.' });
+
+/**
+ * La cadena con el freno CONFIRMADO AL SALIR EL AVISO (revisión n3 v2 de Codex, bloqueante 2). En la memoria, `freno`:
+ *   { pendiente: iso, seguidas }  → tocaba frenar pero el aviso no salió: la cadena SIGUE relanzándose y cada corrida roja
+ *                                   lo reintenta (vigilar sin avisar nunca);
+ *   { avisado: iso, seguidas }    → el aviso salió: recién ahí relanzar = no, y no se vuelve a mandar.
+ * Una corrida verde borra el freno (el próximo vuelve a avisar). → { relanzar, aviso: 'no' | 'enviado' | 'fallo' | 'ya', seguidas }
+ */
+export async function ejecutarCadena({ previas, actualFallo, enviar, cfg = {}, mem, ahoraMs = Date.now() }) {
+  const d = decidirCadena({ previas, actualFallo });
+  const iso = new Date(ahoraMs).toISOString();
+  const { estado: leido } = await leerMemoria(mem);
+  const estado = leido || { v: 2, incidentes: {}, historial: [], resumenes: {}, pendientes: {} };
+  const freno = estado.freno || null;
+  if (!d.frena) {
+    if (freno && !actualFallo) { const { freno: _f, ...resto } = estado; await guardarMemoria(mem, resto, ahoraMs); }
+    return { relanzar: true, aviso: 'no', seguidas: d.seguidas };
+  }
+  if (freno && freno.avisado) return { relanzar: false, aviso: 'ya', seguidas: d.seguidas };
+  try { await enviar({ ...cfg, ...AVISO_FRENO(d.seguidas) }); }
+  catch {
+    await guardarMemoria(mem, { ...estado, freno: { pendiente: (freno && freno.pendiente) || iso, seguidas: d.seguidas } }, ahoraMs);
+    return { relanzar: true, aviso: 'fallo', seguidas: d.seguidas };
+  }
+  await guardarMemoria(mem, { ...estado, freno: { avisado: iso, seguidas: d.seguidas } }, ahoraMs);
+  return { relanzar: false, aviso: 'enviado', seguidas: d.seguidas };
 }
 
 function arg(n) { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; }
@@ -165,7 +199,7 @@ async function main() {
       actions: clienteActions({ token: env.GITHUB_TOKEN, repo: env.GITHUB_REPOSITORY }),
       almacen, repoVisible: radar ? () => radar.repoVisible() : null,
     };
-    const mem = { almacen, dir: dirEstado };
+    const mem = { almacen, dir: dirEstado, clave: claveDeCache(env.R2_SECRET_ACCESS_KEY) };
     const { memoria, resumenYaSalio } = await cargarMemoria({ ...mem, ahoraMs });
     const v = await evaluarAhora({ lecturas, estadoPrev: memoria.estado, ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si', memoria, resumenYaSalio });
     let reg = { motivo: 'seco' }, guardado = { motivo: 'seco' };
@@ -185,7 +219,7 @@ async function main() {
     const f = arg('--evaluacion');
     if (!f) throw new Error('mandar necesita --evaluacion (la de evaluar): no se vuelve a leer');
     const { mandar, desdeEntorno } = await import('../vigia/lib/correo.mjs');
-    const r = await ejecutarMandar(JSON.parse(fs.readFileSync(f, 'utf8')), { enviar: mandar, cfg: desdeEntorno(), dirEstado, almacen: await almacenDeEntorno(env) });
+    const r = await ejecutarMandar(JSON.parse(fs.readFileSync(f, 'utf8')), { enviar: mandar, cfg: desdeEntorno(), dirEstado, almacen: await almacenDeEntorno(env), claveCache: claveDeCache(env.R2_SECRET_ACCESS_KEY) });
     console.log('robot-avisos:', r.enviados ? r.enviados + ' mail(s) enviado(s)' : r.motivo);
     return;
   }
@@ -197,19 +231,14 @@ async function main() {
       const cs = act ? await act.corridas('robot-avisos.yml', 20) : [];
       previas = cs.filter((c) => String(c.id) !== String(env.GITHUB_RUN_ID) && c.status === 'completed').map((c) => c.conclusion);
     } catch { previas = []; }          // sin poder leer: no se frena (mejor seguir vigilando)
-    const d = decidirCadena({ previas, actualFallo: env.ESTA_FALLO === 'true' });
+    // el freno se confirma recién cuando sale el aviso: si el mail falla, se sigue relanzando y se reintenta (ejecutarCadena)
+    const { mandar, desdeEntorno } = await import('../vigia/lib/correo.mjs');
+    const mem = { almacen: await almacenDeEntorno(env), dir: dirEstado, clave: claveDeCache(env.R2_SECRET_ACCESS_KEY) };
+    let d;
+    try { d = await ejecutarCadena({ previas, actualFallo: env.ESTA_FALLO === 'true', enviar: (m) => mandar({ ...desdeEntorno(), ...m }), mem }); }
+    catch (e) { console.log('robot-avisos cadena: error, sigue', limpio(e)); d = { relanzar: true, aviso: 'error' }; }
     console.log('robot-avisos cadena:', JSON.stringify(d));
     if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `relanzar=${d.relanzar ? 'si' : 'no'}\n`);
-    if (d.avisar) {
-      const { mandar, desdeEntorno } = await import('../vigia/lib/correo.mjs');
-      try {
-        await mandar({ ...desdeEntorno(), asunto: '⚠ HN AGRO: el robot de avisos se frenó',
-          cuerpo: `El robot de avisos falló ${d.seguidas} corridas seguidas y dejó de relanzarse (para no gastar minutos en vano).\n` +
-            'QUÉ HAY QUE HACER: mirar Actions → robot-avisos (el paso en rojo). Las corridas programadas lo vuelven a intentar solas; si una sale bien, la cadena sigue.\n' +
-            'Mientras tanto NO hay vigilancia de SATCHI ni de las estaciones.' });
-        console.log('robot-avisos cadena: aviso de freno enviado');
-      } catch (e) { console.log('robot-avisos cadena: no salió el aviso de freno', limpio(e)); }
-    }
     return;
   }
   throw new Error('modo: evaluar | mandar | cadena');

@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { evaluarAhora, ejecutarMandar, registrar, cargarMemoria, decidirCadena } from '../robot-avisos.mjs';
-import { leerMemoria, guardarMemoria, leerCache, claveResumen } from '../lib/memoria.mjs';
+import { evaluarAhora, ejecutarMandar, registrar, cargarMemoria, decidirCadena, ejecutarCadena } from '../robot-avisos.mjs';
+import { leerMemoria, guardarMemoria, leerCache, claveResumen, claveDeCache, ARCHIVO_CACHE, CLAVE_R2 } from '../lib/memoria.mjs';
 import { diagnosticar, msDeClaveR2 } from '../lib/diagnostico.mjs';
 import { sondear, pedidor } from '../lib/sondas.mjs';
 import { POR_ID } from '../lib/fuentes.mjs';
@@ -18,6 +18,7 @@ const TMP = fs.mkdtempSync(path.join(process.env.ROBOT_TMP || os.tmpdir(), 'robo
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const correr = (o) =>evaluarAhora({ ahoraMs: AHORA, estadoPrev: null, ...o });
 const tipos = (v) => v.mails.map((m) => m.tipo);
+const K = claveDeCache('secreto-de-prueba');      // la clave de la caché (en Actions sale de R2_SECRET_ACCESS_KEY)
 
 test('todo sano: ni mail, ni sondas, ni Actions', async () => {
   const sond = sondasFalsas(), act = actionsFalso();
@@ -239,19 +240,19 @@ test('«resuelto» que no sale: queda pendiente y se reintenta la vuelta siguien
   const dir = fs.mkdtempSync(path.join(TMP, 'res-'));
   const deps = { sondear: sondasFalsas({ mendoza: { estado: 'ok', ultimoMs: AHORA - 3.2 * H } }) };
   const v1 = await correr({ lecturas: lecturas(AHORA, { mendoza: { ultimoDato: AHORA - 3 * H } }), deps });
-  await ejecutarMandar(v1, { enviar: async () => ({}), cfg: {}, dirEstado: dir });
+  await ejecutarMandar(v1, { enviar: async () => ({}), cfg: {}, dirEstado: dir, claveCache: K });
   const t2 = AHORA + 30 * MIN;
-  const v2 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: leerCache(dir), ahoraMs: t2, deps });
+  const v2 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: leerCache(dir, K), ahoraMs: t2, deps });
   assert.match(v2.mails[0].asunto, /resuelto/i);
-  await guardarMemoria({ dir }, v2.estadoSiNoSale, t2);                  // lo que deja evaluar
-  await assert.rejects(ejecutarMandar(v2, { enviar: async () => { throw new Error('smtp'); }, cfg: {}, dirEstado: dir }));
+  await guardarMemoria({ dir, clave: K }, v2.estadoSiNoSale, t2);                  // lo que deja evaluar
+  await assert.rejects(ejecutarMandar(v2, { enviar: async () => { throw new Error('smtp'); }, cfg: {}, dirEstado: dir, claveCache: K }));
   const t3 = AHORA + 60 * MIN;
-  const v3 = await evaluarAhora({ lecturas: lecturas(t3), estadoPrev: leerCache(dir), ahoraMs: t3, deps });
+  const v3 = await evaluarAhora({ lecturas: lecturas(t3), estadoPrev: leerCache(dir, K), ahoraMs: t3, deps });
   assert.deepEqual(tipos(v3), ['inmediato'], 'el «resuelto» se reintenta');
   assert.match(v3.mails[0].asunto, /resuelto: Mendoza/);
-  await ejecutarMandar(v3, { enviar: async () => ({}), cfg: {}, dirEstado: dir });
+  await ejecutarMandar(v3, { enviar: async () => ({}), cfg: {}, dirEstado: dir, claveCache: K });
   const t4 = AHORA + 90 * MIN;
-  const v4 = await evaluarAhora({ lecturas: lecturas(t4), estadoPrev: leerCache(dir), ahoraMs: t4, deps });
+  const v4 = await evaluarAhora({ lecturas: lecturas(t4), estadoPrev: leerCache(dir, K), ahoraMs: t4, deps });
   assert.deepEqual(v4.mails, [], 'una vez entregado, no se repite');
 });
 
@@ -263,23 +264,23 @@ test('mandar: si sale el inmediato y falla el resumen, el inmediato NO se repite
   const v1 = await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN, caida), estadoPrev: null, ahoraMs: AHORA_RESUMEN, deps });
   assert.deepEqual(tipos(v1), ['inmediato', 'resumen']);
   const salieron = [];
-  await assert.rejects(ejecutarMandar(v1, { enviar: async (m) => { if (/resumen/.test(m.asunto)) throw new Error('smtp'); salieron.push(m.asunto); }, cfg: {}, dirEstado: dir, almacen: alm }));
+  await assert.rejects(ejecutarMandar(v1, { enviar: async (m) => { if (/resumen/.test(m.asunto)) throw new Error('smtp'); salieron.push(m.asunto); }, cfg: {}, dirEstado: dir, almacen: alm, claveCache: K }));
   assert.equal(salieron.length, 1);
   const t2 = AHORA_RESUMEN + 30 * MIN;
-  const v2 = await evaluarAhora({ lecturas: lecturas(t2, caida), estadoPrev: (await leerMemoria({ almacen: alm, dir })).estado, ahoraMs: t2, deps });
+  const v2 = await evaluarAhora({ lecturas: lecturas(t2, caida), estadoPrev: (await leerMemoria({ almacen: alm, dir, clave: K })).estado, ahoraMs: t2, deps });
   assert.deepEqual(tipos(v2), ['resumen'], 'el inmediato ya salió: sólo se reintenta el resumen');
-  await ejecutarMandar(v2, { enviar: async () => ({}), cfg: {}, dirEstado: dir, almacen: alm });
+  await ejecutarMandar(v2, { enviar: async () => ({}), cfg: {}, dirEstado: dir, almacen: alm, claveCache: K });
   assert.ok(await alm.leer(claveResumen('2026-12-22')), 'la marca del resumen del día queda en R2 (aparte del estado)');
 });
 
 test('mandar: si no sale ningún mail, la memoria no cambia (nada se da por avisado)', async () => {
   const dir = fs.mkdtempSync(path.join(TMP, 'nada-'));
   const ev = { ahora: new Date(AHORA).toISOString(), mails: [{ tipo: 'inmediato', asunto: 'a', cuerpo: 'b', efecto: { avisados: ['x'] } }], estadoSiNoSale: { v: 2, incidentes: { x: { avisado: null } } } };
-  await assert.rejects(ejecutarMandar(ev, { enviar: async () => { throw new Error('smtp'); }, cfg: {}, dirEstado: dir }));
-  assert.equal(fs.existsSync(path.join(dir, 'estado.json')), false);
-  const r = await ejecutarMandar(ev, { enviar: async () => ({ ok: true }), cfg: {}, dirEstado: dir });
+  await assert.rejects(ejecutarMandar(ev, { enviar: async () => { throw new Error('smtp'); }, cfg: {}, dirEstado: dir, claveCache: K }));
+  assert.equal(fs.existsSync(path.join(dir, ARCHIVO_CACHE)), false);
+  const r = await ejecutarMandar(ev, { enviar: async () => ({ ok: true }), cfg: {}, dirEstado: dir, claveCache: K });
   assert.equal(r.enviados, 1);
-  assert.equal(leerCache(dir).incidentes.x.avisado, ev.ahora);
+  assert.equal(leerCache(dir, K).incidentes.x.avisado, ev.ahora);
 });
 
 // ── revisión n3, bloqueante 3: la memoria no depende sólo de la caché
@@ -297,10 +298,10 @@ async function incidenteAvisadoConTope() {
 test('caché borrada con un incidente abierto: la memoria de R2 lo tiene → ni mail repetido ni arreglos de más', async () => {
   const { prev, viejo } = await incidenteAvisadoConTope();
   const alm = almacenFalso(), dir = fs.mkdtempSync(path.join(TMP, 'cache-'));
-  await guardarMemoria({ almacen: alm, dir }, prev, AHORA + 3 * H);
+  await guardarMemoria({ almacen: alm, dir, clave: K }, prev, AHORA + 3 * H);
   fs.rmSync(dir, { recursive: true, force: true });                     // se perdió la caché de Actions
   const t = AHORA + 6 * H;
-  const { memoria } = await cargarMemoria({ almacen: alm, dir, ahoraMs: t });
+  const { memoria } = await cargarMemoria({ almacen: alm, dir, clave: K, ahoraMs: t });
   assert.equal(memoria.origen, 'r2');
   const act = actionsFalso({ corridas: { 'colector.yml': [terminada(t, { conclusion: 'failure' })] } });
   const v = await evaluarAhora({ lecturas: lecturas(t, viejo), estadoPrev: memoria.estado, memoria, ahoraMs: t,
@@ -311,25 +312,25 @@ test('caché borrada con un incidente abierto: la memoria de R2 lo tiene → ni 
 
 test('memoria: se usa la copia MÁS NUEVA (si R2 no se pudo escribir, la caché la cubre)', async () => {
   const alm = almacenFalso(), dir = fs.mkdtempSync(path.join(TMP, 'nueva-'));
-  await guardarMemoria({ almacen: alm, dir }, { v: 2, incidentes: { viejo: {} } }, AHORA);
-  await guardarMemoria({ dir }, { v: 2, incidentes: { nuevo: {} } }, AHORA + MIN);
-  const m = await leerMemoria({ almacen: alm, dir });
+  await guardarMemoria({ almacen: alm, dir, clave: K }, { v: 2, incidentes: { viejo: {} } }, AHORA);
+  await guardarMemoria({ dir, clave: K }, { v: 2, incidentes: { nuevo: {} } }, AHORA + MIN);
+  const m = await leerMemoria({ almacen: alm, dir, clave: K });
   assert.equal(m.origen, 'cache');
   assert.deepEqual(Object.keys(m.estado.incidentes), ['nuevo']);
 });
 
 test('R2 y caché perdidos: UN aviso «estado perdido, reconstruyo», sigue vigilando, y no repite el resumen ya mandado', async () => {
   const alm = almacenFalso({ [claveResumen('2026-12-22')]: '{"enviado":"x"}' }), dir = fs.mkdtempSync(path.join(TMP, 'perdido-'));
-  const { memoria, resumenYaSalio } = await cargarMemoria({ almacen: alm, dir, ahoraMs: AHORA_RESUMEN });
+  const { memoria, resumenYaSalio } = await cargarMemoria({ almacen: alm, dir, clave: K, ahoraMs: AHORA_RESUMEN });
   assert.equal(memoria.origen, 'perdido');
   assert.equal(resumenYaSalio, true);
   const v1 = await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: memoria.estado, memoria, resumenYaSalio, ahoraMs: AHORA_RESUMEN, deps: {} });
   assert.deepEqual(tipos(v1), ['inmediato'], 'sin el resumen repetido');
   assert.match(v1.mails[0].cuerpo, /ESTADO PERDIDO, RECONSTRUYO/);
-  await guardarMemoria({ almacen: alm, dir }, v1.estadoSiNoSale, AHORA_RESUMEN);
-  await ejecutarMandar(v1, { enviar: async () => ({}), cfg: {}, dirEstado: dir, almacen: alm });
+  await guardarMemoria({ almacen: alm, dir, clave: K }, v1.estadoSiNoSale, AHORA_RESUMEN);
+  await ejecutarMandar(v1, { enviar: async () => ({}), cfg: {}, dirEstado: dir, almacen: alm, claveCache: K });
   const t2 = AHORA_RESUMEN + 30 * MIN;
-  const c2 = await cargarMemoria({ almacen: alm, dir, ahoraMs: t2 });
+  const c2 = await cargarMemoria({ almacen: alm, dir, clave: K, ahoraMs: t2 });
   assert.equal(c2.memoria.origen, 'r2');
   const v2 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: c2.memoria.estado, memoria: c2.memoria, resumenYaSalio: c2.resumenYaSalio, ahoraMs: t2, deps: {} });
   assert.deepEqual(v2.mails, [], 'el aviso de memoria es único');
@@ -348,13 +349,89 @@ test('R2 ilegible y sin caché: avisa, pero no arregla nada (no se sabe cuántos
   assert.match(v.mails[0].cuerpo, /No arreglé nada/);
 });
 
+// ── revisión n3 v2, bloqueante 1: la caché de Actions (repo PÚBLICO) no lleva nada legible
+test('caché: el archivo que va a la caché no tiene ningún id de estación ni de red (va cifrado); sin la clave no se lee', async () => {
+  const l = lecturas(AHORA, { mendoza: { ultimoDato: AHORA - 3 * H } }); l.estaciones.porRed.ina.estaciones = [{ id: '4567', dias: 30, ultimo: AHORA - 3 * H }];
+  const v = await correr({ lecturas: l, deps: { sondear: sondasFalsas({ mendoza: { estado: 'ok', ultimoMs: AHORA - 3.2 * H } }) }, claves: { ina: ['4567'] } });
+  assert.ok(v.estadoSiNoSale.incidentes['estacion:ina:4567'] && v.estadoSiNoSale.incidentes['fuente:mendoza'], 'el estado SÍ lleva los ids');
+  const alm = almacenFalso(), dir = fs.mkdtempSync(path.join(TMP, 'cifra-'));
+  assert.equal((await guardarMemoria({ almacen: alm, dir, clave: K }, v.estadoSiNoSale, AHORA)).cache, 'ok');
+  assert.deepEqual(fs.readdirSync(dir), [ARCHIVO_CACHE], 'en la carpeta de la caché hay sólo el archivo cifrado');
+  const crudo = fs.readFileSync(path.join(dir, ARCHIVO_CACHE), 'utf8');
+  // (frases largas y sin pasar a minúsculas: el base64 al azar no las arma por casualidad)
+  for (const x of ['4567', 'estacion:ina', 'fuente:mendoza', 'Mendoza', '"incidentes"', '"pendientes"']) assert.ok(!crudo.includes(x), `la caché no lleva «${x}»`);
+  assert.ok(String(await alm.leer(CLAVE_R2)).includes('4567'), 'R2 (privado) sí lleva el estado entero');
+  assert.deepEqual(Object.keys(leerCache(dir, K).incidentes).sort(), Object.keys(v.estadoSiNoSale.incidentes).sort(), 'con la clave se recupera entero');
+  assert.equal(leerCache(dir, claveDeCache('otra-clave')), null, 'con otra clave no se lee');
+  assert.equal(leerCache(dir, null), null, 'sin clave no se lee');
+  // sin clave no se escribe NADA en la caché (nunca en claro)
+  const dir2 = fs.mkdtempSync(path.join(TMP, 'sinclave-'));
+  assert.equal((await guardarMemoria({ dir: dir2 }, v.estadoSiNoSale, AHORA)).cache, 'sin-clave');
+  assert.deepEqual(fs.readdirSync(dir2), []);
+});
+
+test('caché: una copia en claro o tocada (p. ej. plantada) no se lee: cuenta como «no hay caché»', async () => {
+  const dir = fs.mkdtempSync(path.join(TMP, 'plantada-'));
+  fs.writeFileSync(path.join(dir, ARCHIVO_CACHE), JSON.stringify({ v: 2, incidentes: { x: {} }, guardado: new Date(AHORA).toISOString() }));
+  assert.equal(leerCache(dir, K), null);
+  await guardarMemoria({ dir, clave: K }, { v: 2, incidentes: { y: {} } }, AHORA);
+  const o = JSON.parse(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), 'utf8'));
+  const d = Buffer.from(o.d, 'base64'); d[0] ^= 1; o.d = d.toString('base64');
+  fs.writeFileSync(path.join(dir, ARCHIVO_CACHE), JSON.stringify(o));
+  assert.equal(leerCache(dir, K), null, 'GCM: lo tocado no se acepta');
+});
+
 // ── la cadena cada media hora: freno tras FRENO_CADENA corridas seguidas con error
-test('cadena: con 4 corridas seguidas en rojo se frena y avisa UNA vez; una verde la reanuda', () => {
-  assert.deepEqual(decidirCadena({ previas: ['failure', 'failure'], actualFallo: false }), { relanzar: true, avisar: false, seguidas: 0 });
-  assert.equal(decidirCadena({ previas: ['failure', 'failure'], actualFallo: true }).relanzar, true);
-  assert.deepEqual(decidirCadena({ previas: ['failure', 'timed_out', 'failure', 'success'], actualFallo: true }), { relanzar: false, avisar: true, seguidas: 4 });
-  assert.deepEqual(decidirCadena({ previas: ['failure', 'failure', 'failure', 'failure'], actualFallo: true }), { relanzar: false, avisar: false, seguidas: 5 });
-  assert.equal(decidirCadena({ previas: ['failure', 'success', 'failure', 'failure'], actualFallo: true }).relanzar, true);
+test('cadena: cuenta las corridas seguidas en rojo (4 → toca frenar); una verde corta la racha', () => {
+  assert.deepEqual(decidirCadena({ previas: ['failure', 'failure'], actualFallo: false }), { frena: false, seguidas: 0 });
+  assert.equal(decidirCadena({ previas: ['failure', 'failure'], actualFallo: true }).frena, false);
+  assert.deepEqual(decidirCadena({ previas: ['failure', 'timed_out', 'failure', 'success'], actualFallo: true }), { frena: true, seguidas: 4 });
+  assert.deepEqual(decidirCadena({ previas: ['failure', 'failure', 'failure', 'failure'], actualFallo: true }), { frena: true, seguidas: 5 });
+  assert.equal(decidirCadena({ previas: ['failure', 'success', 'failure', 'failure'], actualFallo: true }).frena, false);
+});
+
+// ── revisión n3 v2, bloqueante 2: el freno se confirma recién cuando salió el aviso de freno
+test('freno: SMTP falla en la 4.ª → NO frena y reintenta; vuelve SMTP → el aviso sale UNA vez y recién ahí frena', async () => {
+  const alm = almacenFalso(), dir = fs.mkdtempSync(path.join(TMP, 'freno-'));
+  const mem = { almacen: alm, dir, clave: K };
+  const salieron = [];
+  let smtp = false;
+  const enviar = async (m) => { if (!smtp) throw new Error('smtp'); salieron.push(m.asunto); };
+  const rojas = (k) => Array(k).fill('failure');
+  // 3.ª roja: todavía no toca
+  assert.deepEqual(await ejecutarCadena({ previas: rojas(2), actualFallo: true, enviar, mem, ahoraMs: AHORA }), { relanzar: true, aviso: 'no', seguidas: 3 });
+  // 4.ª roja con SMTP caído: NO frena; el aviso queda pendiente en la memoria
+  const c4 = await ejecutarCadena({ previas: rojas(3), actualFallo: true, enviar, mem, ahoraMs: AHORA + 30 * MIN });
+  assert.deepEqual(c4, { relanzar: true, aviso: 'fallo', seguidas: 4 });
+  assert.ok((await leerMemoria(mem)).estado.freno.pendiente, 'el aviso pendiente persiste');
+  // la vuelta siguiente (evaluar) no borra el pendiente
+  const ev = await evaluarAhora({ lecturas: lecturas(AHORA + 60 * MIN), estadoPrev: (await leerMemoria(mem)).estado, ahoraMs: AHORA + 60 * MIN, deps: {} });
+  assert.ok(ev.estadoSiNoSale.freno && ev.estadoSiNoSale.freno.pendiente, 'evaluar conserva el freno pendiente');
+  await guardarMemoria(mem, ev.estadoSiNoSale, AHORA + 60 * MIN);
+  // 5.ª roja, SMTP sigue caído: sigue relanzando y reintenta
+  assert.equal((await ejecutarCadena({ previas: rojas(4), actualFallo: true, enviar, mem, ahoraMs: AHORA + 61 * MIN })).relanzar, true);
+  assert.equal(salieron.length, 0);
+  // vuelve SMTP: 6.ª roja → sale el aviso y recién ahí frena
+  smtp = true;
+  assert.deepEqual(await ejecutarCadena({ previas: rojas(5), actualFallo: true, enviar, mem, ahoraMs: AHORA + 90 * MIN }), { relanzar: false, aviso: 'enviado', seguidas: 6 });
+  assert.equal(salieron.length, 1);
+  assert.ok((await leerMemoria(mem)).estado.freno.avisado);
+  // una corrida roja más (un schedule): frenada, sin repetir el aviso
+  assert.deepEqual(await ejecutarCadena({ previas: rojas(6), actualFallo: true, enviar, mem, ahoraMs: AHORA + 120 * MIN }), { relanzar: false, aviso: 'ya', seguidas: 7 });
+  // aunque se pierda la caché, R2 lo tiene
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal((await ejecutarCadena({ previas: rojas(7), actualFallo: true, enviar, mem, ahoraMs: AHORA + 150 * MIN })).aviso, 'ya');
+  assert.equal(salieron.length, 1, 'el aviso de freno sale una sola vez');
+  // una verde la reanuda y borra el freno: el próximo freno vuelve a avisar
+  assert.deepEqual(await ejecutarCadena({ previas: rojas(8), actualFallo: false, enviar, mem, ahoraMs: AHORA + 180 * MIN }), { relanzar: true, aviso: 'no', seguidas: 0 });
+  assert.equal((await leerMemoria(mem)).estado.freno, undefined);
+  assert.equal((await ejecutarCadena({ previas: ['failure', 'failure', 'failure', 'success'], actualFallo: true, enviar, mem, ahoraMs: AHORA + 300 * MIN })).aviso, 'enviado');
+  assert.equal(salieron.length, 2);
+});
+
+test('freno: sin poder leer las corridas anteriores no se frena (mejor seguir vigilando)', async () => {
+  const r = await ejecutarCadena({ previas: [], actualFallo: true, enviar: async () => { throw new Error('no debería'); }, mem: { almacen: almacenFalso(), dir: null, clave: K }, ahoraMs: AHORA });
+  assert.deepEqual(r, { relanzar: true, aviso: 'no', seguidas: 1 });
 });
 
 test('una red que no se pudo leer conserva su incidente (no lo da por resuelto)', async () => {

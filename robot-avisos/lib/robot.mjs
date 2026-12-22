@@ -161,6 +161,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   const hist = historial.filter((h) => Date.parse(h.hasta) >= limite);
   const estado = { v: 2, incidentes: inc, historial: hist, resumenes: prev.resumenes || {}, pendientes };
   if (prev.avisoMemoria) estado.avisoMemoria = prev.avisoMemoria;
+  if (prev.freno) estado.freno = prev.freno;          // el freno de la cadena (lo maneja `cadena`): la vuelta no lo toca
   return { estado, estadoSiNoSale: estado, avisos, resueltos, eventos };
 }
 
