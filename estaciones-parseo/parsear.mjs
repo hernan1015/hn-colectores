@@ -149,6 +149,20 @@ async function principal() {
     const r = await correr({ almacen, db, ahora: o.ahora, horas: o.horas, fuentes });
     console.log(JSON.stringify({ modo: o.seco ? 'seco' : 'real', ...r }));
     if (!r.ok) process.exitCode = 1;
+    /* [22/12 · historia] EL DIARIO, dentro del colector: a las 04, 12 y 20 h ARG el parseo horario arma (o rehace) los 3 días
+       completos que terminan ayer en estaciones_obs (diario.mjs). Sólo en real, con la hora de verdad y todas las fuentes;
+       sin la 0178 no escribe nada. Un diario que falla NO cambia el resultado del parseo. Apagado: ESTACIONES_DIARIO=no. */
+    if (!o.seco && !o.fuentes && Math.abs(Date.now() - o.ahora) < 3 * 3600e3 && process.env.ESTACIONES_DIARIO !== 'no') {
+      const { correrDiario, ventanaDiaria, diarioToca } = await import('./diario.mjs');
+      if (diarioToca(o.ahora)) {
+        try {
+          const d = await correrDiario({ almacen, db, ...ventanaDiaria(o.ahora, 3) });
+          console.log(JSON.stringify({ diario: true, ...d }));
+        } catch (e) {
+          console.log(JSON.stringify({ diario: true, ok: false, error: e && e.codigo ? 'base:' + String(e.codigo).slice(0, 16) : 'error' }));
+        }
+      }
+    }
   } finally { await db.cerrar(); }
 }
 

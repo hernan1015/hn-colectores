@@ -1,0 +1,255 @@
+// HN AGRO · estaciones-parseo · EL ARMADO DEL DIARIO: R2 (las rondas de estaciones-privadas/ronda.mjs) → estaciones_obs, una
+// fila por (red, estación, día local). USO INTERNO. Directiva 138b + pedido del maker del 22/12.
+//   · Lee R2 con el MISMO parseo que parsear.mjs (fuentes/*.mjs + lib/calidad.mjs) y arma el día con lib/diario.mjs.
+//   · SÓLO LEE R2 (el almacén congelado de lib/almacen.mjs) y no le pide nada a ninguna fuente.
+//   · IDEMPOTENTE: la fila se reescribe sólo si cambió algo Y la nueva no tiene menos lecturas que la guardada (un hueco
+//     nunca pisa un día con dato). No toca filas de otros escritores (SNIH, SIPAN): sólo las de origen = lib/diario VERSION.
+//   · Sin la migración 0178 aplicada no escribe NADA: sale con `diario: esquema_0178_sin_aplicar`.
+//   · EL LOG DE ACTIONS ES PÚBLICO: sólo cantidades y categorías (soloCantidades de parsear.mjs).
+//
+// Uso:
+//   node estaciones-parseo/diario.mjs                          real, los últimos 3 días completos (hasta ayer, ARG)
+//   node estaciones-parseo/diario.mjs --dias 7                 real, los últimos 7
+//   node estaciones-parseo/diario.mjs --desde 2026-11-15 --hasta 2026-12-21     el relleno
+//   … --seco [--carpeta D]                                     R2 (o una carpeta) → PGlite en memoria, no toca la base
+//   … --fuentes weatherlink,ina                                sólo esas
+import { fileURLToPath } from 'node:url';
+import { FUENTES } from './fuentes/index.mjs';
+import { limpiar, VARIABLES } from './lib/calidad.mjs';
+import { instante, diaArg } from './lib/comun.mjs';
+import { PREF, instanteDeClave, soloCantidades } from './parsear.mjs';
+import { diasEntre, sumarDias, diasDeEstacion, diasConDato, filaHueco, MUESTREO_NOMINAL } from './lib/diario.mjs';
+
+export const PROCESO = 'estaciones_diario';
+export const BLOQUE_DIAS = 7;
+/* Weathercloud no se guarda (formato sin verificar): no se lee para el diario (son ~12 MB por hora de crudo). */
+export const FUENTES_DIARIO = Object.freeze(FUENTES.filter((f) => f.id !== 'weathercloud'));
+export const COLUMNAS_0178 = ['hueco', 'origen', 'lecturas_n', 'hum_media_pct', 'viento_medio_ms', 'racha_max_ms', 'lluvia_completa', 'temp_media_c'];
+
+/** ¿La base ya tiene la 0178? (las columnas nuevas de estaciones_obs) */
+export async function hayEsquema(db) {
+  const r = await db.q(`select count(*)::int as n from information_schema.columns where table_schema = 'public' and table_name = 'estaciones_obs'
+    and column_name = any($1::text[])`, [COLUMNAS_0178], 'esquema_0178');
+  return Number(r[0]?.n) === COLUMNAS_0178.length;
+}
+
+const COLS = [
+  ['fecha', 'date'], ['hueco', 'boolean'], ['origen', 'text'], ['muestreo_min', 'smallint'], ['registros_validos', 'smallint'],
+  ['registros_esperados', 'smallint'], ['horas_validas', 'smallint'], ['lecturas_n', 'smallint'], ['tmin_c', 'numeric'], ['tmax_c', 'numeric'],
+  ['temp_media_c', 'numeric'], ['hum_media_pct', 'numeric'], ['hum_min_pct', 'numeric'], ['hum_max_pct', 'numeric'],
+  ['viento_medio_ms', 'numeric'], ['racha_max_ms', 'numeric'], ['rad_mj_m2', 'numeric'], ['rad_registros', 'smallint'],
+  ['lluvia_mm', 'numeric'], ['lluvia_origen', 'text'], ['lluvia_completa', 'boolean'], ['hora_corte', 'time'],
+  ['tmin_noche_c', 'numeric'], ['tmin_noche_en', 'timestamptz'], ['noche_registros', 'smallint'], ['noche_esperados', 'smallint'],
+  ['crudo', 'jsonb'],
+];
+const CAMBIA = ['hueco', 'registros_validos', 'lecturas_n', 'tmin_c', 'tmax_c', 'temp_media_c', 'hum_media_pct', 'viento_medio_ms', 'racha_max_ms',
+  'rad_mj_m2', 'lluvia_mm', 'lluvia_origen', 'lluvia_completa', 'tmin_noche_c', 'noche_registros', 'muestreo_min'];
+
+export const SQL_ESTACIONES_FALTANTES = `
+insert into public.estaciones (red, estacion_id, nombre, lat, lon, precision_ubicacion, fuente_ubicacion, activa, metadatos, actualizado_en)
+select $1, x.estacion_id, x.nombre, x.lat, x.lon, x.precision_ubicacion, x.fuente_ubicacion, coalesce(x.activa, true), coalesce(x.metadatos, '{}'::jsonb), now()
+  from jsonb_to_recordset(($2::text)::jsonb) as x(estacion_id text, nombre text, lat numeric, lon numeric, precision_ubicacion text,
+       fuente_ubicacion text, activa boolean, metadatos jsonb)
+on conflict (red, estacion_id) do nothing
+returning 1 as n`;
+
+export const SQL_DIARIO = `
+insert into public.estaciones_obs as o (red, estacion_id, ${COLS.map(([c]) => c).join(', ')}, leido_en)
+select $1, x.estacion_id, ${COLS.map(([c]) => 'x.' + c).join(', ')}, now()
+  from jsonb_to_recordset(($2::text)::jsonb) as x(estacion_id text, ${COLS.map(([c, t]) => c + ' ' + t).join(', ')})
+on conflict (red, estacion_id, fecha) do update set
+  ${COLS.filter(([c]) => c !== 'fecha').map(([c]) => `${c} = excluded.${c}`).join(', ')}, leido_en = now()
+where o.origen = excluded.origen
+  and (o.hueco or coalesce(excluded.lecturas_n, 0) >= coalesce(o.lecturas_n, 0))
+  and (${CAMBIA.map((c) => 'o.' + c).join(', ')}) is distinct from (${CAMBIA.map((c) => 'excluded.' + c).join(', ')})
+returning (xmax = 0) as nueva`;
+
+/** Las claves de una fuente en las carpetas de los días `dias` (día ARG de la ronda). */
+async function claves(almacen, fuente, dias) {
+  const ext = fuente.ext || /\.json$/;
+  const out = [];
+  for (const dia of dias) {
+    for (const k of await almacen.listar(`${PREF}${fuente.id}/${dia}/`)) {
+      if (!ext.test(k)) continue;
+      const t = instanteDeClave(k);
+      if (t != null) out.push({ clave: k, t });
+    }
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** Lee y limpia las rondas de `dias` de una fuente → { estaciones: Map, porEstacion: Map(id → lecturas) }. */
+export async function leerFuente(almacen, f, dias, r) {
+  const ks = await claves(almacen, f, dias);
+  const ctx = f.contexto ? await f.contexto({ almacen, dias }) : {};
+  const ests = new Map(); const lects = new Map();
+  const llenas = (y) => VARIABLES.filter((c) => y[c] != null).length;
+  for (const { clave, t } of ks) {
+    const b = await almacen.leer(clave);
+    if (!b) continue;
+    let obj;
+    try { obj = f.abrir ? f.abrir(b.toString('utf8')) : JSON.parse(b.toString('utf8')); } catch { r.rondas_rotas++; continue; }
+    r.rondas++;
+    const leido = instante(obj?.leido) ?? t;
+    const res = f.leer(obj, ctx);
+    for (const e of res.estaciones) ests.set(e.estacion_id, e);
+    const l = limpiar(res.lecturas, leido, r.descartadas);
+    for (const x of l.lecturas) {
+      const k = x.estacion_id + '|' + x.instante;
+      const v = lects.get(k);
+      if (!v || llenas(x) >= llenas(v)) lects.set(k, x);
+    }
+  }
+  const porEstacion = new Map();
+  for (const x of lects.values()) {
+    if (!porEstacion.has(x.estacion_id)) porEstacion.set(x.estacion_id, []);
+    porEstacion.get(x.estacion_id).push(x);
+  }
+  return { estaciones: ests, porEstacion };
+}
+
+const enLotes = (a, n = 500) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
+
+/** Guarda las filas de una red. → { nuevas, cambiadas, iguales, estaciones_altas } */
+export async function guardarDiario(db, red, estaciones, filas) {
+  const g = { nuevas: 0, cambiadas: 0, iguales: 0, estaciones_altas: 0 };
+  const ids = new Set(filas.map((f) => f.estacion_id));
+  const altas = [...ids].map((id) => estaciones.get(id) || { estacion_id: id }).map((e) => ({ estacion_id: e.estacion_id, nombre: e.nombre ?? null,
+    lat: e.lat ?? null, lon: e.lon ?? null, precision_ubicacion: e.precision_ubicacion ?? null, fuente_ubicacion: e.fuente_ubicacion ?? null,
+    activa: e.activa ?? true, metadatos: e.metadatos || {} }));
+  for (const lote of enLotes(altas)) g.estaciones_altas += (await db.q(SQL_ESTACIONES_FALTANTES, [red, JSON.stringify(lote)], 'estaciones')).length;
+  for (const lote of enLotes(filas)) {
+    const r = await db.q(SQL_DIARIO, [red, JSON.stringify(lote)], 'estaciones_obs');
+    const n = r.filter((x) => x.nueva === true || x.nueva === 't').length;
+    g.nuevas += n; g.cambiadas += r.length - n; g.iguales += lote.length - r.length;
+  }
+  return g;
+}
+
+/**
+ * Una corrida: para cada fuente, de a bloques de `bloque` días (con un día de margen a cada lado para la noche, las lecturas
+ * de las 23 h que trae la ronda de las 00 h y el total de 9 a 9), arma las filas y las guarda. Los HUECOS se deciden al
+ * final, con los días con dato de TODA la ventana leída. → el resumen (sólo cantidades).
+ */
+export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTES_DIARIO, bloque = BLOQUE_DIAS, registrar = true }) {
+  const resumen = { dias: diasEntre(desde, hasta).length, fuentes: {}, total: { filas: 0, huecos: 0, nuevas: 0, cambiadas: 0, iguales: 0 } };
+  if (!(await hayEsquema(db))) return soloCantidades({ ...resumen, ok: true, diario: 'esquema_0178_sin_aplicar' });
+  let ok = true;
+  const todos = diasEntre(desde, hasta);
+  for (const f of fuentes) {
+    const r = { rondas: 0, rondas_rotas: 0, estaciones: 0, filas: 0, huecos: 0, descartadas: {} };
+    resumen.fuentes[f.id] = r;
+    try {
+      /* 1.ª pasada: por bloques, las filas de los días con dato (se guardan) y los días con dato de cada estación */
+      const conDato = new Map(); const ests = new Map(); const nominal = f.muestreo_min || MUESTREO_NOMINAL;
+      const filasConDato = [];
+      for (let i = 0; i < todos.length; i += bloque) {
+        const a = todos[i], b = todos[Math.min(todos.length, i + bloque) - 1];
+        const leidos = diasEntre(sumarDias(a, -1), sumarDias(b, 1));
+        const { estaciones, porEstacion } = await leerFuente(almacen, f, leidos, r);
+        for (const [id, e] of estaciones) ests.set(id, e);
+        for (const [id, ls] of porEstacion) {
+          const s = conDato.get(id) || new Set();
+          for (const d of diasConDato(ls)) s.add(d);
+          conDato.set(id, s);
+          for (const fila of diasDeEstacion(ls, { desde: a, hasta: b, nominal })) if (!fila.hueco) filasConDato.push({ estacion_id: id, ...fila });
+        }
+      }
+      /* 2.ª pasada: los huecos, entre el primer y el último día con dato de cada estación en la ventana leída */
+      const huecos = [];
+      for (const [id, s] of conDato) {
+        const orden = [...s].sort(); const primero = orden[0], ultimo = orden[orden.length - 1];
+        for (const d of todos) if (d >= primero && d <= ultimo && !s.has(d)) {
+          huecos.push({ estacion_id: id, ...filaHueco(d, nominal) });
+        }
+      }
+      r.estaciones = conDato.size; r.filas = filasConDato.length; r.huecos = huecos.length;
+      const filas = [...filasConDato, ...huecos];
+      if (filas.length) {
+        const g = await guardarDiario(db, f.red, ests, filas);
+        r.guardado = g;
+        resumen.total.nuevas += g.nuevas; resumen.total.cambiadas += g.cambiadas; resumen.total.iguales += g.iguales;
+      }
+      resumen.total.filas += filasConDato.length; resumen.total.huecos += huecos.length;
+    } catch (e) {
+      ok = false;
+      r.error = e && e.codigo ? 'base:' + e.codigo : 'error';
+    }
+  }
+  resumen.ok = ok;
+  if (registrar) {
+    try {
+      await db.q('insert into public.registro_procesos (proceso, ok, resumen) values ($1, $2, ($3::text)::jsonb)',
+        [PROCESO, ok, JSON.stringify(soloCantidades(structuredClone(resumen)))], 'registro_procesos');
+    } catch (e) { resumen.ok = false; resumen.total.error_registro = e && e.codigo ? 'base:' + e.codigo : 'error'; }
+  }
+  return soloCantidades(resumen);
+}
+
+/** La ventana del armado de cada día: los `dias` días completos que terminan AYER (día ARG). */
+export function ventanaDiaria(ahoraMs, dias = 3) {
+  const hasta = sumarDias(diaArg(ahoraMs), -1);
+  return { desde: sumarDias(hasta, -(dias - 1)), hasta };
+}
+/** ¿Le toca al parseo horario armar el diario? A las 04, 12 y 20 h ARG (tres oportunidades por día: si una ronda se cae, la
+ *  siguiente lo hace; es idempotente). */
+export const HORAS_DIARIO = Object.freeze([4, 12, 20]);
+export const diarioToca = (ahoraMs) => HORAS_DIARIO.includes(new Date(ahoraMs - 3 * 3600e3).getUTCHours());
+
+const FECHA = /^\d{4}-\d{2}-\d{2}$/;
+export function opciones(argv, ahora = Date.now()) {
+  const o = { seco: false, carpeta: null, dias: 3, desde: null, hasta: null, fuentes: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--seco') o.seco = true;
+    else if (a === '--carpeta') o.carpeta = argv[++i];
+    else if (a === '--dias') o.dias = Math.min(10, Math.max(1, Number(argv[++i]) || 3));
+    else if (a === '--desde') o.desde = argv[++i];
+    else if (a === '--hasta') o.hasta = argv[++i];
+    else if (a === '--fuentes') o.fuentes = String(argv[++i]).split(',');
+    else throw new Error('opción desconocida');
+  }
+  if (o.desde || o.hasta) {
+    if (!FECHA.test(o.desde || '') || !FECHA.test(o.hasta || '') || o.desde > o.hasta) throw new Error('fechas: --desde y --hasta AAAA-MM-DD');
+    const ayer = sumarDias(diaArg(ahora), -1);
+    if (o.hasta > ayer) o.hasta = ayer;                                        // hoy no está completo
+    if (diasEntre(o.desde, o.hasta).length > 120) throw new Error('fechas: como mucho 120 días por corrida');
+  } else Object.assign(o, ventanaDiaria(ahora, o.dias));
+  return o;
+}
+
+async function principal() {
+  const o = opciones(process.argv.slice(2));
+  const { almacenDeR2, almacenDeCarpeta } = await import('./lib/almacen.mjs');
+  const { conectarPg, conectarPglite } = await import('./lib/base.mjs');
+  if (o.carpeta && !o.seco) throw new Error('--carpeta va sólo con --seco');
+  const almacen = o.carpeta ? almacenDeCarpeta(o.carpeta) : almacenDeR2();
+  const db = o.seco ? await conectarPgliteDiario(conectarPglite) : await conectarPg({ url: process.env.PARSEO_PG_URL });
+  const fuentes = o.fuentes ? FUENTES_DIARIO.filter((f) => o.fuentes.includes(f.id)) : FUENTES_DIARIO;
+  try {
+    const r = await correrDiario({ almacen, db, desde: o.desde, hasta: o.hasta, fuentes });
+    console.log(JSON.stringify({ modo: o.seco ? 'seco' : 'real', ...r }));
+    if (!r.ok) process.exitCode = 1;
+  } finally { await db.cerrar(); }
+}
+
+/** En seco, la PGlite con la 0178 aplicada (si no, el seco no mostraría nada). */
+export async function conectarPgliteDiario(conectarPglite, o = {}) {
+  const fs = await import('node:fs');
+  const { MIGRACION_0178 } = await import('./lib/base.mjs');
+  const db = await conectarPglite({ ...o, comoRol: false });
+  await db.pg.exec(fs.readFileSync(MIGRACION_0178, 'utf8'));
+  await db.pg.exec('set role colector_estaciones');
+  return db;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  principal().catch((e) => {
+    const m = String(e && e.message || '');
+    const cat = e && e.codigo ? 'base:' + String(e.codigo).slice(0, 16)
+      : /^faltan? /.test(m) ? 'falta_secreto' : /^fechas/.test(m) ? 'fechas_mal' : /PARSEO_PG_URL/.test(m) ? 'url_de_la_base_no_permitida'
+      : /otro usuario/.test(m) ? 'usuario_de_la_base_no_es_el_rol' : (/^R2 \w+: HTTP (\d{3})$/.exec(m) ? 'r2_http_' + /\d{3}$/.exec(m)[0] : 'error_al_arrancar');
+    console.log(JSON.stringify({ ok: false, error: cat }));
+    process.exitCode = 1;
+  });
+}
