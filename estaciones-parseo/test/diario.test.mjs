@@ -1,0 +1,302 @@
+// HN AGRO · estaciones-parseo · EL DIARIO (lib/diario.mjs + diario.mjs): la cuenta pura y, con PGlite, de punta a punta
+// COMO el rol colector_estaciones con la 0178. Los controles negativos (mutantes) están en test/mutantes-diario.mjs:
+//   rellenar un hueco, usar el día UTC en vez del local, contar inválidos, que un hueco pise un día con dato, …
+// Todo SINTÉTICO: ids «prueba-…», coordenadas redondas, valores inventados. Las «rondas» se arman en una carpeta temporal
+// con la forma que guarda estaciones-privadas/ronda.mjs en R2 (no quedan en el repo).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { SIN_PGLITE, PGlite } from './ayuda.mjs';
+import { resumenDia, diasDeEstacion, lluviaDelDia, minutoLocal, inicioLocal, aGrilla, muestreoDelDia, filaHueco } from '../lib/diario.mjs';
+import { correrDiario, ventanaDiaria, diarioToca, opciones, SQL_DIARIO, FUENTES_DIARIO } from '../diario.mjs';
+import { conectarPglite, MIGRACION_0178 } from '../lib/base.mjs';
+import { almacenDeCarpeta } from '../lib/almacen.mjs';
+
+const H = 3600e3;
+/** ms de «AAAA-MM-DD HH:MM» en hora ARGENTINA */
+const ar = (dia, hh, mm = 0) => inicioLocal(dia) + hh * H + mm * 60e3;
+const lect = (t, o = {}) => ({ estacion_id: 'p1', instante: t, tipo: 'instantanea', ...o });
+
+// ── la cuenta pura ──────────────────────────────────────────────────────────────────────────────────────────────
+test('el día es el LOCAL argentino: las 22 h ART del 9 (01 h UTC del 10) son del 9', () => {
+  assert.equal(minutoLocal(Date.parse('2026-01-10T01:00:00Z')), 22 * 60);
+  const ls = [lect(Date.parse('2026-01-10T01:00:00Z'), { temp_c: 30 }), lect(ar('2026-01-10', 10), { temp_c: 20 })];
+  assert.equal(resumenDia('2026-01-09', ls).tmax_c, 30);
+  assert.equal(resumenDia('2026-01-10', ls).tmax_c, 20);
+  assert.equal(resumenDia('2026-01-10', ls).tmin_c, 20);
+});
+
+test('tmin/tmax MUESTREADAS con muestreo_min = 60; válidos = casillas con temperatura, nunca más que las esperadas', () => {
+  const ls = [];
+  for (let h = 0; h < 24; h++) ls.push(lect(ar('2026-01-10', h, 6), { temp_c: 10 + h, hum_pct: 50 + h }));
+  for (let m = 16; m < 60; m += 10) ls.push(lect(ar('2026-01-10', 4, m), { temp_c: 5 }));   // mini-rondas de heladas: suman lecturas, no casillas
+  ls.push(lect(ar('2026-01-10', 7, 30), { temp_c: null, hum_pct: 60, marcas: ['temp_imposible'] }));
+  const d = resumenDia('2026-01-10', ls);
+  assert.equal(d.hueco, false);
+  assert.equal(d.muestreo_min, 60);
+  assert.equal(d.registros_esperados, 24);
+  assert.equal(d.registros_validos, 24);
+  assert.equal(d.tmin_c, 5);
+  assert.equal(d.tmax_c, 33);
+  assert.equal(d.horas_validas, 24);
+  assert.equal(d.hum_min_pct, 50);
+  assert.equal(d.hum_max_pct, 73);
+  assert.equal(d.rad_mj_m2, null);
+  assert.equal(d.viento_medio_ms, null);         // la red no da viento: NULL, nunca 0
+  assert.equal(d.lluvia_mm, null);
+  assert.equal(d.lluvia_origen, null);
+});
+
+test('una lectura con la temperatura en NULL (imposible) NO cuenta como registro válido', () => {
+  const ls = [];
+  for (let h = 0; h < 24; h++) ls.push(lect(ar('2026-01-10', h, 6), { temp_c: h === 5 ? null : 15, hum_pct: 50 }));
+  const d = resumenDia('2026-01-10', ls);
+  assert.equal(d.registros_validos, 23);
+  assert.equal(d.horas_validas, 24);
+  assert.equal(d.lecturas_n, 24);
+});
+
+test('HUECO: un día sin lecturas entre dos con dato queda hueco, todo NULL, nunca rellenado', () => {
+  const ls = [];
+  for (const dia of ['2026-01-08', '2026-01-10']) for (let h = 0; h < 24; h++) ls.push(lect(ar(dia, h, 6), { temp_c: 20, hum_pct: 50, lluvia_dia_mm: 1 }));
+  const filas = diasDeEstacion(ls, { desde: '2026-01-07', hasta: '2026-01-11' });
+  assert.deepEqual(filas.map((f) => f.fecha), ['2026-01-08', '2026-01-09', '2026-01-10']);   // ni antes del primero ni después del último
+  const h = filas[1];
+  assert.equal(h.hueco, true);
+  for (const k of ['tmin_c', 'tmax_c', 'temp_media_c', 'hum_media_pct', 'lluvia_mm', 'viento_medio_ms', 'rad_mj_m2', 'tmin_noche_c']) assert.equal(h[k], null, k);
+  assert.equal(h.registros_validos, 0);
+  assert.equal(h.lecturas_n, 0);
+  assert.deepEqual(filaHueco('2026-01-09'), h);
+});
+
+test('la lluvia: acumulado de consola = el MAYOR del día (no la suma); sin la última hora es un piso', () => {
+  const ls = [];
+  for (let h = 0; h < 24; h++) ls.push(lect(ar('2026-01-10', h, 6), { temp_c: 20, lluvia_dia_mm: h < 12 ? 0 : 2.54 }));
+  const a = lluviaDelDia('2026-01-10', ls);
+  assert.deepEqual(a, { lluvia_mm: 2.54, lluvia_origen: 'acumulado_consola', lluvia_completa: true, hora_corte: '00:00' });
+  const b = lluviaDelDia('2026-01-10', ls.slice(0, 20));
+  assert.equal(b.lluvia_completa, false);
+  const cero = lluviaDelDia('2026-01-10', ls.slice(0, 5));
+  assert.equal(cero.lluvia_mm, 0);                  // el 0 MEDIDO es 0
+});
+
+test('la lluvia por registros: se suman sólo los que no se pisan y caen enteros en el día', () => {
+  const r = (hh, mm, mmLluvia) => lect(ar('2026-01-10', hh, mm), { lluvia_mm: mmLluvia, lluvia_periodo_min: 30, tipo: 'registro' });
+  const ls = [];
+  for (let k = 1; k <= 48; k++) ls.push(r(0, 30 * k, 0.5));         // 48 registros de 30 min: el día entero
+  ls.push(r(5, 15, 9));                                               // se pisa con el de las 05:00 y el de las 05:30: no cuenta
+  ls.push(lect(ar('2026-01-10', 0, 10), { lluvia_mm: 9, lluvia_periodo_min: 30, tipo: 'registro' }));   // empieza el día anterior
+  const a = lluviaDelDia('2026-01-10', ls);
+  assert.equal(a.lluvia_origen, 'suma_registros');
+  assert.equal(a.lluvia_mm, 24);                                      // 48 × 0,5: el que termina a las 24:00 es del día
+  assert.equal(a.lluvia_completa, true);
+});
+
+test('INA: el total de 9 a 9 que termina el 10 a las 09:00 es del 9, con hora_corte 09:00', () => {
+  const total = lect(ar('2026-01-10', 9), { lluvia_mm: 7.5, lluvia_periodo_min: 1440, tipo: 'registro' });
+  const d9 = resumenDia('2026-01-09', [total]);
+  assert.equal(d9.hueco, false);
+  assert.equal(d9.lluvia_mm, 7.5);
+  assert.equal(d9.lluvia_origen, 'total_diario_fuente');
+  assert.equal(d9.hora_corte, '09:00');
+  assert.equal(d9.horas_validas, null);             // la 0110: 0 horas con lluvia no se puede
+  assert.equal(d9.registros_validos, 0);
+  assert.equal(resumenDia('2026-01-10', [total]).hueco, true);
+});
+
+test('la radiación del día sólo con ≥ 90 % de las casillas', () => {
+  const ls = (n) => Array.from({ length: n }, (_, h) => lect(ar('2026-01-10', h, 6), { temp_c: 20, radiacion_wm2: 500 }));
+  assert.equal(resumenDia('2026-01-10', ls(24)).rad_mj_m2, 43.2);
+  assert.equal(resumenDia('2026-01-10', ls(24)).rad_registros, 24);
+  assert.equal(resumenDia('2026-01-10', ls(12)).rad_mj_m2, null);
+  assert.equal(resumenDia('2026-01-10', ls(12)).rad_registros, 12);
+});
+
+test('registros de consola: el paso es la mediana entre registros, a la grilla', () => {
+  const ls = Array.from({ length: 48 }, (_, k) => lect(ar('2026-01-10', 0, 30 * k + 1), { temp_c: 20, tipo: 'registro' }));
+  assert.equal(muestreoDelDia(ls), 30);
+  const d = resumenDia('2026-01-10', ls);
+  assert.equal(d.registros_esperados, 48);
+  assert.equal(d.registros_validos, 48);
+  assert.equal(aGrilla(9.7), 10);
+});
+
+test('la noche (D−1 18:00, D 09:00]: la mínima con su instante', () => {
+  const ls = [lect(ar('2026-01-09', 23, 40), { temp_c: -1.5 }), lect(ar('2026-01-10', 6), { temp_c: 0.5 }), lect(ar('2026-01-10', 12), { temp_c: 15 })];
+  const d = resumenDia('2026-01-10', ls);
+  assert.equal(d.tmin_noche_c, -1.5);
+  assert.equal(d.tmin_noche_en, new Date(ar('2026-01-09', 23, 40)).toISOString());
+  assert.equal(d.noche_registros, 2);
+  assert.equal(d.noche_esperados, 15);
+  assert.equal(d.tmin_c, 0.5);                       // el día sigue siendo de 00 a 24
+});
+
+test('la ventana del armado: los 3 días que terminan AYER (ARG), y le toca a las 04, 12 y 20 h ARG', () => {
+  assert.deepEqual(ventanaDiaria(Date.parse('2026-12-22T02:30:00Z')), { desde: '2026-12-18', hasta: '2026-12-20' });   // 23:30 ART del 21
+  assert.deepEqual(ventanaDiaria(Date.parse('2026-12-22T07:11:00Z')), { desde: '2026-12-19', hasta: '2026-12-21' });
+  assert.equal(diarioToca(Date.parse('2026-12-22T07:11:00Z')), true);     // 04:11 ART
+  assert.equal(diarioToca(Date.parse('2026-12-22T04:11:00Z')), false);    // 01:11 ART
+  const o = opciones(['--desde', '2026-11-15', '--hasta', '2026-12-30'], Date.parse('2026-12-22T15:00:00Z'));
+  assert.deepEqual([o.desde, o.hasta], ['2026-11-15', '2026-12-21']);     // hoy no está completo
+  assert.throws(() => opciones(['--desde', '2026-01-01', '--hasta', '2026-12-21'], Date.parse('2026-12-22T15:00:00Z')), /120 días/);
+});
+
+test('el diario no lee Weathercloud (formato sin verificar) y el SQL no pisa otros orígenes ni días más completos', () => {
+  assert.ok(!FUENTES_DIARIO.some((f) => f.id === 'weathercloud'));
+  assert.equal(FUENTES_DIARIO.length, 8);
+  assert.match(SQL_DIARIO, /where o\.origen = excluded\.origen/);
+  assert.match(SQL_DIARIO, /\(o\.hueco or coalesce\(excluded\.lecturas_n, 0\) >= coalesce\(o\.lecturas_n, 0\)\)/);
+  assert.match(SQL_DIARIO, /\(\$2::text\)::jsonb/);
+});
+
+// ── de punta a punta con PGlite, como el rol ────────────────────────────────────────────────────────────────────
+const F = (c) => (c * 9) / 5 + 32;
+/** Una carpeta-R2 sintética: WeatherLink del 8 (entero), 9 (NADA: el hueco), 10 (entero, con un imposible) y 11 (dos
+ *  rondas, margen) + una ronda del INA con un total de 9 a 9. */
+function armarR2({ sinDia10 = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diario-r2-'));
+  const esc = (rel, txt) => { const p = path.join(dir, 'estaciones-internas', rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, txt); };
+  const dias = { '2026-01-08': 24, '2026-01-10': sinDia10 ? 0 : 24, '2026-01-11': 2 };
+  for (const [dia, n] of Object.entries(dias)) {
+    esc(`weatherlink/indices/${dia}.json`, JSON.stringify([{ id: 'prueba-wl-1', lat: -34.5, lng: -60.5, tb: 1 }, { id: 'prueba-wl-2', lat: -34.6, lng: -60.6, tb: 1 }]));
+    for (let h = 0; h < n; h++) {
+      const ronda = ar(dia, h, 11), medida = ar(dia, h, 6);
+      const utc = new Date(ronda); const nombre = String(utc.getUTCHours()).padStart(2, '0') + '11';
+      const renglon = (id, tc) => JSON.stringify({ id, leido: new Date(ronda).toISOString(), d: { lastTimestamp: Math.floor(medida / 1000),
+        temperature: String(F(tc)), temperatureUnit: '&deg;F', humidity: String(50 + h), windSpeed: '4.47', windSpeedUnit: 'mph',
+        windGust: '11.2', rainDay: h < 12 ? '0' : '0.1', rainUnit: 'in' } });
+      const t1 = dia === '2026-01-10' && h === 5 ? 93 : 10 + h;          // 93 °C: imposible → NULL con marca, no cuenta
+      esc(`weatherlink/${dia}/${nombre}.jsonl`, renglon('prueba-wl-1', t1) + '\n' + renglon('prueba-wl-2', 15) + '\n');
+    }
+  }
+  const series = [{ id: 1, var: { id: 1 }, procedimiento: { id: 1 }, estacion: { id: 'prueba-ina-1', nombre: 'Prueba INA', pais: 'Argentina', public: true, geom: { coordinates: [-60.5, -34.5] } } }];
+  const obs = [{ series_id: 1, timestart: '2026-01-09T12:00:00Z', timeend: '2026-01-10T12:00:00Z', valor: 7.5 }];
+  const parte = (c) => ({ status: 200, tipo: 'application/json', cuerpo: JSON.stringify(c) });
+  esc('ina/2026-01-10/1311.json', JSON.stringify({ leido: '2026-01-10T13:11:00.000Z', partes: { series: parte(series), obs_1: parte(obs) } }));
+  return dir;
+}
+const opts = { skip: SIN_PGLITE };
+const conDiario = async () => {
+  const db = await conectarPglite({ PGlite: await PGlite(), comoRol: false });
+  await db.pg.exec(fs.readFileSync(MIGRACION_0178, 'utf8'));
+  await db.pg.exec('set role colector_estaciones');
+  return db;
+};
+const comoAdmin = async (db, f) => { await db.pg.exec('reset role'); try { return await f(); } finally { await db.pg.exec('set role colector_estaciones'); } };
+const filas = (db) => comoAdmin(db, () => db.q(`select red, estacion_id, fecha::text as fecha, hueco, tmin_c::float8 as tmin, tmax_c::float8 as tmax,
+  registros_validos as val, registros_esperados as esp, muestreo_min, lluvia_mm::float8 as lluvia, lluvia_origen, lluvia_completa, hora_corte::text as corte,
+  hum_min_pct::float8 as hmin, viento_medio_ms::float8 as viento, racha_max_ms::float8 as racha, lecturas_n, origen
+  from estaciones_obs order by red, estacion_id, fecha`));
+
+test('de punta a punta (seco, como el rol): días con dato, el hueco del 9, la lluvia del INA; la 2.ª corrida no escribe', opts, async () => {
+  const dir = armarR2();
+  const db = await conDiario();
+  const r = await correrDiario({ almacen: almacenDeCarpeta(dir), db, desde: '2026-01-08', hasta: '2026-01-10' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const f = await filas(db);
+  const wl1 = f.filter((x) => x.estacion_id === 'prueba-wl-1');
+  assert.deepEqual(wl1.map((x) => [x.fecha, x.hueco]), [['2026-01-08', false], ['2026-01-09', true], ['2026-01-10', false]]);
+  const [d8, d9, d10] = wl1;
+  assert.equal(d8.tmin, 10); assert.equal(d8.tmax, 33);
+  assert.deepEqual([d8.val, d8.esp, d8.muestreo_min], [24, 24, 60]);
+  assert.deepEqual([d8.lluvia, d8.lluvia_origen, d8.lluvia_completa, d8.corte], [2.54, 'acumulado_consola', true, '00:00:00']);
+  assert.equal(d8.hmin, 50);
+  assert.equal(d8.viento, 2);                       // 4,47 mph = 2 m/s
+  assert.equal(d8.racha, 5.01);
+  assert.equal(d8.origen, 'r2_rondas_v1');
+  assert.deepEqual([d9.tmin, d9.tmax, d9.lluvia, d9.val, d9.lecturas_n], [null, null, null, 0, 0]);
+  assert.equal(d10.val, 23);                        // el de 93 °C no cuenta
+  assert.equal(d10.tmax, 33);
+  const ina = f.filter((x) => x.red === 'INA_ALERTA');
+  assert.deepEqual(ina.map((x) => [x.fecha, x.lluvia, x.lluvia_origen, x.corte, x.hueco]), [['2026-01-09', 7.5, 'total_diario_fuente', '09:00:00', false]]);
+  assert.equal(r.total.huecos, 2);                  // el 9 de las dos WeatherLink
+  const r2 = await correrDiario({ almacen: almacenDeCarpeta(dir), db, desde: '2026-01-08', hasta: '2026-01-10' });
+  assert.equal(r2.total.nuevas, 0);
+  assert.equal(r2.total.cambiadas, 0);
+  assert.equal(r2.total.iguales, r.total.nuevas);
+  const reg = await comoAdmin(db, () => db.q("select count(*)::int as n from registro_procesos where proceso = 'estaciones_diario' and ok"));
+  assert.equal(reg[0].n, 2);
+  await db.cerrar();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('un relleno con MENOS crudo no pisa lo guardado (un hueco nunca pisa un día con dato)', opts, async () => {
+  const lleno = armarR2(), corto = armarR2({ sinDia10: true });
+  const db = await conDiario();
+  await correrDiario({ almacen: almacenDeCarpeta(lleno), db, desde: '2026-01-08', hasta: '2026-01-10' });
+  const r = await correrDiario({ almacen: almacenDeCarpeta(corto), db, desde: '2026-01-08', hasta: '2026-01-10' });
+  assert.equal(r.ok, true);
+  const d10 = (await filas(db)).find((x) => x.estacion_id === 'prueba-wl-1' && x.fecha === '2026-01-10');
+  assert.equal(d10.hueco, false);
+  assert.equal(d10.tmax, 33);
+  await db.cerrar();
+  for (const d of [lleno, corto]) fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('no pisa una fila de otro escritor (origen NULL: SNIH, SIPAN)', opts, async () => {
+  const dir = armarR2();
+  const db = await conDiario();
+  await comoAdmin(db, async () => {
+    await db.q(`insert into estaciones (red, estacion_id) values ('WEATHERLINK_PUB', 'prueba-wl-1')`);
+    await db.q(`insert into estaciones_obs (red, estacion_id, fecha, tmin_c, crudo) values ('WEATHERLINK_PUB', 'prueba-wl-1', '2026-01-08', -5, '{}')`);
+  });
+  await correrDiario({ almacen: almacenDeCarpeta(dir), db, desde: '2026-01-08', hasta: '2026-01-10' });
+  const d8 = (await filas(db)).find((x) => x.estacion_id === 'prueba-wl-1' && x.fecha === '2026-01-08');
+  assert.equal(d8.tmin, -5);
+  assert.equal(d8.origen, null);
+  await db.cerrar();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('CONTROL NEGATIVO: sin la 0178 no escribe nada (sale «esquema_0178_sin_aplicar») y el rol no podría escribir el INA', opts, async () => {
+  const dir = armarR2();
+  const db = await conectarPglite({ PGlite: await PGlite() });
+  const r = await correrDiario({ almacen: almacenDeCarpeta(dir), db, desde: '2026-01-08', hasta: '2026-01-10' });
+  assert.equal(r.diario, 'esquema_0178_sin_aplicar');
+  const n = await comoAdmin(db, () => db.q('select count(*)::int as n from estaciones_obs'));
+  assert.equal(n[0].n, 0);
+  await comoAdmin(db, () => db.q(`insert into estaciones (red, estacion_id) values ('INA_ALERTA', 'prueba-ina-1')`));
+  await assert.rejects(db.q(`insert into estaciones_obs (red, estacion_id, fecha, crudo) values ('INA_ALERTA', 'prueba-ina-1', '2026-01-09', '{}')`));
+  await db.cerrar();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('la 0178: se puede correr dos veces, y los CHECK frenan un hueco con dato y una lluvia sin origen', opts, async () => {
+  const db = await conDiario();
+  await comoAdmin(db, async () => {
+    await db.pg.exec(fs.readFileSync(MIGRACION_0178, 'utf8'));                       // idempotente
+    await db.q(`insert into estaciones (red, estacion_id) values ('SIGA_RT', 'prueba-siga-1')`);
+    await assert.rejects(db.q(`insert into estaciones_obs (red, estacion_id, fecha, hueco, tmin_c, crudo) values ('SIGA_RT', 'prueba-siga-1', '2026-01-09', true, 3, '{}')`));
+    await assert.rejects(db.q(`insert into estaciones_obs (red, estacion_id, fecha, hueco, registros_validos, registros_esperados, crudo) values ('SIGA_RT', 'prueba-siga-1', '2026-01-09', true, 2, 24, '{}')`));
+    await assert.rejects(db.q(`insert into estaciones_obs (red, estacion_id, fecha, hueco, lecturas_n, crudo) values ('SIGA_RT', 'prueba-siga-1', '2026-01-09', true, 3, '{}')`));
+    await db.q(`insert into estaciones_obs (red, estacion_id, fecha, hueco, registros_validos, lecturas_n, crudo) values ('SIGA_RT', 'prueba-siga-1', '2026-01-10', true, 0, 0, '{}')`);   // el hueco bien formado entra
+    await assert.rejects(db.q(`insert into estaciones_obs (red, estacion_id, fecha, origen, lluvia_mm, crudo) values ('SIGA_RT', 'prueba-siga-1', '2026-01-09', 'r2_rondas_v1', 3, '{}')`));
+    await assert.rejects(db.q(`insert into estaciones_obs (red, estacion_id, fecha, lluvia_origen, crudo) values ('SIGA_RT', 'prueba-siga-1', '2026-01-09', 'inventado', '{}')`));
+  });
+  await assert.rejects(db.q('delete from estaciones_obs'));                          // el rol no borra
+  await db.cerrar();
+});
+
+// ── lo estático: el workflow del relleno y el enganche en el parseo horario ─────────────────────────────────────
+test('el workflow del relleno: sólo a mano, seco por defecto, la llave para el real, sólo los secretos de lectura', () => {
+  const wf = fs.readFileSync(new URL('../estaciones-diario-relleno.workflow.yml.txt', import.meta.url), 'utf8');
+  const on = /\non:\n([\s\S]*?)\npermissions:/.exec(wf)[1];
+  assert.match(on, /^\s+workflow_dispatch:/m);
+  assert.doesNotMatch(on, /schedule|workflow_run|push|pull_request/);
+  assert.match(wf, /default: seco/);
+  assert.match(wf, /if: \$\{\{ inputs\.modo == 'seco' \|\| vars\.ESTACIONES_PARSEO_ON == 'si' \}\}/);
+  assert.match(wf, /PARSEO_PG_URL: \$\{\{ inputs\.modo == 'real' && secrets\.SIPAN_PG_URL \|\| '' \}\}/);
+  assert.match(wf, /permissions:\s*\n\s*contents: read\s*\n/);
+  const secretos = [...new Set([...wf.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(secretos, ['PARSEO_R2_ACCESS_KEY_ID', 'PARSEO_R2_SECRET_ACCESS_KEY', 'R2_ACCOUNT_ID', 'R2_BUCKET', 'SIPAN_PG_URL']);
+  assert.doesNotMatch(wf, /echo .*\$\{?(PARSEO|R2|SIPAN)/);
+  assert.doesNotMatch(wf, /set -x/);
+});
+
+test('el parseo horario arma el diario sólo en real, con la hora de verdad, sin --fuentes y con su llave de apagado', () => {
+  const p = fs.readFileSync(new URL('../parsear.mjs', import.meta.url), 'utf8');
+  assert.match(p, /if \(!o\.seco && !o\.fuentes && Math\.abs\(Date\.now\(\) - o\.ahora\) < 3 \* 3600e3 && process\.env\.ESTACIONES_DIARIO !== 'no'\)/);
+  assert.match(p, /if \(diarioToca\(o\.ahora\)\)/);
+});

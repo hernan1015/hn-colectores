@@ -1,0 +1,72 @@
+# HN AGRO · EL RELLENO DE LA HISTORIA de las estaciones: R2 (las rondas desde el 15/11) → estaciones_obs, una fila por
+# estación y día local. USO INTERNO. Pedido del maker del 22/12 (directiva 138b). Ver docs/HISTORIA-ESTACIONES.md.
+# ⚠ ESTE ARCHIVO ES .txt A PROPÓSITO: el token de pc-nanci no tiene el permiso «workflow». Lo instala el maker:
+#     git mv estaciones-parseo/estaciones-diario-relleno.workflow.yml.txt .github/workflows/estaciones-diario-relleno.yml
+# SÓLO A MANO (workflow_dispatch): no tiene schedule ni workflow_run. El armado de TODOS LOS DÍAS no está acá: lo hace el
+# parseo horario de colector-estaciones-privadas (parsear.mjs → diario.mjs a las 04, 12 y 20 h ARG).
+#   · SECO por defecto: lee R2 y escribe en una PGlite en memoria que se tira al terminar (no toca la base).
+#   · REAL: además la llave ESTACIONES_PARSEO_ON = 'si' (la misma del parseo) y la 0178 aplicada; sin la 0178 no escribe nada.
+#   · IDEMPOTENTE: se puede correr las veces que haga falta; un día ya guardado sólo cambia si la nueva cuenta tiene igual o
+#     más lecturas. Los días sin archivos quedan como hueco (nunca rellenados).
+# Los secretos (sólo por nombre; ya existen, son los del parseo): R2_ACCOUNT_ID, R2_BUCKET, PARSEO_R2_ACCESS_KEY_ID,
+#   PARSEO_R2_SECRET_ACCESS_KEY (R2 de SÓLO LECTURA) y SIPAN_PG_URL (el rol colector_estaciones, por el pooler).
+# El registro de Actions es PÚBLICO: el job imprime sólo cantidades y categorías (diario.mjs · soloCantidades).
+name: estaciones-diario-relleno
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: 'seco (R2 → PGlite en memoria, no toca la base) o real'
+        type: choice
+        options: [seco, real]
+        default: seco
+      desde:
+        description: 'primer día (AAAA-MM-DD, día argentino)'
+        default: '2026-11-15'
+      hasta:
+        description: 'último día (AAAA-MM-DD); vacío = ayer'
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: estaciones-diario
+  cancel-in-progress: false
+jobs:
+  relleno:
+    if: ${{ inputs.modo == 'seco' || vars.ESTACIONES_PARSEO_ON == 'si' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            estaciones-parseo
+            sipan-alto-valle/lib
+            sipan-alto-valle/migracion
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Dependencias
+        run: |
+          npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
+          if [ "${MODO}" = "seco" ]; then npm i --prefix estaciones-parseo --no-save --no-audit --no-fund @electric-sql/pglite@0.5.16; fi
+        env:
+          MODO: ${{ inputs.modo }}
+      - name: Relleno
+        env:
+          MODO: ${{ inputs.modo }}
+          DESDE: ${{ inputs.desde }}
+          HASTA: ${{ inputs.hasta }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          PARSEO_R2_ACCESS_KEY_ID: ${{ secrets.PARSEO_R2_ACCESS_KEY_ID }}
+          PARSEO_R2_SECRET_ACCESS_KEY: ${{ secrets.PARSEO_R2_SECRET_ACCESS_KEY }}
+          PARSEO_PG_URL: ${{ inputs.modo == 'real' && secrets.SIPAN_PG_URL || '' }}
+        run: |
+          fecha() { case "$1" in [0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]) return 0;; *) return 1;; esac; }
+          fecha "$DESDE" || { echo '{"ok":false,"error":"desde_no_es_una_fecha"}'; exit 1; }
+          if [ -z "$HASTA" ]; then HASTA=$(TZ=America/Argentina/Buenos_Aires date -d yesterday +%F); fi
+          fecha "$HASTA" || { echo '{"ok":false,"error":"hasta_no_es_una_fecha"}'; exit 1; }
+          if [ "$MODO" = "seco" ]; then node estaciones-parseo/diario.mjs --seco --desde "$DESDE" --hasta "$HASTA"
+          else node estaciones-parseo/diario.mjs --desde "$DESDE" --hasta "$HASTA"; fi
