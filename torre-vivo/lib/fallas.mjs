@@ -1,0 +1,304 @@
+// HN AGRO · torre en vivo · EL ROBOT DE FALLAS de la torre (pedido del maker, canal 2026-12-22_1924). USO INTERNO.
+// Mira los diagnósticos que ya vienen en cada media hora y detecta lo que pide ir ANTES de la visita de mantenimiento.
+// PRIMERO DIAGNOSTICA, como el robot de las estaciones:
+//   · COMUNICACIÓN (4G caída, la torre guarda en su memoria): no llama a nadie; cuando vuelve, el receptor le pide lo
+//     atrasado y se arregla solo (queda «arreglado solo» en el resumen). Si pasa de COMUNICACION_MAX_H, ya es para ir.
+//   · FÍSICO: a un humano, diciendo QUÉ falla y QUÉ LLEVAR.
+// Niveles:  urgente  → mail inmediato (una vez por incidente) y «resuelto» al volver (lo hace el robot de avisos, #36);
+//           visita   → al resumen diario, en la lista de tareas de la torre para el técnico;
+//           comunicacion → al resumen (se arregla solo).
+// TODOS LOS UMBRALES SON PROVISORIOS hasta validarlos con una torre real (TORRE-EN-VIVO.md §6 tiene la cita de cada uno).
+// Todo es PURO: entra la serie de medias horas (ordenada, con `ms`), el latido, la red y lo de afuera; sale la lista de fallas.
+import { cierreDia, UMBRALES_QC } from './qc.mjs';
+
+const H = 3600e3, DIA = 24 * H;
+
+export const UMBRALES_FALLAS = Object.freeze({
+  provisorio: true,
+  calladaH: 2,                    // como las estaciones (#36): más de 2 h sin archivo nuevo
+  latidoVivoH: 1,                 // con latido en la última hora, la comunicación anda
+  comunicacionMaxH: 24,           // más que esto sin comunicación ya es para ir (la memoria aguanta más, pero no se sabe por qué)
+  senalCiegoPct: 50, senalSuciaPct: 85,
+  diagIrgaVisita: 0.10, diagIrgaUrgente: 0.50,
+  sonicoVisita: 0.10, sonicoUrgente: 0.50,
+  inclinacionDeg: 2,              // cambio del ángulo medio del viento respecto de la línea de base
+  wsMinInclinacion: 1.5,
+  derivaCo2Ppm: 8, derivaH2oPct: 15,
+  bateriaCorteV: 11.5,            // corte típico de los reguladores para plomo-ácido de 12 V
+  bateriaUrgenteV: 11.8, bateriaPendienteVdia: -0.05, bateriaUrgenteDias: 3, bateriaVisitaDias: 10, bateriaCierreDias: 5,   // histéresis: abierto, se cierra recién arriba de 5 días
+  cargaRelativaMin: 0.3,          // carga máxima del día soleado < 30 % de la de la línea de base → panel o regulador
+  diaSoleadoSw: 250,              // W m-2 de media diurna para llamar «soleado» a un día
+  gabineteAguaRh: 85, gabineteHumedoRh: 60, gabineteCalorC: 50,
+  relojVisitaS: 5, relojUrgenteS: 60,
+  clavadaFilas: 8,                // 4 h con el mismo valor exacto
+  ruidoSaltoTa: 3, ruidoSaltos: 6, ruidoVentanaH: 12,   // un frente da 1 o 2 saltos; un sensor con ruido, muchos
+  cierreCaida: 0.25,
+  estacionTaC: 3, estacionLluviaMm: 5,
+  sateliteRango: [0.5, 2], sateliteEscenas: 3,
+});
+
+const VARS_CRITICAS = ['WS', 'CO2', 'H2O', 'H', 'LE', 'FC', 'USTAR'];
+const VARS_AUX = ['TA', 'RH', 'PA'];
+const med = (xs) => { const v = xs.filter((x) => x != null && Number.isFinite(x)).sort((a, b) => a - b); if (!v.length) return null; const m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+const r1 = (x) => Math.round(x * 10) / 10, r2 = (x) => Math.round(x * 100) / 100;
+const ultimas = (filas, horas, ahoraMs) => filas.filter((f) => f.ms > ahoraMs - horas * H && f.ms <= ahoraMs);
+const diaLocal = (ms) => new Date(ms - 3 * H).toISOString().slice(0, 10);       // los días de la torre, en hora argentina
+const llovio = (filas, ms, horas = 3) => filas.some((f) => f.ms > ms - horas * H && f.ms <= ms && (f.P || 0) > 0);
+
+/** Agrupa por día local: → [{ dia, filas }] (sólo días completos si `completos`). */
+export function porDia(filas, { completos = false } = {}) {
+  const m = new Map();
+  for (const f of filas) { const d = diaLocal(f.ms - 1); if (!m.has(d)) m.set(d, []); m.get(d).push(f); }
+  return [...m.entries()].map(([dia, fs]) => ({ dia, filas: fs })).filter((d) => !completos || d.filas.length >= 44);
+}
+
+const inclinacion = (f) => (f.W_MEAN != null && f.WS != null && f.WS >= UMBRALES_FALLAS.wsMinInclinacion ? Math.atan2(f.W_MEAN, f.WS) * 180 / Math.PI : null);
+const mediodia = (f) => { const h = new Date(f.ms - 3 * H).getUTCHours(); return h >= 12 && h <= 17; };
+
+/**
+ * La LÍNEA DE BASE de la torre: se calcula con los primeros días sanos después del alta o de cada visita de calibración
+ * (el robot la guarda en su memoria; no se recalcula con la falla adentro).
+ */
+export function lineaDeBase(filas) {
+  return {
+    inclinacionDeg: med(filas.map(inclinacion)),
+    co2Mediodia: med(filas.filter(mediodia).map((f) => f.CO2)),
+    cargaMax: med(porDia(filas).map((d) => Math.max(...d.filas.map((f) => f.I_CARGA ?? 0)))),
+    desde: filas.length ? new Date(filas[0].ms).toISOString() : null,
+  };
+}
+
+/** Vapor de la estación en mmol mol-1 (Tetens), para comparar con el H2O del analizador. */
+export const h2oDeEstacion = (ta, rh, paKPa) => 1000 * (0.6108 * Math.exp(17.27 * ta / (ta + 237.3)) * rh / 100) / paKPa;
+
+function falla(codigo, severidad, tipo, titulo, queHacer, queLlevar, evidencia) {
+  return { codigo, severidad, tipo, titulo, queHacer, queLlevar: queLlevar || null, evidencia };
+}
+
+/** Pendiente por mínimos cuadrados (y por día). */
+function pendiente(ys) {
+  const n = ys.length; if (n < 2) return 0;
+  const mx = (n - 1) / 2, my = ys.reduce((a, b) => a + b, 0) / n;
+  let num = 0, den = 0;
+  for (let i = 0; i < n; i++) { num += (i - mx) * (ys[i] - my); den += (i - mx) ** 2; }
+  return num / den;
+}
+
+/**
+ * EVALÚA UNA TORRE.
+ * entrada = { filas, ahoraMs, ultimoArchivoMs, latido: { recibido, deriva_s, v_bat } | null, base (lineaDeBase), abiertas: [código],
+ *             red: { co2Mediodia: n | null }   (la mediana de las OTRAS torres en las mismas 48 h),
+ *             estaciones: [{ dia, ta, p }]     (la más cercana, por día local),
+ *             satelite: [{ dia, et }]          (ET diaria del satélite en los días de escena, mm) }
+ * → { fallas: [...], evaluadas: [codigos que se pudieron mirar] }
+ */
+export function evaluarTorre(e, u = UMBRALES_FALLAS) {
+  const { filas = [], ahoraMs, base = {}, red = {}, estaciones = [], satelite = [] } = e;
+  const abiertas = new Set(e.abiertas || []);      // lo que quedó abierto la vuelta anterior (para la histéresis)
+  const fallas = [];
+  const latidoMs = e.latido && e.latido.recibido ? Date.parse(e.latido.recibido) : null;
+  const ultArch = e.ultimoArchivoMs ?? (filas.length ? filas[filas.length - 1].ms : null);
+  const sinArchivoH = ultArch == null ? Infinity : (ahoraMs - ultArch) / H;
+  const ult = filas[filas.length - 1] || {};
+
+  // ---- 1 · ¿callada? primero, comunicación o físico ----
+  if (sinArchivoH > u.calladaH) {
+    const latidoVivo = latidoMs != null && ahoraMs - latidoMs <= u.latidoVivoH * H;
+    const ev = [`${Number.isFinite(sinArchivoH) ? r1(sinArchivoH) + ' h' : 'nunca'} sin archivo nuevo`];
+    if (latidoVivo) {
+      fallas.push(falla('perdida-datos', 'urgente', 'fisico', 'pérdida de datos en curso: la torre se comunica pero no manda mediciones',
+        'mirar el datalogger y los sensores (la comunicación anda)', 'notebook con el cable de consola, fusibles de repuesto', [...ev, 'latido de hace ' + r1((ahoraMs - latidoMs) / 60e3) + ' min']));
+    } else {
+      const v = ult.V_BAT, rh = ult.RH_GABINETE;
+      const proy = proyeccionBateria(filas, u);
+      if ((v != null && v < u.bateriaUrgenteV) || (proy.dias != null && proy.dias < 1)) {
+        fallas.push(falla('callada', 'urgente', 'fisico', 'torre apagada: se quedó sin batería', 'ir a la torre: cargar o cambiar la batería y revisar el panel y el regulador',
+          'batería de 12 V cargada, multímetro, regulador de repuesto', [...ev, `última batería ${v} V`]));
+      } else if (rh != null && rh > u.gabineteAguaRh) {
+        fallas.push(falla('callada', 'urgente', 'fisico', 'torre callada con agua en el gabinete', 'ir a la torre: secar el gabinete y revisar el datalogger y el módem',
+          'desecante, sellador, módem de repuesto', [...ev, `última humedad del gabinete ${rh} %`]));
+      } else if (sinArchivoH > u.comunicacionMaxH) {
+        fallas.push(falla('callada', 'urgente', 'fisico', `sin comunicación hace más de ${u.comunicacionMaxH} h`, 'ir a ver el módem y la antena (los datos siguen guardados en la torre)',
+          'SIM de repuesto, módem, fuente del módem', [...ev, 'la batería y el gabinete estaban bien en el último dato: es la comunicación']));
+      } else {
+        fallas.push(falla('callada', 'comunicacion', 'comunicacion', 'torre callada: comunicación (4G)', 'nada: la torre guarda los datos y, cuando vuelve, el receptor le pide lo atrasado',
+          null, [...ev, 'la batería y el gabinete estaban bien en el último dato']));
+      }
+    }
+    return { fallas, evaluadas: ['callada', 'perdida-datos'] };
+  }
+
+  const u2 = ultimas(filas, 2, ahoraMs), u6 = ultimas(filas, 6, ahoraMs), u24 = ultimas(filas, 24, ahoraMs);
+  const seco2 = !llovio(filas, ahoraMs, 3);
+  // lo que en esta vuelta NO se pudo mirar (poco dato, todo con lluvia, sin red): esas claves quedan como estaban, no se cierran
+  const noEval = new Set();
+
+  // ---- 2 · analizador de gases ----
+  const senal2 = med(u2.map((f) => f.SIGNAL_IRGA));
+  const diag2 = med(u2.map((f) => f.DIAG_IRGA_FRAC));
+  if (u2.length >= 3 && seco2 && ((senal2 != null && senal2 < u.senalCiegoPct) || (diag2 != null && diag2 > u.diagIrgaUrgente)))
+    fallas.push(falla('analizador-ciego', 'urgente', 'fisico', 'analizador de gases ciego', 'limpiar la ventana del analizador; si no vuelve, revisarlo',
+      'kit de limpieza de la lente, agua destilada, analizador de repuesto si hay', [`señal ${senal2} % y banderas ${diag2} en 2 h sin lluvia`]));
+  else {
+    const secas = u24.filter((f) => !llovio(filas, f.ms, 3));
+    const senal24 = med(secas.map((f) => f.SIGNAL_IRGA));
+    if (secas.length < 12 || senal24 == null) noEval.add('lente-sucia');
+    if (secas.length >= 12 && senal24 != null && senal24 < u.senalSuciaPct)
+      fallas.push(falla('lente-sucia', 'visita', 'fisico', 'lente del analizador sucia (señal baja con tiempo seco)', 'limpiar la ventana del analizador en la próxima visita',
+        'kit de limpieza de la lente', [`señal mediana ${senal24} % en 24 h secas`]));
+    const secas6 = u6.filter((f) => !llovio(filas, f.ms, 3));         // con lluvia las banderas son normales: no cuentan
+    const diag6 = med(secas6.map((f) => f.DIAG_IRGA_FRAC));
+    if (secas6.length < 8) noEval.add('banderas-analizador');
+    if (secas6.length >= 8 && diag6 != null && diag6 > u.diagIrgaVisita)
+      fallas.push(falla('banderas-analizador', 'visita', 'fisico', 'banderas de diagnóstico del analizador', 'revisar el analizador (bandera de diagnóstico prendida)', 'notebook con el programa del analizador', [`${r2(diag6 * 100)} % de muestras con bandera en 6 h`]));
+  }
+  // deriva del cero: contra su línea de base Y contra la red (las dos; con una sola no se sabe quién se corrió)
+  const co2Hoy = med(ultimas(filas, 48, ahoraMs).filter(mediodia).map((f) => f.CO2));
+  if (co2Hoy == null || base.co2Mediodia == null || red.co2Mediodia == null) noEval.add('deriva-co2');
+  else {
+    const dBase = co2Hoy - base.co2Mediodia, dRed = co2Hoy - red.co2Mediodia;
+    if (Math.abs(dBase) > u.derivaCo2Ppm && Math.abs(dRed) > u.derivaCo2Ppm && Math.sign(dBase) === Math.sign(dRed))
+      fallas.push(falla('deriva-co2', 'visita', 'fisico', 'deriva del cero de CO₂ del analizador', 'recalibrar cero y span de CO₂ en la próxima visita',
+        'gas cero, gas patrón de CO₂, notebook', [`CO₂ de mediodía ${r1(dBase)} ppm contra su base y ${r1(dRed)} ppm contra la red (48 h)`]));
+  }
+  const est24 = u24.filter((f) => f.H2O != null && f.TA != null && f.RH != null && f.PA != null);
+  if (est24.length < 24) noEval.add('deriva-h2o');
+  else {
+    const rel = med(est24.map((f) => (f.H2O - h2oDeEstacion(f.TA, f.RH, f.PA)) / h2oDeEstacion(f.TA, f.RH, f.PA)));
+    if (rel != null && Math.abs(rel) * 100 > u.derivaH2oPct)
+      fallas.push(falla('deriva-h2o', 'visita', 'fisico', 'deriva del cero de H₂O del analizador', 'recalibrar cero y span de H₂O en la próxima visita', 'gas cero, generador de punto de rocío o patrón', [`H₂O ${r1(rel * 100)} % contra el termohigrómetro (24 h)`]));
+  }
+
+  // ---- 3 · sónico ----
+  const secasS = u6.filter((f) => !llovio(filas, f.ms, 3));
+  if (secasS.length < 8) noEval.add('sonico-descartes');
+  if (!(u2.length >= 3 && seco2)) noEval.add('sonico-ciego');
+  const son2 = med(u2.map((f) => f.DESCARTES_SONIC_FRAC)), son6 = med(secasS.map((f) => f.DESCARTES_SONIC_FRAC));
+  if (u2.length >= 3 && seco2 && son2 != null && son2 > u.sonicoUrgente)
+    fallas.push(falla('sonico-ciego', 'urgente', 'fisico', 'anemómetro sónico sin datos válidos', 'revisar el sónico (transductores, cable)', 'sónico de repuesto o cable', [`${r1(son2 * 100)} % de muestras descartadas en 2 h sin lluvia`]));
+  else if (secasS.length >= 8 && son6 != null && son6 > u.sonicoVisita)
+    fallas.push(falla('sonico-descartes', 'visita', 'fisico', 'el sónico descarta muestras', 'revisar el sónico y limpiar los transductores en la próxima visita', 'paño, agua destilada', [`${r1(son6 * 100)} % descartadas en 6 h`]));
+  const incl = med(u6.map(inclinacion));
+  if (incl == null || base.inclinacionDeg == null || u6.filter((f) => inclinacion(f) != null).length < 4) noEval.add('torre-inclinada');
+  if (incl != null && base.inclinacionDeg != null && u6.filter((f) => inclinacion(f) != null).length >= 4 && Math.abs(incl - base.inclinacionDeg) > u.inclinacionDeg)
+    fallas.push(falla('torre-inclinada', 'urgente', 'fisico', 'torre inclinada o el sónico se movió (el viento vertical medio no da lo de siempre)', 'ir a enderezar la torre o el brazo del sónico y nivelarlo',
+      'nivel, llaves, tensores', [`ángulo medio ${r2(incl)}° contra ${r2(base.inclinacionDeg)}° de la línea de base`]));
+
+  // ---- 4 · energía ----
+  // si la carga solar ANDA (cargó normal el último día de sol, o está cargando ahora), la batería se está recuperando: la
+  // proyección no vale (evita el ida y vuelta del aviso justo después del arreglo). El piso absoluto de tensión vale siempre.
+  const cargaAhora = base.cargaMax > 0 && ultimas(filas, 3, ahoraMs).some((f) => (f.I_CARGA ?? 0) >= u.cargaRelativaMin * base.cargaMax);
+  const diasSol = porDia(ultimas(filas, 72, ahoraMs)).filter((d) => { const dd = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dd.length >= 12 && med(dd.map((f) => f.SW_IN)) > u.diaSoleadoSw; });
+  const ultSol = diasSol[diasSol.length - 1];
+  const cargaSana = cargaAhora || (base.cargaMax > 0 && ultSol && Math.max(...ultSol.filas.map((f) => f.I_CARGA ?? 0)) >= u.cargaRelativaMin * base.cargaMax);
+  const proy = cargaSana ? { dias: null, minimos: proyeccionBateria(filas, u).minimos } : proyeccionBateria(filas, u);
+  const diasUrgente = abiertas.has('bateria') ? u.bateriaCierreDias : u.bateriaUrgenteDias;
+  if ((ult.V_BAT != null && ult.V_BAT < u.bateriaUrgenteV) || (proy.dias != null && proy.dias < diasUrgente))
+    fallas.push(falla('bateria', 'urgente', 'fisico', 'batería camino a apagarse', 'ir antes del apagado: batería, panel, regulador', 'batería de 12 V cargada, multímetro, regulador de repuesto',
+      [`batería ${ult.V_BAT} V; mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ${proy.dias != null ? 'se apaga en ~' + r1(proy.dias) + ' días' : 'ya por debajo de ' + u.bateriaUrgenteV + ' V'}`]));
+  // la visita sólo si hubo SOL y aun así baja (si baja por una semana nublada es el clima: avisa recién si va al corte)
+  else if (proy.dias != null && proy.dias < u.bateriaVisitaDias && conSol(filas, ahoraMs, u))
+    fallas.push(falla('bateria-baja', 'visita', 'fisico', 'la batería viene bajando', 'revisar batería y carga en la próxima visita', 'multímetro', [`mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ~${r1(proy.dias)} días al corte`]));
+  const dias = porDia(ultimas(filas, 72, ahoraMs));
+  const soleados = dias.filter((d) => { const dia = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dia.length >= 12 && med(dia.map((f) => f.SW_IN)) > u.diaSoleadoSw; });
+  if (!(base.cargaMax > 0 && soleados.length)) noEval.add('carga-solar');
+  else {
+    const ultS = soleados[soleados.length - 1];
+    const cmax = Math.max(...ultS.filas.map((f) => f.I_CARGA ?? 0));
+    if (cmax < u.cargaRelativaMin * base.cargaMax)
+      fallas.push(falla('carga-solar', 'visita', 'fisico', 'la carga solar no anda (día de sol sin carga)', 'limpiar el panel y revisar el regulador y los cables', 'paño, multímetro, fusibles', [`carga máxima ${r2(cmax)} A el ${ultS.dia} (base ${r2(base.cargaMax)} A)`]));
+  }
+
+  // ---- 5 · gabinete ----
+  const rh2 = med(u2.map((f) => f.RH_GABINETE)), rh24 = med(u24.map((f) => f.RH_GABINETE));
+  const t24 = Math.max(...u24.map((f) => f.T_GABINETE ?? -99));
+  if (u2.length >= 3 && rh2 != null && rh2 > u.gabineteAguaRh)
+    fallas.push(falla('gabinete-agua', 'urgente', 'fisico', 'agua o condensación en el gabinete', 'ir a secar el gabinete, revisar la junta y los pasacables', 'desecante, sellador, pasacables', [`humedad interna ${rh2} % en 2 h`]));
+  else if (u24.length >= 24 && rh24 != null && rh24 > u.gabineteHumedoRh)
+    fallas.push(falla('gabinete-humedo', 'visita', 'fisico', 'gabinete húmedo', 'cambiar el desecante en la próxima visita', 'desecante', [`humedad interna mediana ${rh24} % en 24 h`]));
+  if (u24.length && t24 > u.gabineteCalorC)
+    fallas.push(falla('gabinete-calor', 'visita', 'fisico', 'gabinete muy caliente', 'revisar la ventilación y la sombra del gabinete', null, [`máxima interna ${t24} °C`]));
+
+  // ---- 6 · reloj ----
+  const deriva = e.latido && e.latido.deriva_s != null && latidoMs != null && ahoraMs - latidoMs < 6 * H ? e.latido.deriva_s : ult.DERIVA_RELOJ_S;
+  if (deriva != null && Math.abs(deriva) > u.relojUrgenteS)
+    fallas.push(falla('reloj', 'urgente', 'fisico', 'el reloj de la torre está corrido', 'sincronizar el reloj (GPS/NTP) ya: las medias horas dejan de coincidir', 'notebook, antena GPS', [`deriva ${r1(deriva)} s`]));
+  else if (deriva != null && Math.abs(deriva) > u.relojVisitaS)
+    fallas.push(falla('reloj-deriva', 'visita', 'fisico', 'el reloj de la torre se va corriendo', 'revisar la sincronización (GPS/NTP) en la próxima visita', 'antena GPS', [`deriva ${r1(deriva)} s`]));
+
+  // ---- 7 · datos ----
+  const ventana = filas.slice(-u.clavadaFilas);
+  if (ventana.length === u.clavadaFilas && ventana[0].ms > ahoraMs - (u.clavadaFilas / 2 + 1) * H) {
+    for (const v of [...VARS_CRITICAS, ...VARS_AUX]) {
+      const xs = ventana.map((f) => f[v]);
+      if (v === 'RH' && xs[0] >= 99.5) continue;                    // saturado (niebla, rocío): es físico, no un sensor clavado
+      if (xs.every((x) => x != null) && xs.every((x) => x === xs[0])) {
+        const crit = VARS_CRITICAS.includes(v);
+        fallas.push(falla(`clavada-${v}`, crit ? 'urgente' : 'visita', 'datos', `${v} clavada en ${xs[0]} hace ${u.clavadaFilas / 2} h`,
+          crit ? 'pérdida de datos en curso: revisar el sensor de ' + v : 'revisar el sensor de ' + v + ' en la próxima visita', 'sensor de repuesto si hay', [`${u.clavadaFilas} medias horas seguidas con ${xs[0]}`]));
+      }
+    }
+  }
+  let saltos = 0;
+  const uR = ultimas(filas, u.ruidoVentanaH, ahoraMs);
+  for (let i = 1; i < uR.length - 1; i++) {
+    const [a, b, c] = [uR[i - 1].TA, uR[i].TA, uR[i + 1].TA];
+    if (a != null && b != null && c != null && Math.abs(b - (a + c) / 2) > u.ruidoSaltoTa) saltos++;
+  }
+  if (saltos >= u.ruidoSaltos) fallas.push(falla('ruido-TA', 'visita', 'datos', 'la temperatura del aire salta (ruido)', 'revisar el termohigrómetro y su cable', 'sensor de repuesto', [`${saltos} saltos de más de ${u.ruidoSaltoTa} °C en ${u.ruidoVentanaH} h`]));
+  // el cierre del balance que cae de golpe (ayer contra la mediana de los días anteriores)
+  const completos = porDia(filas, { completos: true }).filter((d) => d.dia < diaLocal(ahoraMs));
+  // sólo días SECOS (con lluvia el LE de camino abierto y el almacenaje mueven el cierre) y DOS días seguidos abajo
+  const cierres = completos.map((d) => ({ dia: d.dia, lluvia: d.filas.reduce((s, f) => s + (f.P || 0), 0), ...cierreDia(d.filas) })).filter((c) => c.evaluado && c.lluvia < 1);
+  if (cierres.length >= 5) {
+    const ayer = cierres[cierres.length - 1], anteayer = cierres[cierres.length - 2], antes = med(cierres.slice(-8, -2).map((c) => c.cierre));
+    const ayerEsAyer = ayer.dia === completos[completos.length - 1].dia;
+    // y que además quede FUERA de la banda normal del QC (una caída que sigue dentro de [0,6; 1,2] no es una falla)
+    if (antes != null && ayerEsAyer && antes - ayer.cierre > u.cierreCaida && antes - anteayer.cierre > u.cierreCaida && ayer.cierre < UMBRALES_QC.cierre[0] && anteayer.cierre < UMBRALES_QC.cierre[0])
+      fallas.push(falla('cierre-cae', 'visita', 'datos', 'el cierre del balance de energía cayó de golpe', 'revisar el radiómetro neto, las placas de flujo de suelo y el nivel del radiómetro', 'nivel, paño', [`cierre ${ayer.cierre} el ${ayer.dia} contra ${r2(antes)} de los días anteriores`]));
+  }
+  // incoherencia con la estación más cercana (ayer) y con el satélite (las últimas escenas)
+  const ayerD = completos[completos.length - 1];
+  const est = ayerD && estaciones.find((x) => x.dia === ayerD.dia);
+  if (ayerD && est) {
+    const ta = med(ayerD.filas.map((f) => f.TA)), p = ayerD.filas.reduce((s, f) => s + (f.P || 0), 0);
+    if (ta != null && est.ta != null && Math.abs(ta - est.ta) > u.estacionTaC)
+      fallas.push(falla('incoherente-ta', 'visita', 'datos', 'la temperatura no coincide con la estación más cercana', 'revisar el termohigrómetro (y su protector)', 'sensor de repuesto', [`${r1(ta)} °C contra ${r1(est.ta)} °C de la estación el ${ayerD.dia}`]));
+    if (est.p != null && est.p > u.estacionLluviaMm && p === 0)
+      fallas.push(falla('pluviometro', 'visita', 'datos', 'la torre no registró lluvia y la estación sí', 'destapar y revisar el pluviómetro', null, [`estación ${r1(est.p)} mm, torre 0 mm el ${ayerD.dia}`]));
+  }
+  const escenas = satelite.map((s) => { const d = completos.find((x) => x.dia === s.dia); if (!d) return null; const le = d.filas.reduce((a, f) => a + (f.LE ?? 0) * 1800, 0); return { dia: s.dia, torre: le / 2.45e6, sat: s.et }; }).filter((x) => x && x.sat > 0.5).slice(-u.sateliteEscenas);
+  if (escenas.length === u.sateliteEscenas && escenas.every((x) => x.torre / x.sat < u.sateliteRango[0] || x.torre / x.sat > u.sateliteRango[1]))
+    fallas.push(falla('incoherente-satelite', 'visita', 'datos', 'la ET de la torre no coincide con la del satélite', 'revisar el analizador y el sónico (y la huella de la torre)', null, escenas.map((x) => `${x.dia}: torre ${r1(x.torre)} mm, satélite ${r1(x.sat)} mm`)));
+
+  if (!(u2.length >= 3 && seco2)) noEval.add('analizador-ciego');
+  if (cierres.length < 5) noEval.add('cierre-cae');
+  if (!(ayerD && est)) { noEval.add('incoherente-ta'); noEval.add('pluviometro'); }
+  const evaluadas = CODIGOS.filter((c) => !noEval.has(c));
+  return { fallas, evaluadas };
+}
+
+const conSol = (filas, ahoraMs, u) => porDia(ultimas(filas, 72, ahoraMs)).some((d) => { const dia = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dia.length >= 12 && med(dia.map((f) => f.SW_IN)) > u.diaSoleadoSw; });
+
+/**
+ * La batería: los mínimos de las últimas ventanas MÓVILES de 24 h (no días de calendario: así no salta a la medianoche) y en
+ * cuántos días llega al corte, si viene bajando.
+ */
+export function proyeccionBateria(filas, u = UMBRALES_FALLAS) {
+  const fin = filas.length ? filas[filas.length - 1].ms : 0;
+  const minimos = [];
+  for (let k = 4; k >= 0; k--) {
+    const v = filas.filter((f) => f.ms > fin - (k + 1) * DIA && f.ms <= fin - k * DIA && f.V_BAT != null).map((f) => f.V_BAT);
+    if (v.length >= 12) minimos.push(Math.min(...v));
+  }
+  if (minimos.length < 3) return { dias: null, minimos };
+  const ult3 = minimos.slice(-4);
+  const m = pendiente(ult3);
+  const bajando = ult3.every((x, i) => !i || x < ult3[i - 1]);
+  if (m > u.bateriaPendienteVdia || !bajando) return { dias: null, minimos };
+  return { dias: Math.max(0, (minimos[minimos.length - 1] - u.bateriaCorteV) / -m), minimos };
+}
+
+export const CODIGOS = Object.freeze(['callada', 'perdida-datos', 'analizador-ciego', 'lente-sucia', 'banderas-analizador', 'deriva-co2', 'deriva-h2o', 'sonico-ciego', 'sonico-descartes',
+  'torre-inclinada', 'bateria', 'bateria-baja', 'carga-solar', 'gabinete-agua', 'gabinete-humedo', 'gabinete-calor', 'reloj', 'reloj-deriva',
+  ...VARS_CRITICAS.map((v) => 'clavada-' + v), ...VARS_AUX.map((v) => 'clavada-' + v), 'ruido-TA', 'cierre-cae', 'incoherente-ta', 'pluviometro', 'incoherente-satelite']);

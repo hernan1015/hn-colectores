@@ -5,6 +5,8 @@
 // Variables (secrets del receptor; nunca se imprimen): TORRES_R2_CUENTA, TORRES_R2_ACCESS_KEY_ID, TORRES_R2_SECRET_ACCESS_KEY,
 // TORRES_R2_DEPOSITO (un depósito PRIVADO, aparte del público de SATCHI).
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { almacenCarpeta, almacenR2 } from '../../sipan-alto-valle/lib/almacen.mjs';
 
 export { almacenCarpeta, almacenR2 };
@@ -50,6 +52,20 @@ export function almacenDeEntorno(env, { fetchFn = fetch } = {}) {
  */
 export function almacenCarpetaConSubida(raiz) {
   const a = almacenCarpeta(raiz);
+  // listar sólo bajo la carpeta del prefijo (la del repo recorre todo: con miles de archivos el simulador se arrastra)
+  const base = path.resolve(raiz);
+  a.listar = async (prefijo = '') => {
+    const corte = prefijo.lastIndexOf('/');
+    const dir = path.resolve(base, ...(corte >= 0 ? prefijo.slice(0, corte) : '').split('/').filter(Boolean));
+    if (!dir.startsWith(base)) throw new Error('clave fuera de la carpeta');
+    const out = [];
+    const recorrer = (d) => {
+      let es; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+      for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) recorrer(p); else if (!e.name.includes('.tmp')) out.push(path.relative(base, p).split(path.sep).join('/')); }
+    };
+    recorrer(dir);
+    return out.filter((k) => k.startsWith(prefijo)).sort();
+  };
   a.prefirmarSubida = (k, vence = 900, ahora = new Date()) => `carpeta://${k}?vence=${ahora.getTime() + vence * 1000}`;
   a.subirFirmado = async (url, buf, ahoraMs = Date.now()) => {
     const m = /^carpeta:\/\/(.+)\?vence=(\d+)$/.exec(url);
