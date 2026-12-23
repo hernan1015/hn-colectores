@@ -79,6 +79,9 @@ const MUTANTES = [
   ['registro · el alias es el id (reversible)', M, "(clave ? crypto.createHmac('sha256', clave).update(String(id)).digest('hex').slice(0, 12) : '*')", 'String(id)'],
   ['torres · la ronda que no corrió no se dice en el resumen', M, ': torresMotivo ? [lineaTorresNoEvaluadas(torresMotivo)] : [];', ': [];'],
   ['torres · sin credenciales, sin motivo', M, "return { torres: null, motivo: 'faltan las credenciales TORRES_R2_*' };", 'return { torres: null, motivo: null };'],
+  // revisión n3 v2 de Codex (#38-2): la torre callada no se informa como «sin urgencias»
+  ['torres v2 · callada dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', 'const estaCallada = callada || !!fCallada;', 'const estaCallada = false;'],
+  ['torres v2 · callada sin no evaluadas', 'torre-vivo/lib/fallas.mjs', "noEvaluadas: CODIGOS.filter((c) => c !== 'callada' && c !== 'perdida-datos')", 'noEvaluadas: [].filter((c) => c)'],
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
 ];
 

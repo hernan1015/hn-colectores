@@ -125,3 +125,22 @@ test('#38-3 si la ronda de torres NO corrió, el resumen dice «torres: no evalu
   assert.doesNotMatch(res.cuerpo, /no evaluadas/);
   assert.equal(v.publico.torres, 'evaluadas');
 });
+
+// ───────── revisión n3 v2 de Codex (#38-2): torre callada → nunca «sin urgencias» en el resumen ─────────
+test('#38-2 v2 con la torre CALLADA (evaluación real), el resumen del robot dice «CALLADA» y «no evaluadas», nunca «sin urgencias» · control: una torre sana dice «sin urgencias» (con aa5ace1 la callada también)', async () => {
+  const { evaluarTorre } = await import('../../torre-vivo/lib/fallas.mjs');
+  const fila = (ms) => ({ ms, CO2: 400, H2O: 12, TA: 20, RH: 60, PA: 100, WS: 3, W_MEAN: 0, V_BAT: 13, SIGNAL_IRGA: 95, DIAG_IRGA_FRAC: 0, DESCARTES_SONIC_FRAC: 0, T_GABINETE: 30, RH_GABINETE: 30 });
+  const filas = []; for (let t = AHORA_RESUMEN - 30 * H; t <= AHORA_RESUMEN - 5 * H; t += H / 2) filas.push(fila(t));
+  const r = evaluarTorre({ filas, ahoraMs: AHORA_RESUMEN, base: {}, latido: null });
+  assert.ok(r.fallas.some((f) => f.codigo === 'callada'));
+  assert.ok(r.noEvaluadas.length > 20, 'las fallas físicas van a no evaluadas');
+  const res = (await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN,
+    torres: { externos: externosDeTorres([{ torre: 'torre-a', ...r }]), lineas: lineasResumen([{ torre: 'torre-a', ...r }]), memoria: {} } })).mails.find((m) => m.tipo === 'resumen');
+  const seccion = res.cuerpo.slice(res.cuerpo.indexOf('TORRES DE FLUJO'));
+  assert.doesNotMatch(seccion, /sin urgencias/);
+  assert.match(seccion, /torre-a: CALLADA/);
+  assert.match(seccion, /NO EVALUADAS[^\n]*torre callada/);
+  // CONTROL: torre sana
+  const sana = (await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN, torres: torres([]) })).mails.find((m) => m.tipo === 'resumen');
+  assert.match(sana.cuerpo, /torre-a: sin urgencias/);
+});
