@@ -2,7 +2,7 @@
 // Correr: node --test robot-avisos/test/torres.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluarAhora } from '../robot-avisos.mjs';
+import { evaluarAhora, registrar, rondaDeTorres, claveDeAlias, clavePrivada } from '../robot-avisos.mjs';
 import { clavesPublicas } from '../../vigia-estaciones/vigia-estaciones.mjs';
 import { externosDeTorres, lineasResumen } from '../../torre-vivo/lib/avisos.mjs';
 import { CODIGOS } from '../../torre-vivo/lib/fallas.mjs';
@@ -66,4 +66,62 @@ test('la memoria de las torres queda en el estado; el registro público no muest
   assert.ok(v2.estadoSiSale.torres, 'sin ronda de torres (falló la lectura) la memoria se conserva');
   assert.ok(!JSON.stringify(v.publico).includes('torre-a'), JSON.stringify(v.publico));
   assert.deepEqual(clavesPublicas(['torre:torre-a:gabinete-agua', 'torre:torre-b:gabinete-agua', 'radar']), ['radar', 'torre:gabinete-agua×2']);
+});
+
+// ───────── revisión n3 de Codex (#38). Cada test con su control negativo: con el código anterior, falla. ─────────
+const CLAVE_ALIAS = claveDeAlias('secreto-de-prueba-del-robot');
+const filasDe = async (v, claveAlias) => { const filas = []; const db = { q: async (sql, p) => { filas.push(p); return []; } }; await registrar(db, v, { lecturaOk: true, claveAlias }); return filas; };
+
+test('#38-1 registro_procesos NO recibe ids de torres ni de estaciones: alias estable y no reversible · control: las claves de fuente quedan igual (con el código viejo iba «torre:torre-a:…»)', async () => {
+  const l = lecturas(AHORA); l.estaciones.porRed.ina.estaciones = [{ id: '4567', dias: 30, ultimo: AHORA - 3 * H }];
+  const v = await evaluarAhora({ lecturas: l, estadoPrev: null, ahoraMs: AHORA, claves: { ina: ['4567'] }, torres: torres([falla('gabinete-agua', 'urgente')]) });
+  assert.ok(v.eventos.some((e) => e.clave === 'torre:torre-a:gabinete-agua') && v.eventos.some((e) => e.clave === 'estacion:ina:4567'), 'el escenario abre las dos');
+  const filas = await filasDe(v, CLAVE_ALIAS);
+  const fila = filas.find((f) => f[0] === 'robot_avisos')[2];
+  assert.ok(!fila.includes('torre-a'), fila);
+  assert.ok(!fila.includes('4567'), fila);
+  const ev = JSON.parse(fila).eventos;
+  const alias = ev.find((e) => e.clave.startsWith('torre:')).clave;
+  assert.match(alias, /^torre:[0-9a-f]{12}:gabinete-agua$/);
+  assert.ok(ev.some((e) => /^estacion:ina:[0-9a-f]{12}$/.test(e.clave)));
+  // estable entre vueltas (se puede seguir un incidente) y distinto por torre; sin la clave del robot, tapado del todo
+  assert.equal(JSON.parse((await filasDe(v, CLAVE_ALIAS))[0][2]).eventos.find((e) => e.clave.startsWith('torre:')).clave, alias);
+  assert.notEqual(clavePrivada('torre:torre-b:gabinete-agua', CLAVE_ALIAS), alias);
+  assert.equal(clavePrivada('torre:torre-a:gabinete-agua', null), 'torre:*:gabinete-agua');
+  assert.ok(!(await filasDe(v, null))[0][2].includes('torre-a'));
+  // CONTROL: las claves sin id (fuentes, lecturas) no cambian
+  assert.equal(clavePrivada('fuente:siga', CLAVE_ALIAS), 'fuente:siga');
+  assert.equal(clavePrivada('lectura:base', CLAVE_ALIAS), 'lectura:base');
+});
+
+test('#38-3 si la ronda de torres NO corrió, el resumen dice «torres: no evaluadas (motivo)» · control: con la ronda, la sección normal (con el código viejo, el resumen callaba)', async () => {
+  const env = { TORRES_ON: 'si' };
+  const casos = [
+    [{}, null, /TORRES_ON apagado/],
+    [env, async () => ({ ronda: async () => ({}), almacenDeEntorno: () => null }), /faltan las credenciales TORRES_R2_\*/],
+    [env, async () => ({ ronda: async () => { throw Object.assign(new Error('x'), { codigo: 'r2_403' }); }, almacenDeEntorno: () => ({}) }), /error en la ronda: r2_403/],
+    [env, async () => { throw new Error('import'); }, /error en la ronda/],
+  ];
+  for (const [e, cargar, re] of casos) {
+    const { torres: t, motivo } = await rondaDeTorres({ env: e, memoria: null, ahoraMs: AHORA_RESUMEN, cargar });
+    assert.equal(t, null); assert.match(motivo, re);
+    const v = await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN, torres: t, torresMotivo: motivo });
+    const res = v.mails.find((m) => m.tipo === 'resumen');
+    assert.ok(res, 'a esta hora sale el resumen');
+    assert.match(res.cuerpo, /TORRES DE FLUJO: no evaluadas \(/);
+    assert.match(res.cuerpo, re);
+    assert.match(v.publico.torres, /^no evaluadas: /);
+  }
+  // la memoria y los incidentes abiertos de las torres quedan como estaban (no se cierran por no evaluar)
+  const v1 = await vuelta(AHORA, null, torres([falla('lente-sucia', 'visita')]));
+  const v2 = await evaluarAhora({ lecturas: lecturas(AHORA + H), estadoPrev: v1.estadoSiSale, ahoraMs: AHORA + H, torres: null, torresMotivo: 'TORRES_ON apagado' });
+  assert.ok(Object.keys(v2.estadoSiSale.incidentes).some((k) => k.endsWith(':lente-sucia')));
+  // CONTROL: la ronda corre → la sección de siempre, sin «no evaluadas»
+  const ok = await rondaDeTorres({ env, memoria: null, ahoraMs: AHORA_RESUMEN, cargar: async () => ({ ronda: async () => torres([]), almacenDeEntorno: () => ({}) }) });
+  assert.equal(ok.motivo, null);
+  const v = await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN, torres: ok.torres, torresMotivo: ok.motivo });
+  const res = v.mails.find((m) => m.tipo === 'resumen');
+  assert.match(res.cuerpo, /TORRES DE FLUJO \(lo urgente/);
+  assert.doesNotMatch(res.cuerpo, /no evaluadas/);
+  assert.equal(v.publico.torres, 'evaluadas');
 });

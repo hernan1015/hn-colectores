@@ -8,8 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const COPIAR = ['robot-avisos', 'vigia-estaciones', 'estaciones-privadas', 'granizo-archivo', 'vigia', 'lib', 'estaciones-parseo', 'sipan-alto-valle'];
-const T = 'robot-avisos/test/robot.test.mjs';
+const COPIAR = ['robot-avisos', 'vigia-estaciones', 'estaciones-privadas', 'granizo-archivo', 'vigia', 'lib', 'estaciones-parseo', 'sipan-alto-valle', 'torre-vivo'];
+const T = ['robot-avisos/test/robot.test.mjs', 'robot-avisos/test/torres.test.mjs'];
 const RB = 'robot-avisos/lib/robot.mjs', D = 'robot-avisos/lib/diagnostico.mjs', F = 'robot-avisos/lib/fuentes.mjs', RS = 'robot-avisos/lib/resumen.mjs';
 const S = 'robot-avisos/lib/sondas.mjs', M = 'robot-avisos/robot-avisos.mjs', ME = 'robot-avisos/lib/memoria.mjs';
 
@@ -74,6 +74,11 @@ const MUTANTES = [
   ['caché · sin clave escribe igual', ME, 'if (dir && clave) { try {', 'if (dir) { try {'],
   ['caché · acepta una copia en claro (plantada)', ME, 'JSON.parse(descifrar(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), \'utf8\'), clave))', 'JSON.parse(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), \'utf8\'))'],
 
+  // revisión n3 de Codex (#38): el registro sin ids, y la ronda de torres que no corrió dicha en el resumen
+  ['registro · con los ids de torres y estaciones (el código viejo)', M, 'eventos: eventosParaRegistro(ev.eventos, claveAlias)', 'eventos: ev.eventos'],
+  ['registro · el alias es el id (reversible)', M, "(clave ? crypto.createHmac('sha256', clave).update(String(id)).digest('hex').slice(0, 12) : '*')", 'String(id)'],
+  ['torres · la ronda que no corrió no se dice en el resumen', M, ': torresMotivo ? [lineaTorresNoEvaluadas(torresMotivo)] : [];', ': [];'],
+  ['torres · sin credenciales, sin motivo', M, "return { torres: null, motivo: 'faltan las credenciales TORRES_R2_*' };", 'return { torres: null, motivo: null };'],
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
 ];
 
@@ -83,7 +88,7 @@ function copia() {
   for (const rel of COPIAR) fs.cpSync(path.join(RAIZ, rel), path.join(d, rel), { recursive: true, filter: (s) => !s.includes('node_modules') });
   return d;
 }
-const correr = (d) => spawnSync(process.execPath, ['--test', T], { cwd: d, encoding: 'utf8', timeout: 300000 }).status !== 0;
+const correr = (d) => spawnSync(process.execPath, ['--test', ...T], { cwd: d, encoding: 'utf8', timeout: 300000 }).status !== 0;
 
 const limpia = copia();
 const rojaBase = correr(limpia);
