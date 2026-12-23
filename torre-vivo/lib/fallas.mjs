@@ -362,7 +362,7 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   cubre('bateria', u24); cubre('bateria-baja', u24);
   // (propiedades v6: un NaN en el último dato no es una tensión)
   if (!Number.isFinite(ult.V_BAT)) for (const c of ['bateria', 'bateria-baja']) if (!sinColumnas.has(c)) { noEval.add(c); sinColumnas.set(c, 'falta V_BAT en el último dato'); }
-  if (proy.minimos.length < 3) for (const c of ['bateria', 'bateria-baja']) { noEval.add(c); if (!sinColumnas.has(c) && proyCruda.motivo) sinColumnas.set(c, proyCruda.motivo); }
+  if (proyCruda.motivo) for (const c of ['bateria', 'bateria-baja']) { noEval.add(c); if (!sinColumnas.has(c) && proyCruda.motivo) sinColumnas.set(c, proyCruda.motivo); }
   if ((ult.V_BAT != null && ult.V_BAT < u.bateriaUrgenteV) || (proy.dias != null && proy.dias < diasUrgente))
     fallas.push(falla('bateria', 'urgente', 'fisico', 'batería camino a apagarse', 'ir antes del apagado: batería, panel, regulador', 'batería de 12 V cargada, multímetro, regulador de repuesto',
       [`batería ${ult.V_BAT} V; mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ${proy.dias != null ? 'se apaga en ~' + r1(proy.dias) + ' días' : 'ya por debajo de ' + u.bateriaUrgenteV + ' V'}`]));
@@ -519,13 +519,18 @@ export function proyeccionBateria(filas, u = UMBRALES_FALLAS) {
     if (fs.length >= 12) {
       const m = Math.min(...fs.map((f) => f.V_BAT));
       minimos.push(m); xs.push(4 - k);           // (v10) el día REAL de la ventana (0 = la más vieja de las 5)
-      if (k === 0) msUltimoMinimo = fs.filter((f) => f.V_BAT === m).pop().ms;
     }
   }
-  const nada = { dias: null, diasVentana: null, minimos, xs, msUltimoMinimo, pendientes: {} };
+  // (v11) el PUNTO DE PARTIDA es el mínimo de TODAS las lecturas válidas de V_BAT de las últimas 24 h, aunque esa ventana
+  // esté incompleta (≥ 1 lectura): la pendiente sale sólo de ventanas completas, pero nunca se proyecta desde un mínimo viejo
+  const recientes = filas.filter((f) => f.ms > fin - DIA && f.ms <= fin && Number.isFinite(f.V_BAT));
+  const partida = recientes.length ? Math.min(...recientes.map((f) => f.V_BAT)) : null;
+  if (partida != null) msUltimoMinimo = recientes.filter((f) => f.V_BAT === partida).pop().ms;
+  const nada = { dias: null, diasVentana: null, minimos, xs, partida, msUltimoMinimo, pendientes: {} };
+  if (partida == null) return { ...nada, motivo: 'sin lecturas de V_BAT en las últimas 24 h: no hay desde dónde proyectar' };
   // (v10) con menos de 3 días válidos la proyección queda NO EVALUADA, con su motivo (nunca un null silencioso)
   if (minimos.length < 3) return { ...nada, motivo: `menos de 3 días con V_BAT en las últimas 5 ventanas de 24 h (${minimos.length})` };
-  const alCorte = (m) => (m <= u.bateriaPendienteVdia ? Math.max(0, (minimos[minimos.length - 1] - u.bateriaCorteV) / -m) : null);
+  const alCorte = (m) => (m <= u.bateriaPendienteVdia ? Math.max(0, (partida - u.bateriaCorteV) / -m) : null);
   // (v9/v10) 1) la pendiente de Theil-Sen de TODA la ventana, con el día real de cada mínimo (umbral −0,1 V/día)
   const mVentana = pendienteTheilSen(minimos, xs);
   // (v10) 2) la de los ÚLTIMOS 3 días válidos CONSECUTIVOS (una caída que se acelera tras una meseta), mismo umbral; sólo
@@ -535,7 +540,7 @@ export function proyeccionBateria(filas, u = UMBRALES_FALLAS) {
   const dV = alCorte(mVentana), dR = mReciente != null ? alCorte(mReciente) : null;
   const dRUrg = dR != null && dR < u.bateriaUrgenteDias ? dR : null;
   const dias = [dV, dRUrg].filter((d) => d != null).reduce((a, b) => Math.min(a, b), Infinity);
-  return { dias: Number.isFinite(dias) ? dias : null, diasVentana: dV, minimos, xs, msUltimoMinimo, pendientes: { ventana: mVentana, reciente: mReciente } };
+  return { dias: Number.isFinite(dias) ? dias : null, diasVentana: dV, minimos, xs, partida, msUltimoMinimo, pendientes: { ventana: mVentana, reciente: mReciente } };
 }
 
 export const CODIGOS = Object.freeze(['callada', 'perdida-datos', 'analizador-ciego', 'lente-sucia', 'banderas-analizador', 'deriva-co2', 'deriva-h2o', 'sonico-ciego', 'sonico-descartes',

@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v10).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v11).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -127,6 +127,15 @@ Décima vuelta:
   menos de 3 días: 12,20 ×3 → 12,05 → 11,90 V da −0,075 en 5 días pero −0,15 en los últimos 3, unos 2,7 días al corte, y
   avisa. La de 3 días cuenta sólo para la urgencia: la visita «viene bajando» sigue con la de toda la ventana, porque en
   junio la torre sana baja −0,105 V/día durante 3 días (12,48 → 12,35 → 12,27 V, ~7 días al corte) sin falla.
+
+Undécima vuelta:
+
+- Se separan la pendiente y el punto de partida. La pendiente sigue saliendo sólo de ventanas COMPLETAS de 24 h (≥ 12
+  lecturas); el punto de partida es el mínimo de TODAS las lecturas válidas de V_BAT de las últimas 24 h, aunque sean
+  menos de 12. Días al corte = (partida − 11,5) / |pendiente|. Con una última ventana incompleta ya no se proyecta desde
+  un mínimo viejo: 12,5 → 12,2 → 11,9 V y lecturas recientes en 12,6 V dan ~3,7 días, sin urgencia (antes ~1,3); 12,8 →
+  … → 12,2 V y una reciente de 11,9 V con −0,2 V/día dan 2 días, urgencia (antes 3,5). Sin ninguna lectura en 24 h, la
+  proyección queda «no evaluada» con su motivo.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

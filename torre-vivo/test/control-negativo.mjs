@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -52,7 +52,7 @@ const MUTANTES = [
   ['v2 #37-1 · null explícito cae a la última fila', 'torre-vivo/lib/fallas.mjs', "Object.prototype.hasOwnProperty.call(e, 'ultimoArchivoMs') ? e.ultimoArchivoMs : (filas.length", "(e.ultimoArchivoMs ?? null) != null ? e.ultimoArchivoMs : (filas.length", RAPIDOS],
   ['v2 #37-2 · basta UNA de las columnas', 'torre-vivo/lib/fallas.mjs', 'if (fs.length && !cero.length && !pocas.length) return true;', 'if (fs.length && cero.length < cols.length && !pocas.length) return true;', RAPIDOS],
   ['v2 #37-2 · batería sin V_BAT en el último dato', 'torre-vivo/lib/fallas.mjs', "if (!Number.isFinite(ult.V_BAT)) for (const c of ['bateria', 'bateria-baja'])", "if (ult.V_BAT === undefined) for (const c of ['bateria', 'bateria-baja'])", RAPIDOS],
-  ['v2 #37-2 · batería sin datos para proyectar', 'torre-vivo/lib/fallas.mjs', 'if (proy.minimos.length < 3) for', 'if (false) for', RAPIDOS],
+  ['v2 #37-2 · batería sin datos para proyectar', 'torre-vivo/lib/fallas.mjs', 'if (proyCruda.motivo) for', 'if (false) for', RAPIDOS],
   ['v2 #37-3 · el tipo terminado vuelve a empezar', 'torre-vivo/lib/inventario.mjs', "if (cursor && cursor[tipo] === TERMINADO) { out.siguiente[tipo] = TERMINADO; continue; }", '', RAPIDOS],
   ['v2 #37-3 · no marca «terminado»', 'torre-vivo/lib/inventario.mjs', '    else out.siguiente[tipo] = TERMINADO;', '', RAPIDOS],
   ['v2 #37-4 · el múltiple se guarda entero', 'torre-vivo/lib/receptor.mjs', "if (n.tipo === 'resumen' && v.filas.length > 1) return", 'if (false) return', RAPIDOS],
@@ -118,6 +118,9 @@ const MUTANTES = [
   ['v10 · la de 3 días no exige días consecutivos', 'torre-vivo/lib/fallas.mjs', 'xs[n - 1] - xs[n - 3] === 2', 'true', RAPIDOS],
   // (v10) «la de 3 días también para la visita» es EQUIVALENTE: sólo cambia algo si esa pendiente llega al corte en < 3 días, y ahí ya sale la urgencia
   ['v10 · menos de 3 días: null sin motivo', 'torre-vivo/lib/fallas.mjs', 'if (!sinColumnas.has(c) && proyCruda.motivo) sinColumnas.set(c, proyCruda.motivo);', '', RAPIDOS],
+  ['v11 · proyecta desde el último mínimo completo (viejo)', 'torre-vivo/lib/fallas.mjs', 'Math.max(0, (partida - u.bateriaCorteV) / -m)', 'Math.max(0, (minimos[minimos.length - 1] - u.bateriaCorteV) / -m)', RAPIDOS],
+  ['v11 · la partida exige la ventana completa', 'torre-vivo/lib/fallas.mjs', 'const partida = recientes.length ?', 'const partida = recientes.length >= 12 ?', RAPIDOS],
+  ['v11 · sin lecturas en 24 h: null sin motivo', 'torre-vivo/lib/fallas.mjs', 'if (partida == null) return { ...nada, motivo: \'sin lecturas de V_BAT en las últimas 24 h: no hay desde dónde proyectar\' };', 'if (partida == null) return nada;', RAPIDOS],
   ['v9 · pendiente por los extremos (sin la mediana)', 'torre-vivo/lib/fallas.mjs', '  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;', '  return (ys[ys.length - 1] - ys[0]) / (ys.length - 1);', RAPIDOS],
 ];
 
