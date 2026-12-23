@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v11).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v12).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -136,6 +136,15 @@ Undécima vuelta:
   un mínimo viejo: 12,5 → 12,2 → 11,9 V y lecturas recientes en 12,6 V dan ~3,7 días, sin urgencia (antes ~1,3); 12,8 →
   … → 12,2 V y una reciente de 11,9 V con −0,2 V/día dan 2 días, urgencia (antes 3,5). Sin ninguna lectura en 24 h, la
   proyección queda «no evaluada» con su motivo.
+
+Duodécima vuelta (seguridad de la subida directa):
+
+- La URL de `/subida` FIRMA el Content-Length declarado (`X-Amz-SignedHeaders=content-length;host`): R2 rechaza un PUT
+  de otro tamaño. El receptor anota lo declarado (`subida-declarada/<sha>.json`).
+- `/confirmar` mide el objeto con HEAD ANTES de leerlo: si pasa de MAX_CRUDO (413) o no coincide con lo declarado (422), lo
+  borra sin bajar el cuerpo.
+- El gzip se descomprime con tope (`MAX_DESCOMPRIMIDO` = 64 MiB, `maxOutputLength` de zlib): una bomba de descompresión se
+  corta al llegar al tope y se rechaza (422) sin pedir reenvío.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

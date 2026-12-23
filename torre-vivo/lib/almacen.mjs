@@ -42,7 +42,21 @@ export function almacenDeEntorno(env, { fetchFn = fetch } = {}) {
   if (!c.cuenta || !c.clave || !c.secreto || !c.deposito) return null;
   const a = almacenR2({ ...c, fetchFn });
   const host = `${c.cuenta}.r2.cloudflarestorage.com`;
-  a.prefirmarSubida = (k, vence = 900, ahora = new Date()) => prefirmar({ host, ruta: `/${c.deposito}/${k}`, clave: c.clave, secreto: c.secreto, fecha: ahora, vence }).url;
+  // (v12) el Content-Length declarado va FIRMADO (X-Amz-SignedHeaders=content-length;host): R2 rechaza un PUT de otro tamaño
+  a.prefirmarSubida = (k, vence = 900, ahora = new Date(), bytes) => {
+    if (!(Number.isInteger(bytes) && bytes > 0)) throw new Error('prefirmarSubida: falta el tamaño declarado');
+    return prefirmar({ host, ruta: `/${c.deposito}/${k}`, clave: c.clave, secreto: c.secreto, fecha: ahora, vence, headers: { 'content-length': bytes } }).url;
+  };
+  // (v12) el tamaño de un objeto con HEAD (prefirmado, sin bajar el cuerpo); null si no existe
+  a.tamano = async (k) => {
+    const { url } = prefirmar({ metodo: 'HEAD', host, ruta: `/${c.deposito}/${k}`, clave: c.clave, secreto: c.secreto, vence: 60 });
+    const res = await fetchFn(url, { method: 'HEAD', signal: AbortSignal.timeout(30000) });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`R2 tamaño: HTTP ${res.status}`);
+    const n = Number(res.headers.get('content-length'));
+    if (!Number.isInteger(n) || n < 0) throw new Error('R2 tamaño: sin content-length');
+    return n;
+  };
   return a;
 }
 
@@ -66,11 +80,21 @@ export function almacenCarpetaConSubida(raiz) {
     recorrer(dir);
     return out.filter((k) => k.startsWith(prefijo)).sort();
   };
-  a.prefirmarSubida = (k, vence = 900, ahora = new Date()) => `carpeta://${k}?vence=${ahora.getTime() + vence * 1000}`;
+  a.prefirmarSubida = (k, vence = 900, ahora = new Date(), bytes) => {
+    if (!(Number.isInteger(bytes) && bytes > 0)) throw new Error('prefirmarSubida: falta el tamaño declarado');
+    return `carpeta://${k}?vence=${ahora.getTime() + vence * 1000}&bytes=${bytes}`;
+  };
+  a.tamano = async (k) => {
+    const p = path.resolve(base, ...k.split('/'));
+    if (!p.startsWith(base)) throw new Error('clave fuera de la carpeta');
+    try { return fs.statSync(p).size; } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  };
   a.subirFirmado = async (url, buf, ahoraMs = Date.now()) => {
-    const m = /^carpeta:\/\/(.+)\?vence=(\d+)$/.exec(url);
+    const m = /^carpeta:\/\/(.+)\?vence=(\d+)&bytes=(\d+)$/.exec(url);
     if (!m) throw Object.assign(new Error('URL firmada inválida'), { http: 403 });
     if (ahoraMs > +m[2]) throw Object.assign(new Error('URL firmada vencida'), { http: 403 });
+    // como R2 con el Content-Length firmado: otro tamaño no coincide con la firma
+    if (buf.length !== +m[3]) throw Object.assign(new Error('tamaño distinto del firmado'), { http: 403 });
     await a.escribir(m[1], buf);
     return true;
   };

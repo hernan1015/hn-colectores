@@ -219,10 +219,12 @@ test('OBS · /confirmar verifica el tamaño REAL de lo subido (la URL firmada no
   const c = carpeta(); const env = entorno();
   try {
     const ini = T0, nc = nombreCrudo('torre-a', ini), cr = crudo('torre-a', ini);
-    const gordo = { ...c.almacen, leer: async (k) => (k.includes('/entrada/') ? { length: MAX_CRUDO + 1 } : c.almacen.leer(k)), borrar: async () => {} };
+    // (v12) el tamaño real se mide con HEAD (almacen.tamano), sin leer el cuerpo; el control pasa por /subida (lo declarado)
+    const gordo = { ...c.almacen, tamano: async (k) => (k.includes('/entrada/') ? MAX_CRUDO + 1 : c.almacen.tamano(k)), leer: async (k) => { assert.ok(!k.includes('/entrada/'), 'leyó el cuerpo antes de medir'); return c.almacen.leer(k); }, borrar: async () => {} };
     const r = await manejar({ metodo: 'POST', ruta: '/torre/v1/confirmar', headers: cab('torre-a'), cuerpo: Buffer.from(JSON.stringify({ nombre: nc, sha256: sha256(cr) })) }, { almacen: gordo, env, ahoraMs: ini + 2 * H });
     assert.equal(r.status, 413);
-    await c.almacen.escribir(`torres/torre-a/entrada/${sha256(cr)}`, cr);
+    const sub = await manejar({ metodo: 'POST', ruta: '/torre/v1/subida', headers: cab('torre-a'), cuerpo: Buffer.from(JSON.stringify({ nombre: nc, sha256: sha256(cr), bytes: cr.length })) }, { almacen: c.almacen, env, ahoraMs: ini + 2 * H });
+    await c.almacen.subirFirmado(sub.cuerpo.url, cr, ini + 2 * H);
     const ok = await manejar({ metodo: 'POST', ruta: '/torre/v1/confirmar', headers: cab('torre-a'), cuerpo: Buffer.from(JSON.stringify({ nombre: nc, sha256: sha256(cr) })) }, { almacen: c.almacen, env, ahoraMs: ini + 2 * H });
     assert.equal(ok.status, 201);
   } finally { c.borrar(); }
