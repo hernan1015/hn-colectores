@@ -82,6 +82,9 @@ const MUTANTES = [
   // revisión n3 v2 de Codex (#38-2): la torre callada no se informa como «sin urgencias»
   ['torres v2 · callada dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', 'const estaCallada = callada || !!fCallada;', 'const estaCallada = false;'],
   ['torres v2 · callada sin no evaluadas', 'torre-vivo/lib/fallas.mjs', "noEvaluadas: CODIGOS.filter((c) => c !== 'callada' && c !== 'perdida-datos')", 'noEvaluadas: [].filter((c) => c)'],
+  // revisión n3 v3 de Codex (#38): lo no evaluado por datos insuficientes también se dice
+  ['torres v3 · noEvaluadas sólo con columnas faltantes', 'torre-vivo/lib/fallas.mjs', 'CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c))', 'CODIGOS.filter((c) => sinColumnas.has(c) && !abiertasAhora.has(c))'],
+  ['torres v3 · con no evaluadas dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', "noEvaluadas.length ? `nada urgente en lo evaluado", "false ? `nada urgente en lo evaluado"],
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
 ];
 

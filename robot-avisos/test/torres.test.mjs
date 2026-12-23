@@ -144,3 +144,21 @@ test('#38-2 v2 con la torre CALLADA (evaluación real), el resumen del robot dic
   const sana = (await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN, torres: torres([]) })).mails.find((m) => m.tipo === 'resumen');
   assert.match(sana.cuerpo, /torre-a: sin urgencias/);
 });
+
+// ───────── revisión n3 v3 de Codex (#38): la torre que vuelve con una sola fila ─────────
+test('#38 v3 la torre que vuelve con UNA sola fila (no callada): el resumen del robot nombra lo no evaluado con su motivo y nunca dice «sin urgencias» · control: todo evaluado dice «sin urgencias» (con 95c10ea decía «sin urgencias»)', async () => {
+  const { evaluarTorre } = await import('../../torre-vivo/lib/fallas.mjs');
+  const f = { ms: AHORA_RESUMEN - 10 * 60e3, CO2: 400, H2O: 12, TA: 20, RH: 60, PA: 100, WS: 3, W_MEAN: 0, V_BAT: 13, SIGNAL_IRGA: 95, DIAG_IRGA_FRAC: 0, DESCARTES_SONIC_FRAC: 0, T_GABINETE: 30, RH_GABINETE: 30, I_CARGA: 1, DERIVA_RELOJ_S: 0 };
+  const r = evaluarTorre({ filas: [f], ahoraMs: AHORA_RESUMEN, base: {}, latido: null });
+  assert.ok(!r.fallas.some((x) => x.codigo === 'callada'));
+  for (const c of ['analizador-ciego', 'sonico-ciego', 'gabinete-agua']) assert.ok(r.noEvaluadas.some((x) => x.codigo === c && x.motivo), c);
+  const res = (await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN,
+    torres: { externos: externosDeTorres([{ torre: 'torre-a', ...r }]), lineas: lineasResumen([{ torre: 'torre-a', ...r }]), memoria: {} } })).mails.find((m) => m.tipo === 'resumen');
+  const seccion = res.cuerpo.slice(res.cuerpo.indexOf('TORRES DE FLUJO'));
+  assert.doesNotMatch(seccion, /sin urgencias/);
+  assert.match(seccion, /SIN EVALUAR/);
+  assert.match(seccion, /NO EVALUADAS[^\n]*analizador-ciego/);
+  // CONTROL
+  const sana = (await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN, torres: torres([]) })).mails.find((m) => m.tipo === 'resumen');
+  assert.match(sana.cuerpo, /torre-a: sin urgencias/);
+});
