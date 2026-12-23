@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v15).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v16).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -192,14 +192,14 @@ si reenviar no lo arregla, `reenviar: false`. La COTA de todo lo fechado es siem
 | /pendientes: desde_resumen, desde_crudo | `lib/receptor.mjs:232` | sello válido y no anterior a la cota | revision-n3-v14 † |
 | /pendientes: ¿queda algo por mirar? | `lib/inventario.mjs:50` | aritmético (`hayEsperado`), sin armar los períodos | revision-n3-v14 † |
 | /pendientes: días por pedido | `lib/inventario.mjs:141` | 62 por defecto; ni TORRES_PENDIENTES_DIAS_MAX pasa de 366 | revision-n3-v14 † |
-| /pendientes: limite | `lib/inventario.mjs:140` | 1 a 2000 faltantes | revision-n3 |
+| /pendientes: limite | `lib/inventario.mjs:140` | 1 a 2000 faltantes; `esperados` cuenta sólo lo procesado en la página | revision-n3, revision-n3-v16 † |
 | /pendientes: arranque sin cursor | `lib/inventario.mjs:159` | nunca antes de la cota (así «siguiente» siempre se puede volver a pedir) | revision-n3-v14, revision-n3-v15 † |
 | LISTADOS de prefijos en un pedido | `lib/inventario.mjs:31` (`listarAcotado`), `lib/almacen.mjs:53` (R2 con max-keys) | como mucho MAX_LISTADO = 500 objetos por llamada; si hay más, «listado_incompleto» y lo no listado cuenta como faltante (`lib/inventario.mjs:169`) | revision-n3-v15 † |
 | — presentes por día (resumen, crudo, crudo-parcial) | `lib/inventario.mjs:59` | un listado acotado por día (un día legítimo: 48 / 24 / 24) | revision-n3-v15 † |
 | — sin-dato | `lib/inventario.mjs:75` | un listado acotado por DÍA del rango del pedido (antes, todo el prefijo) | revision-n3-v15 |
 | — primer objeto (torre sin alta ni punto) | `lib/inventario.mjs:118` | los 10 primeros (el listado viene ordenado por día), nunca la historia entera | revision-n3-v15 |
 | — subidas declaradas | `lib/receptor.mjs:148` | 40 por llamada (el doble de las vivas permitidas) | revision-n3-v15 † |
-| — resúmenes del robot | `robot-torres.mjs:37` | un listado acotado por día; lo que sobra cuenta como ilegible | revision-n3-v15 |
+| — resúmenes del robot | `robot-torres.mjs:38` | un listado acotado por día; si se corta, la torre queda NO EVALUADA («listado incompleto»): no cierra incidentes, no dice «sin urgencias» y no calcula el QC | revision-n3-v15, revision-n3-v16 † |
 | /sin-dato: nombres | `lib/receptor.mjs:246` | ≤ 2000 por pedido y sólo entre la cota y ahora | revision-n3-v14 † |
 | /latido | `lib/receptor.mjs:256` | 3 campos numéricos y la deriva; el resto se descarta | receptor |
 
