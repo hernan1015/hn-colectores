@@ -134,4 +134,7 @@ Revisión n3 de Codex (#38):
 - **Lo no evaluado, todo** (tercera vuelta): también lo que no se evaluó por datos insuficientes, sin base o sin datos externos va al resumen con su motivo; con alguna física sin evaluar, la torre nunca sale «sin urgencias» (test `#38 v3`).
 - **Cobertura válida** (cuarta vuelta): una urgencia física se da por evaluada —y se puede resolver— sólo con el mínimo de mediciones válidas de cada columna (tabla `COBERTURA` de `torre-vivo/lib/fallas.mjs`); con una sola válida queda abierta y «sin evaluar» (test `#38 v4`).
 - **Escalamientos** (quinta vuelta, invariante I1): cuando una falla de visita escala a urgente, la de visita no se da por resuelta si sigue presente (test `#38 v5`); las propiedades de `torre-vivo/test/propiedades-fallas.test.mjs` lo comprueban al azar.
+- **Recuperación** (sexta vuelta): la batería urgente no se da por resuelta con una carga transitoria si la tensión no
+  se recupera; cierre-cae no se resuelve si el último día completo fue lluvioso (queda «no evaluada»); y el paso de
+  «pérdida de datos» a «callada» (o al revés) no resuelve el estado anterior (tests «#38 v6»).
 - El workflow instalado en main (`.github/workflows/robot-avisos.yml`) todavía no tiene las variables `TORRES_*`: hay que pasarle lo de `robot-avisos.workflow.yml.txt` (el token de pc-nanci no tiene permiso `workflow`).

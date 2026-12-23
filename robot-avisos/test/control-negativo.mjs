@@ -81,7 +81,7 @@ const MUTANTES = [
   ['torres · sin credenciales, sin motivo', M, "return { torres: null, motivo: 'faltan las credenciales TORRES_R2_*' };", 'return { torres: null, motivo: null };'],
   // revisión n3 v2 de Codex (#38-2): la torre callada no se informa como «sin urgencias»
   ['torres v2 · callada dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', 'const estaCallada = callada || !!fCallada;', 'const estaCallada = false;'],
-  ['torres v2 · callada sin no evaluadas', 'torre-vivo/lib/fallas.mjs', "noEvaluadas: CODIGOS.filter((c) => c !== 'callada' && c !== 'perdida-datos')", 'noEvaluadas: [].filter((c) => c)'],
+  ['torres v2 · callada sin no evaluadas', 'torre-vivo/lib/fallas.mjs', 'noEvaluadas: CODIGOS.filter((c) => c !== detectado)', 'noEvaluadas: [].filter((c) => c !== detectado)'],
   // revisión n3 v3 de Codex (#38): lo no evaluado por datos insuficientes también se dice
   ['torres v3 · noEvaluadas sólo con columnas faltantes', 'torre-vivo/lib/fallas.mjs', 'CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c) && !subsumidas.has(c))', 'CODIGOS.filter((c) => sinColumnas.has(c) && !abiertasAhora.has(c) && !subsumidas.has(c))'],
   ['torres v3 · con no evaluadas dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', "noEvaluadas.length ? `nada urgente en lo evaluado", "false ? `nada urgente en lo evaluado"],
@@ -92,6 +92,9 @@ const MUTANTES = [
   // revisión n3 v5 de Codex (#38, I1): el escalamiento no cierra el código menor presente
   ['torres v5 · el menor no se mira al escalar (else if)', 'torre-vivo/lib/fallas.mjs', "const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor) || abiertas.has(f.codigo)) fallas.push(f); else subsumidas.add(f.codigo); };", "const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor)) fallas.push(f); };"],
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
+  // revisión n3 v6 de Codex (#38): la batería no se resuelve sin recuperación; cierre-cae no se resuelve tras un día lluvioso
+  ['torres v6 · la carga sola resuelve la batería', 'torre-vivo/lib/fallas.mjs', "const tensionRecupera = !abiertas.has('bateria') ||", 'const tensionRecupera = true ||'],
+  ['torres v6 · cierre-cae se resuelve tras un día lluvioso', 'torre-vivo/lib/fallas.mjs', "noEval.add('cierre-cae'); sinColumnas.set('cierre-cae', 'el último día completo fue lluvioso o sin cierre medible: no hay evidencia');", ''],
 ];
 
 const base = process.env.ROBOT_TMP || os.tmpdir();

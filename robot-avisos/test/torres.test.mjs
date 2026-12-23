@@ -205,3 +205,42 @@ test('#38 v5 sonico-descartes abierto escala a sonico-ciego: el robot NO resuelv
   const v2 = await conTorre(evalua(() => 0));
   assert.ok(!Object.keys(v2.estadoSiSale.incidentes).some((k) => k.endsWith(':sonico-descartes')));
 });
+
+// ───────── revisión n3 v6 de Codex ─────────
+const conEvaluacion = async (codigo, sev, r, t) => {
+  const prev = (await vuelta(AHORA, null, torres([falla(codigo, sev)]))).estadoSiSale;
+  return evaluarAhora({ lecturas: lecturas(t), estadoPrev: prev, ahoraMs: t, torres: { externos: externosDeTorres([{ torre: 'torre-a', ...r }]), lineas: lineasResumen([{ torre: 'torre-a', ...r }]), memoria: {} } });
+};
+const abierto = (v, codigo) => Object.keys(v.estadoSiSale.incidentes).some((k) => k.endsWith(`:${codigo}`));
+
+test('#38 v6 batería urgente abierta y una carga transitoria con 11,9 V: el robot NO la resuelve ni manda «resuelto» · control: con la tensión de vuelta en 12,5 V, sí (con ba1272c la carga sola la resolvía)', async () => {
+  const { evaluarTorre, lineaDeBase } = await import('../../torre-vivo/lib/fallas.mjs');
+  const { serieSana } = await import('../../torre-vivo/test/ayuda.mjs');
+  const t = AHORA_RESUMEN, DIA = 24 * H, desde = t - 30 * 60e3 - 6 * DIA, fin = t - 30 * 60e3;
+  const base = { ...lineaDeBase(serieSana(3, desde)), cargaMax: 6 };
+  const serie = (vFinal) => serieSana(6, desde, (f, x) => { f.V_BAT = x > fin - H ? vFinal : 11.9 + 0.1 * (fin - H - x) / DIA; f.I_CARGA = x > fin - H ? 6 : 0; });
+  const evalua = (vFinal) => evaluarTorre({ filas: serie(vFinal), ahoraMs: t, base, red: { co2Mediodia: 402 }, latido: null, abiertas: ['bateria'] });
+  const v = await conEvaluacion('bateria', 'urgente', evalua(11.92), t);
+  assert.ok(abierto(v, 'bateria'), 'la batería sigue abierta');
+  const resuelve = (x) => x.mails.some((m) => (m.efecto?.resueltos || []).some((k) => k.endsWith(':bateria')));
+  assert.ok(!resuelve(v), 'sin «resuelto»');
+  const v2 = await conEvaluacion('bateria', 'urgente', evalua(12.5), t);
+  assert.ok(!abierto(v2, 'bateria'));
+  assert.ok(resuelve(v2), 'control: «resuelto»');
+});
+
+test('#38 v6 cierre-cae abierta y el último día completo fue lluvioso: el robot NO la resuelve y el resumen la nombra no evaluada · control: el último día seco, se resuelve (con ba1272c se cerraba con cierres viejos)', async () => {
+  const { evaluarTorre, lineaDeBase } = await import('../../torre-vivo/lib/fallas.mjs');
+  const { serieSana } = await import('../../torre-vivo/test/ayuda.mjs');
+  const t = AHORA_RESUMEN, DIA = 24 * H, desde = t - 30 * 60e3 - 9 * DIA;
+  const base = lineaDeBase(serieSana(3, desde));
+  const lluvia = Date.parse('2026-12-21T15:00:00Z');
+  const evalua = (llueve) => evaluarTorre({ filas: serieSana(9, desde, (f, x) => { if (llueve && x > lluvia && x <= lluvia + 3 * H) f.P = 1; }), ahoraMs: t, base, red: { co2Mediodia: 402 }, latido: null, abiertas: ['cierre-cae'] });
+  const r = evalua(true);
+  assert.ok(r.noEvaluadas.some((x) => x.codigo === 'cierre-cae'));
+  const v = await conEvaluacion('cierre-cae', 'visita', r, t);
+  assert.ok(abierto(v, 'cierre-cae'), 'cierre-cae sigue abierta');
+  assert.match(lineasResumen([{ torre: 'torre-a', ...r }]).join('\n'), /cierre-cae[^\n]*lluvioso|lluvioso[^\n]*cierre/i);
+  const v2 = await conEvaluacion('cierre-cae', 'visita', evalua(false), t);
+  assert.ok(!abierto(v2, 'cierre-cae'));
+});
