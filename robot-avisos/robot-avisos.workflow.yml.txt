@@ -20,6 +20,9 @@
 # corrida REAL evalúa, espera el próximo :26/:56 y se relanza. La SECA va en otro grupo y no se relanza.
 # FRENO: con 4 corridas seguidas en rojo manda UN mail y, SÓLO SI SALIÓ, deja de relanzarse; si el mail falla, sigue
 # relanzándose y lo reintenta en cada corrida roja (el pendiente queda en la memoria). Los schedule la retoman si salen bien.
+# [fix/robot-trabada] CADENA TRABADA: una corrida «viva» de estaciones-privadas sin latido (_rondas/_latido.json) en más de
+# ROBOT_TRABADA_MIN (70) — sin latido todavía, sin marca _rondas/ en más de ROBOT_TRABADA_MARCA_MIN (135) — se cancela (cancel; a los ROBOT_CANCEL_ESPERA_MIN (3), force-cancel; tope ROBOT_CANCEL_MAX_DIA (3) por día) y recién
+# después se relanza; la vuelta siguiente verifica que la nueva corra y deje marca. Usa el MISMO `actions: write` de abajo.
 # Variables: ROBOT_AVISOS_ON = 'no' lo apaga (también la cadena). ROBOT_ORIGEN_AL_RESUMEN = 'si' manda los incidentes de
 # ORIGEN sólo al resumen (plan §6.1). VIGIA_ESTACIONES_CLAVE, la de siempre.
 # Minutos: ~30 por corrida (casi todo espera; el repo es público). El registro es PÚBLICO: sólo cantidades y claves de fuente.
@@ -64,7 +67,7 @@ jobs:
       - name: Dependencias (postgres, la de estaciones-parseo)
         run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
       - name: Tests del robot (sin red)
-        run: node --test robot-avisos/test/robot.test.mjs
+        run: node --test robot-avisos/test/robot.test.mjs robot-avisos/test/trabada.test.mjs estaciones-privadas/latido.test.mjs
       - name: La copia CIFRADA de la memoria en la caché (la principal está en R2; repo público → la caché no lleva nada legible)
         uses: actions/cache/restore@v4
         with:
@@ -83,6 +86,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VIGIA_ESTACIONES_CLAVE: ${{ vars.VIGIA_ESTACIONES_CLAVE }}
           ROBOT_ORIGEN_AL_RESUMEN: ${{ vars.ROBOT_ORIGEN_AL_RESUMEN }}
+          ROBOT_TRABADA_MIN: ${{ vars.ROBOT_TRABADA_MIN }}              # [fix/robot-trabada] vacías = 70 / 3 / 3
+          ROBOT_TRABADA_MARCA_MIN: ${{ vars.ROBOT_TRABADA_MARCA_MIN }}
+          ROBOT_CANCEL_ESPERA_MIN: ${{ vars.ROBOT_CANCEL_ESPERA_MIN }}
+          ROBOT_CANCEL_MAX_DIA: ${{ vars.ROBOT_CANCEL_MAX_DIA }}
           SECO: ${{ github.event_name == 'workflow_dispatch' && inputs.modo != 'real' && '--seco' || '' }}
         run: node robot-avisos/robot-avisos.mjs evaluar --estado .robot-avisos-estado --salida robot-avisos-eval.json $SECO
       - name: Mandar los mails (la evaluación de arriba, sin leer de nuevo)

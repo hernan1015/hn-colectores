@@ -9,7 +9,7 @@
 //   3. el ARREGLO: cancelar la trabada, relanzar, levantar el freno si el origen ya contesta, relanzar el parseo, rellenar.
 // `juntarHechos` es lo único que lee (con todo inyectado); `diagnosticar` es PURA; `ejecutar` es lo único que actúa.
 import { marcaNueva, marcaPuestaDesde } from '../../estaciones-privadas/cortes.mjs';
-import { PARSEO } from './fuentes.mjs';
+import { PARSEO, TRABADA } from './fuentes.mjs';
 
 const H = 3600e3, MIN = 60e3;
 export const MARGEN_ORIGEN_MIN = 10;     // el origen tiene que estar al menos 10 min adelante de lo nuestro para ser «nuevo»
@@ -27,17 +27,64 @@ export function msDeClaveR2(clave) {
   return t;
 }
 
+/**
+ * [fix/robot-trabada] La última marca `_rondas/<AAAA-MM-DDTHH>.json` (la ronda la escribe AL EMPEZAR cada hora): su `empezo`,
+ * o la hora de la clave + 11 min (el minuto de la ronda) si no se puede leer. Mira el día UTC de hoy y el de ayer.
+ * → ms | null (ninguna marca en 2 días) | undefined (R2 no se pudo leer: NO se decide «trabada» por las marcas).
+ */
+export async function ultimaMarcaRonda(almacen, prefijo, ahoraMs) {
+  try {
+    let clave = null, t = null;
+    for (const d of [new Date(ahoraMs - 24 * H), new Date(ahoraMs)].map((x) => x.toISOString().slice(0, 10))) {
+      for (const k of await almacen.listar(prefijo + d)) {
+        const m = /(\d{4})-(\d{2})-(\d{2})T(\d{2})\.json$/.exec(k);
+        if (!m) continue;
+        const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], 11);
+        if (t == null || ms > t) { t = ms; clave = k; }
+      }
+    }
+    if (clave == null) return null;
+    try { const b = await almacen.leer(clave); const e = b && Date.parse(JSON.parse(b.toString()).empezo); if (Number.isFinite(e)) t = e; } catch { /* queda la hora de la clave */ }
+    return t;
+  } catch { return undefined; }
+}
+
+/** [fix/robot-trabada] El latido de la cadena (estaciones-privadas/latido.mjs): ms | null (no hay: la ronda vieja) | undefined (R2 no se pudo leer). */
+export async function leerLatido(almacen, clave) {
+  try {
+    const b = await almacen.leer(clave);
+    if (!b) return null;
+    try { const t = Date.parse(JSON.parse(b.toString()).t); return Number.isFinite(t) ? t : null; } catch { return null; }
+  } catch { return undefined; }
+}
+
+/**
+ * [fix/robot-trabada] PURA. La señal de vida de la cadena: con latido, el más nuevo de latido y marca, contra trabadaMin; sin
+ * latido (la ronda vieja), la marca contra trabadaMarcaMin (contempla la hora salteada). → { ms, cual, umbralMin } | null
+ * (null = no se pudo leer R2: no se decide nada por la vida).
+ */
+export function senalDeVida(hechos, { trabadaMin = TRABADA.trabadaMin, trabadaMarcaMin = TRABADA.trabadaMarcaMin } = {}) {
+  if (hechos.latidoMs === undefined || hechos.ultimaRondaMs === undefined) return null;
+  if (hechos.latidoMs != null) return { ms: Math.max(hechos.latidoMs, hechos.ultimaRondaMs || 0), cual: 'latido', umbralMin: trabadaMin };
+  return { ms: hechos.ultimaRondaMs, cual: 'marca de ronda', umbralMin: trabadaMarcaMin };
+}
+
 /** Lee lo que hace falta para diagnosticar UNA fuente. Cada parte que falla queda en null (no corta el resto). */
-export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen, repoVisible } = {}) {
+// [fix/robot-trabada] `cache` (el de la vuelta): las redes de la ronda comparten la MISMA lectura de corridas y de marcas, así
+// diagnostican lo mismo ANTES de cualquier arreglo (y la cancelación / el relanzamiento se hacen una vez, ver ejecutar).
+export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen, repoVisible, cache = null } = {}) {
+  const deCache = async (k, f) => { if (!cache) return f(); if (!cache.has(k)) cache.set(k, f()); return cache.get(k); };
   const hechos = { origen: null, corridas: null, pasoFallido: null, token: null, r2UltimoMs: null, marca: undefined };
   if (sondear) { try { hechos.origen = await sondear(fuente.id); } catch { hechos.origen = { estado: 'no-contesta', ultimoMs: null }; } }
   if (actions && fuente.workflow) {
     try {
-      hechos.corridas = await actions.corridas(fuente.workflow);
+      hechos.corridas = await deCache('corridas:' + fuente.workflow, () => actions.corridas(fuente.workflow));
       const ult = hechos.corridas.find((c) => c.status === 'completed');
       if (ult && ult.conclusion === 'failure') hechos.pasoFallido = (await actions.pasoFallido(ult.id)) || '¿?';
     } catch (e) { hechos.corridas = null; hechos.actionsError = (e && e.http) || 'error'; }
   }
+  if (almacen && fuente.marcaRonda) hechos.ultimaRondaMs = await deCache('ronda:' + fuente.marcaRonda, () => ultimaMarcaRonda(almacen, fuente.marcaRonda, ahoraMs));
+  if (almacen && fuente.latido) hechos.latidoMs = await deCache('latido:' + fuente.latido, () => leerLatido(almacen, fuente.latido));
   if (repoVisible && (fuente.tipo === 'granizo' || fuente.tipo === 'radar')) {
     try { hechos.token = (await repoVisible()) ? 'ok' : 'sin-permiso'; } catch (e) { hechos.token = (e && e.http) === 401 || /HTTP 401\b/.test(String(e && e.message)) ? 'vencido' : 'error'; }
   }
@@ -61,7 +108,7 @@ export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen,
  *   acciones: { tipo: 'cancelar', run } · { tipo: 'relanzar', workflow, inputs } · { tipo: 'levantar-marca' } ·
  *             { tipo: 'parseo', horas } · { tipo: 'rellenar', workflow, inputs }
  */
-export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs }) {
+export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs, trabadaMin = TRABADA.trabadaMin, trabadaMarcaMin = TRABADA.trabadaMarcaMin }) {
   const hallazgos = [], acciones = [];
   let queHacer = null;
   const o = hechos.origen || { estado: 'sin-sonda' };
@@ -93,10 +140,18 @@ export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs }) {
     // la que CORRE manda (una en cola detrás de la cadena espera horas a propósito: concurrency)
     const enCurso = cs.find((c) => c.status === 'in_progress') || cs.find((c) => c.status === 'queued' || c.status === 'pending' || c.status === 'waiting');
     const ult = cs.find((c) => c.status === 'completed');
-    if (enCurso && ahoraMs - enCurso.creada > fuente.topeMin * MIN) {
-      hallazgos.push(`La vuelta de ${fuente.workflow} está trabada (en curso hace ${Math.round((ahoraMs - enCurso.creada) / MIN)} min; el tope es ${fuente.topeMin}).`);
-      acciones.push({ tipo: 'cancelar', run: enCurso.id });
-      if (!nosFrena) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs });
+    const viva = enCurso ? Math.round((ahoraMs - enCurso.creada) / MIN) : 0;
+    // [fix/robot-trabada] viva más del umbral y SIN SEÑAL DE VIDA (latido; sin latido, la marca con su umbral largo) en más del
+    // umbral → trabada, aunque no llegue al tope. Sin poder leer R2 no se corta nada por la vida.
+    const vida = fuente.marcaRonda ? senalDeVida(hechos, { trabadaMin, trabadaMarcaMin }) : null;
+    const sinMarca = enCurso && enCurso.status === 'in_progress' && vida
+      && viva > vida.umbralMin && (vida.ms == null || ahoraMs - vida.ms > vida.umbralMin * MIN);
+    if (enCurso && (ahoraMs - enCurso.creada > fuente.topeMin * MIN || sinMarca)) {
+      hallazgos.push(sinMarca && viva <= fuente.topeMin
+        ? `La cadena de ${fuente.workflow} está TRABADA: viva hace ${viva} min, pero sin ${vida.cual} ${vida.ms == null ? 'en dos días' : 'desde hace ' + Math.round((ahoraMs - vida.ms) / MIN) + ' min'} (umbral ${vida.umbralMin}).`
+        : `La vuelta de ${fuente.workflow} está trabada (en curso hace ${viva} min; el tope es ${fuente.topeMin}).`);
+      acciones.push({ tipo: 'cancelar', run: enCurso.id, workflow: fuente.workflow });
+      if (!nosFrena) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs, trasCancelar: enCurso.id });
     } else if (!enCurso) {
       if (ult && ult.conclusion === 'failure') hallazgos.push(`Action fallida: la última corrida de ${fuente.workflow} falló en el paso «${hechos.pasoFallido || '¿?'}».`);
       else if (!ult) hallazgos.push(`${fuente.workflow} no tiene corridas recientes.`);
@@ -136,13 +191,107 @@ export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs }) {
   return { causa, hallazgos, acciones, queHacer };
 }
 
-/** Ejecuta las acciones (cada una por su lado: una que falla no corta las otras). → [{ tipo, ok, error? }] */
-export async function ejecutar(acciones, { actions, almacen, fuente, ahoraMs }) {
+const VIVA = new Set(['in_progress', 'queued', 'pending', 'waiting', 'requested']);
+const EN_COLA = new Set(['queued', 'pending', 'waiting', 'requested']);
+const SONDEO_MS = 15e3;
+const dormirReal = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** El contexto de UNA vuelta, compartido por todos los incidentes (las 7 redes de la ronda comparten la MISMA corrida). */
+export function contextoArreglos({ cancelaciones = {}, ahoraMs, cfg = TRABADA, dormir = dormirReal } = {}) {
+  const limite = ahoraMs - 24 * H, c = {};
+  for (const [w, l] of Object.entries(cancelaciones || {})) { const v = (l || []).filter((x) => Date.parse(x) >= limite); if (v.length) c[w] = v; }
+  return { hechas: new Map(), lecturas: new Map(), cancelaciones: c, cfg: { ...TRABADA, ...cfg }, dormir };
+}
+
+/**
+ * [fix/robot-trabada] CANCELA UNA corrida trabada, con seguros:
+ *   · sólo esa corrida (por id) y sólo si es de ESE workflow y sigue viva (se relee por id antes de tocarla);
+ *   · freno: no más de cfg.maxDia cancelaciones por workflow en 24 h (cuenta cada cancel pedido);
+ *   · cancel común → espera hasta cfg.esperaMin que termine → si sigue viva, force-cancel → espera 2 min más.
+ * → { ok, forzada?, error? ('otro-workflow' | 'freno' | 'sigue-viva' | http) }
+ */
+export async function cancelarTrabada(actions, run, workflow, ctx, ahoraMs) {
+  const c = await actions.corrida(run);
+  if (!c || c.workflow !== workflow) return { ok: false, error: 'otro-workflow' };
+  if (!VIVA.has(c.status)) return { ok: true, ya: 'terminada' };
+  const hechas = ctx.cancelaciones[workflow] || [];
+  if (hechas.length >= ctx.cfg.maxDia) return { ok: false, error: 'freno' };
+  ctx.cancelaciones[workflow] = [...hechas, new Date(ahoraMs).toISOString()];
+  await actions.cancelar(run);
+  const esperar = async (vueltas) => {
+    for (let k = 0; k < vueltas; k++) { await ctx.dormir(SONDEO_MS); const s = await actions.corrida(run); if (s && !VIVA.has(s.status)) return true; }
+    return false;
+  };
+  if (await esperar(Math.max(1, Math.ceil(ctx.cfg.esperaMin * 60e3 / SONDEO_MS)))) return { ok: true, forzada: false };
+  if (!actions.forzarCancelacion) return { ok: false, error: 'sigue-viva' };
+  await actions.forzarCancelacion(run);
+  if (await esperar(8)) return { ok: true, forzada: true };
+  return { ok: false, forzada: true, error: 'sigue-viva' };
+}
+
+/**
+ * [fix/robot-trabada] Relanza (o no) y dice si la corrida que queda ARRANCÓ. Un relanzamiento que queda en cola
+ * (queued/pending/waiting) detrás de una corrida viva NO es un arreglo: `encolada: true`, y la vuelta siguiente lo verifica.
+ *   · trasCancelar: si la trabada no se pudo cancelar, NO se relanza (quedaría en cola detrás de ella);
+ *   · si ya hay otra corrida viva del workflow (el cron en cola, o el «Relanzar la cadena» que la cancelada larga sola con
+ *     always()), no se manda otra: se sigue ésa.
+ */
+export async function relanzarYVer(actions, a, ctx) {
+  if (a.trasCancelar != null) {
+    const c = ctx.hechas.get('cancelar:' + a.trasCancelar);
+    if (!c || !c.ok) return { ok: false, error: 'trabada-sigue' };
+  }
+  const vivas = async () => (await actions.corridas(a.workflow)).filter((c) => c.id !== a.trasCancelar && VIVA.has(c.status));
+  let otras = await vivas(), mandada = false;
+  if (!otras.length) { await actions.relanzar(a.workflow, a.inputs || {}); mandada = true; await ctx.dormir(SONDEO_MS); otras = await vivas(); }
+  const corre = otras.find((c) => c.status === 'in_progress');
+  const sigue = corre || otras[0] || null;
+  return { ok: true, mandada, run: sigue ? sigue.id : null, encolada: !corre };
+}
+
+/**
+ * [fix/robot-trabada] PURA. La vuelta siguiente a un relanzamiento: ¿la corrida nueva corre y la ronda dejó marca?
+ * v = { workflow, desde (iso), run (la que quedó, id | null), trabada (id | null), marca (bool) }. → { ok: true | false | null, motivo }
+ * null = no se pudo mirar (sin corridas): no se escala por eso.
+ */
+export function verificarArreglo(v, hechos, { ahoraMs, trabadaMin = TRABADA.trabadaMin, trabadaMarcaMin = TRABADA.trabadaMarcaMin } = {}) {
+  const cs = hechos.corridas;
+  if (!cs) return { ok: null, motivo: 'no se pudieron leer las corridas para verificar el relanzamiento' };
+  if (v.trabada != null && cs.some((c) => c.id === v.trabada && VIVA.has(c.status)))
+    return { ok: false, motivo: `la corrida trabada de ${v.workflow} SIGUE VIVA: el relanzamiento quedó en cola detrás de ella` };
+  const otras = cs.filter((c) => c.id !== v.trabada);
+  const corre = otras.find((c) => c.status === 'in_progress');
+  const desde = Date.parse(v.desde);
+  if (!corre) {
+    if (otras.some((c) => EN_COLA.has(c.status))) return { ok: false, motivo: `la corrida nueva de ${v.workflow} sigue EN COLA (queued/pending), no arrancó` };
+    // la cadena larga (marca) tiene que estar VIVA; una Action corta pudo correr y terminar entre vuelta y vuelta: eso es que
+    // arrancó (si terminó mal, el diagnóstico de esta vuelta lo dice como «Action fallida»)
+    const corrio = otras.find((c) => c.status === 'completed' && (v.run != null ? c.id === v.run : c.creada >= desde - 2 * MIN));
+    if (v.marca || !corrio) return { ok: false, motivo: `no hay ninguna corrida de ${v.workflow} corriendo después del relanzamiento` };
+    return { ok: true, motivo: `la corrida nueva de ${v.workflow} arrancó y terminó (${corrio.conclusion})` };
+  }
+  const vida = v.marca ? senalDeVida(hechos, { trabadaMin, trabadaMarcaMin }) : null;
+  if (vida) {
+    const m = vida.ms;
+    if (m == null || (m < desde - 2 * MIN && ahoraMs - m > vida.umbralMin * MIN))
+      return { ok: false, motivo: `la corrida nueva de ${v.workflow} está viva pero no dio señal de vida (${vida.cual}: ${m == null ? 'ninguna' : 'hace ' + Math.round((ahoraMs - m) / MIN) + ' min'})` };
+  }
+  return { ok: true, motivo: `la corrida nueva de ${v.workflow} corre${v.marca ? (vida ? ` y da señal de vida (${vida.cual})` : ' (la señal de vida no se pudo leer)') : ''}` };
+}
+
+/** Ejecuta las acciones (cada una por su lado: una que falla no corta las otras). → [{ tipo, ok, error?, encolada?, … }]
+ *  `ctx` (contextoArreglos) es de la VUELTA: la misma acción pedida por varios incidentes se hace UNA vez (`compartida`). */
+export async function ejecutar(acciones, { actions, almacen, fuente, ahoraMs, ctx = contextoArreglos({ ahoraMs }) }) {
   const out = [];
   for (const a of acciones) {
+    const clave = a.tipo === 'cancelar' ? 'cancelar:' + a.run : a.tipo === 'relanzar' || a.tipo === 'rellenar' ? `${a.tipo}:${a.workflow}:${JSON.stringify(a.inputs || {})}`
+      : a.tipo === 'parseo' ? 'parseo' : null;
+    if (clave && ctx.hechas.has(clave)) { out.push({ ...ctx.hechas.get(clave), compartida: true }); continue; }
+    let r;
     try {
-      if (a.tipo === 'cancelar') await actions.cancelar(a.run);
-      else if (a.tipo === 'relanzar' || a.tipo === 'rellenar') await actions.relanzar(a.workflow, a.inputs || {});
+      if (a.tipo === 'cancelar') r = { tipo: a.tipo, run: a.run, ...(await cancelarTrabada(actions, a.run, a.workflow || fuente.workflow, ctx, ahoraMs)) };
+      else if (a.tipo === 'relanzar') r = { tipo: a.tipo, ...(await relanzarYVer(actions, a, ctx)) };
+      else if (a.tipo === 'rellenar') await actions.relanzar(a.workflow, a.inputs || {});
       else if (a.tipo === 'parseo') await actions.relanzar(PARSEO.workflow, { modo: 'real', horas: String(a.horas) });
       else if (a.tipo === 'levantar-marca') {
         const k = fuente.r2 + '_cortes.json';
@@ -151,13 +300,15 @@ export async function ejecutar(acciones, { actions, almacen, fuente, ahoraMs }) 
         const { marca, escribir } = marcaNueva(prev, 'ok', new Date(ahoraMs).toISOString());
         if (escribir) await almacen.escribir(k, JSON.stringify({ ...marca, levantada_por: 'robot-avisos' }));
       } else throw new Error('acción desconocida');
-      out.push({ tipo: a.tipo, ok: true });
-    } catch (e) { out.push({ tipo: a.tipo, ok: false, error: String((e && (e.http || e.message)) || 'error').slice(0, 40) }); }
+      if (!r) r = { tipo: a.tipo, ok: true };
+    } catch (e) { r = { tipo: a.tipo, ok: false, error: String((e && (e.http || e.message)) || 'error').slice(0, 40) }; }
+    if (clave) ctx.hechas.set(clave, r);
+    out.push(r);
   }
   return out;
 }
 
 export const TEXTO_ACCION = {
-  cancelar: 'cancelé la vuelta trabada', relanzar: 'relancé la Action', 'levantar-marca': 'levanté el freno de cortes',
+  cancelar: 'cancelé la vuelta trabada', relanzar: 'relancé la Action', verificar: 'verifiqué el relanzamiento', 'levantar-marca': 'levanté el freno de cortes',
   parseo: 'relancé el parseo (R2 → base)', rellenar: 'pedí el relleno de lo que faltó',
 };

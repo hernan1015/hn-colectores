@@ -33,17 +33,54 @@ export function lecturas(ahora, cambios = {}) {
   return { estaciones: { base: 'ok', r2: 'ok', porRed }, granizo, radar };
 }
 
-/** Actions falso: anota cada llamada. `corridas` = { workflow: [corridas] }. */
-export function actionsFalso({ corridas = {}, paso = 'Rondas', falla = false } = {}) {
+/**
+ * Actions falso: anota cada llamada. `corridas` = { workflow: [corridas] } (la más nueva primero).
+ * [fix/robot-trabada] Las corridas son MUTABLES: cancelar / forzar la terminan (y la primera en cola del workflow arranca,
+ * como la concurrency de GitHub). `cancela`: 'si' (el cancel común la suelta) | 'forzada' (sólo force-cancel) | 'no' (runner
+ * colgado: nada la suelta). Lo relanzado: con `persistente`, queda en la lista (en cola si hay una viva, o `nuevaEnCola`);
+ * sin `persistente` (los tests viejos), se ve UNA vez corriendo y después queda terminada EN ROJO (el arreglo no alcanzó).
+ * `dormir`: el sondeo del cancel no espera de verdad.
+ */
+export function actionsFalso({ corridas = {}, paso = 'Rondas', falla = false, cancela = 'si', persistente = false, nuevaEnCola = false, ahora = AHORA } = {}) {
   const llamadas = [];
+  const runs = {};
+  for (const [w, l] of Object.entries(corridas)) runs[w] = l.map((c) => ({ ...c, workflow: w }));
+  let sig = 1000, efimera = null;
+  const buscar = (id) => { for (const l of Object.values(runs)) { const c = l.find((x) => x.id === id); if (c) return c; } return null; };
+  const terminar = (c) => {
+    c.status = 'completed'; c.conclusion = 'cancelled';
+    const l = runs[c.workflow];
+    if (l.some((x) => x.status === 'in_progress')) return;
+    const cola = l.filter((x) => x.status === 'queued' || x.status === 'pending').sort((a, b) => a.creada - b.creada);
+    if (cola[0]) { cola[0].status = 'in_progress'; cola[0].creada = ahora; }   // run_started_at: cuando arranca
+  };
   return {
-    llamadas,
-    async corridas(w) { llamadas.push(['corridas', w]); return corridas[w] || []; },
+    llamadas, runs,
+    async corridas(w) {
+      llamadas.push(['corridas', w]);
+      const l = (runs[w] || []).map((c) => ({ ...c }));
+      if (efimera && efimera.workflow === w) { l.unshift({ ...efimera }); (runs[w] = runs[w] || []).unshift({ ...efimera, status: 'completed', conclusion: 'failure' }); efimera = null; }
+      return l;
+    },
+    async corrida(id) { llamadas.push(['corrida', id]); const c = buscar(id); return c ? { ...c } : null; },
     async pasoFallido(id) { llamadas.push(['paso', id]); return paso; },
-    async relanzar(w, inputs) { llamadas.push(['relanzar', w, inputs]); if (falla) throw Object.assign(new Error('x'), { http: 403 }); return true; },
-    async cancelar(id) { llamadas.push(['cancelar', id]); return true; },
+    async relanzar(w, inputs) {
+      llamadas.push(['relanzar', w, inputs]);
+      if (falla) throw Object.assign(new Error('x'), { http: 403 });
+      const l = (runs[w] = runs[w] || []);
+      const viva = l.some((x) => x.status === 'in_progress');
+      const nueva = { id: sig++, status: persistente && (viva || nuevaEnCola) ? 'queued' : 'in_progress', conclusion: null, event: 'workflow_dispatch', creada: ahora, actualizada: ahora, workflow: w };
+      if (persistente) l.unshift(nueva); else efimera = nueva;
+      return true;
+    },
+    async cancelar(id) { llamadas.push(['cancelar', id]); const c = buscar(id); if (c && cancela === 'si') terminar(c); return true; },
+    async forzarCancelacion(id) { llamadas.push(['forzar', id]); const c = buscar(id); if (c && cancela !== 'no') terminar(c); return true; },
+    async dormir() {},
   };
 }
+
+/** [fix/robot-trabada] La marca de ronda que la ronda deja al EMPEZAR cada hora (estaciones-internas/_rondas/<AAAA-MM-DDTHH>.json). */
+export const marcaRonda = (ms) => ({ [`estaciones-internas/_rondas/${new Date(ms).toISOString().slice(0, 13)}.json`]: JSON.stringify({ empezo: new Date(ms).toISOString() }) });
 
 /** R2 falso en memoria. */
 export function almacenFalso(objetos = {}) {

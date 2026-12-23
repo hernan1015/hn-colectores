@@ -15,6 +15,7 @@ import { estadoMarca, marcaNueva, claseError, errorHttp } from './cortes.mjs';
 import { pedidosEntreRios } from './entrerios.mjs';
 import { tocaHelada, UN_PEDIDO } from './heladas.mjs';
 import { pedidosLluviaDiaria } from './ina-diaria.mjs';
+import { latidor, horaHecha } from './latido.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const UA = 'hn-colector/1.0';
@@ -35,6 +36,8 @@ function enArgentina(lat, lon) {
 }
 
 const r2 = almacenR2({ cuenta: process.env.R2_ACCOUNT_ID, clave: process.env.R2_ACCESS_KEY_ID, secreto: process.env.R2_SECRET_ACCESS_KEY, deposito: process.env.R2_BUCKET });
+// [fix/robot-trabada] el latido de la cadena (latido.mjs): el robot de avisos lo mira para saber si está viva.
+const latir = latidor((k, c) => r2.escribir(k, c));
 const esCorte = (r) => r.status === 403 || r.status === 429 || r.status >= 500 || !(r.headers.get('content-type') || '').includes('json');
 
 // [21/12] La marca de cortes vence sola (cortes.mjs): con la marca puesta, cada PRUEBA_CADA_H se pide de nuevo; como el
@@ -103,6 +106,7 @@ async function weatherlink() {
      (ver respuesta.mjs: las 3 rondas del 27/11 se cortaron siempre en la lectura 165) */
   const cuenta = contador();
   for (const s of activas) {
+    await latir('weatherlink');
     if (Date.now() - t0 > TOPE_MS) break;
     if (Date.now() - tanda0 > TANDA_MS) { await dormir(PAUSA_MS); tanda0 = Date.now(); }
     try {
@@ -170,6 +174,7 @@ async function redes(soloUnPedido = false) {
       const pedir = async (lst) => {
         let tanda0 = Date.now();
         for (const [nombre, url] of lst) {
+          await latir(red.id);
           if (Date.now() - t0 > TOPE_MS) break;
           if (Date.now() - tanda0 > TANDA_MS) { await dormir(PAUSA_MS); tanda0 = Date.now(); }
           const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(90000) });
@@ -196,6 +201,7 @@ async function redes(soloUnPedido = false) {
 // llave (heladas.mjs). Sin la marca de la hora (no cuenta como la ronda horaria) y fuera de temporada no pide nada.
 if (process.argv.includes('--helada')) {
   const g = tocaHelada(ahora, process.env);
+  await latir('helada', true);   // [fix/robot-trabada] cada 10 min entre rondas, aunque esté fuera de temporada
   if (!g.toca) { console.log(JSON.stringify({ helada: 'no_toca', motivo: g.motivo })); process.exit(0); }
   await redes(true);
   resumen.minutos = Math.round((Date.now() - t0) / 60000);
@@ -205,11 +211,16 @@ if (process.argv.includes('--helada')) {
 
 // Una ronda por hora UTC: si esta hora ya se hizo (otra corrida de la cadena o el cron de respaldo), no se repite.
 const kHecha = `${PREF}_rondas/${ahora.toISOString().slice(0, 13)}.json`;
-if (await r2.leer(kHecha)) { console.log(JSON.stringify({ ya_hecha: ahora.toISOString().slice(0, 13) })); process.exit(0); }
+// [fix/robot-trabada] hecha = la marca tiene el resumen del final; una marca sin resumen es una ronda interrumpida: se rehace.
+const previa = await r2.leer(kHecha);
+if (horaHecha(previa)) { await latir('ya_hecha', true); console.log(JSON.stringify({ ya_hecha: ahora.toISOString().slice(0, 13) })); process.exit(0); }
+if (previa) resumen.rehecha = true;
 await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString() }));
+await latir('empieza', true);
 await weathercloud();
 await redes();
 await weatherlink();
 resumen.minutos = Math.round((Date.now() - t0) / 60000);
 await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), resumen }));
+await latir('termina', true);
 console.log(JSON.stringify(resumen));
