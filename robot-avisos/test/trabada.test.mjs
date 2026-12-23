@@ -313,3 +313,48 @@ test('n3 · 4: una escritura del latido que no termina nunca no frena la ronda (
   assert.equal(cuerpo.run, '51198782917');
   assert.equal(cuerpo.intento, '1');
 });
+
+// ── [n3 v3 de Codex sobre dc14b69]
+test('n3 v3 · 1: se sigue A, A late y termina, arranca B → el latido de A NO acredita a B', () => {
+  const v = { workflow: WF, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
+  const cs = [{ id: 10, status: 'in_progress', creada: T0 + 20 * MIN }, { id: 9, status: 'completed', conclusion: 'cancelled', creada: T0 }];
+  const r = verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 + MIN, marcaRun: '9', latidoMs: T0 + 15 * MIN, latidoRun: '9' }, { ahoraMs: T0 + 30 * MIN });
+  assert.equal(r.ok, false);
+  // y sin id seguido: se verifica la primera nueva (B), no cualquier viva con la señal de otra
+  const r2 = verificarArreglo({ ...v, run: null }, { corridas: [{ id: 10, status: 'in_progress', creada: T0 + 20 * MIN }], ultimaRondaMs: T0 + MIN, marcaRun: '9', latidoMs: T0 + 15 * MIN, latidoRun: '9' }, { ahoraMs: T0 + 30 * MIN });
+  assert.equal(r2.ok, false);
+  // sin id seguido y la única viva es ANTERIOR a la decisión: no se la toma como «la nueva»
+  assert.equal(verificarArreglo({ ...v, run: null }, { corridas: [{ id: 8, status: 'in_progress', creada: T0 - 40 * MIN }], ultimaRondaMs: T0 + MIN, marcaRun: '8', latidoMs: T0 + 15 * MIN, latidoRun: '8' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  // la seguida (A) terminó BIEN con señal propia posterior: eso verifica A (no se mira a B)
+  const r3 = verificarArreglo(v, { corridas: [{ id: 10, status: 'in_progress', creada: T0 + 20 * MIN }, { id: 9, status: 'completed', conclusion: 'success', creada: T0 }], ultimaRondaMs: T0 + MIN, marcaRun: '9', latidoMs: T0 + 15 * MIN, latidoRun: '9' }, { ahoraMs: T0 + 30 * MIN });
+  assert.equal(r3.ok, true);
+  assert.match(r3.motivo, /terminó bien/);
+});
+
+test('n3 v3 · 2: la señal tiene que ser ESTRICTAMENTE posterior a la decisión y del MISMO intento', () => {
+  const v = { workflow: WF, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
+  const cs = [{ id: 9, status: 'in_progress', creada: T0 - 20 * MIN, intento: 1 }];
+  // la que ya estaba viva y se decidió seguir: su latido de 1 min ANTES de la decisión no la acredita
+  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 - MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false, 'igual a la decisión tampoco');
+  // re-run (intento 2) con la señal del intento 1, aunque sea posterior: no
+  const cs2 = [{ id: 9, status: 'in_progress', creada: T0 - 20 * MIN, intento: 2 }];
+  assert.equal(verificarArreglo(v, { corridas: cs2, ultimaRondaMs: T0 + MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  // marca de la misma corrida e intento 1 min ANTES de la decisión, sin latido: no
+  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - MIN, marcaRun: '9', marcaIntento: '1', latidoMs: null }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  // señal posterior del mismo run pero SIN intento anotado, con la corrida en el intento 2: no
+  assert.equal(verificarArreglo(v, { corridas: cs2, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: null }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  // la del intento 2, posterior: sí (por latido y por marca)
+  assert.equal(verificarArreglo(v, { corridas: cs2, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: '2' }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+  assert.equal(verificarArreglo(v, { corridas: cs2, ultimaRondaMs: T0 + MIN, marcaRun: '9', marcaIntento: '2', latidoMs: null }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+});
+
+test('n3 v3 · 3: una Action corta que terminó con failure NO verifica (y no cuenta como arreglo)', () => {
+  const v = { workflow: 'parseo.yml', desde: new Date(T0).toISOString(), run: 77, trabada: null, marca: false };
+  const r = verificarArreglo(v, { corridas: [{ id: 77, status: 'completed', conclusion: 'failure', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /failure/);
+  assert.equal(verificarArreglo(v, { corridas: [{ id: 77, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+  // la cadena (con marca) terminada con failure, aunque haya dejado señal propia: tampoco
+  assert.equal(verificarArreglo({ ...v, workflow: WF, marca: true }, { corridas: [{ id: 77, status: 'completed', conclusion: 'failure', creada: T0 + MIN }], ultimaRondaMs: T0 + 2 * MIN, marcaRun: '77', latidoMs: T0 + 3 * MIN, latidoRun: '77' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+});

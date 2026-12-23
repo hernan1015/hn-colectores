@@ -56,3 +56,17 @@ test('[n3] latido: una escritura que cuelga devuelve false al tope', async () =>
   const latir = latidor(() => new Promise(() => {}), { topeMs: 20 });
   assert.equal(await latir('x', true), false);
 });
+
+test('[n3 v3] latido: con una escritura colgada en vuelo no se manda otra (la tardía no pisa una más nueva) hasta cadaMs', async () => {
+  let t = 0, llamadas = 0;
+  const latir = latidor(() => { llamadas++; return new Promise(() => {}); }, { topeMs: 10, cadaMs: 1000, reloj: () => t });
+  assert.equal(await latir('a', true), false);
+  t = 500;
+  assert.equal(await latir('b', true), false);
+  assert.equal(llamadas, 1, 'no manda otra mientras la colgada sigue en vuelo');
+  t = 1600;
+  await latir('c', true);
+  assert.equal(llamadas, 2, 'pasado cadaMs vuelve a probar');
+  // la marca guarda también el intento
+  assert.equal((RONDA.match(/run: corrida\.run, intento: corrida\.intento/g) || []).length, 2);
+});

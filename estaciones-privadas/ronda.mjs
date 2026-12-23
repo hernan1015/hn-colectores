@@ -216,12 +216,12 @@ const kHecha = `${PREF}_rondas/${ahora.toISOString().slice(0, 13)}.json`;
 const previa = await r2.leer(kHecha);
 if (horaHecha(previa)) { await latir('ya_hecha', true); console.log(JSON.stringify({ ya_hecha: ahora.toISOString().slice(0, 13) })); process.exit(0); }
 if (previa) resumen.rehecha = true;
-await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), run: corrida.run }));
+await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), run: corrida.run, intento: corrida.intento }));
 await latir('empieza', true);
 await weathercloud();
 await redes();
 await weatherlink();
 resumen.minutos = Math.round((Date.now() - t0) / 60000);
-await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), run: corrida.run, resumen }));
+await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), run: corrida.run, intento: corrida.intento, resumen }));
 await latir('termina', true);
 console.log(JSON.stringify(resumen));

@@ -45,7 +45,7 @@ export async function ultimaMarcaRonda(almacen, prefijo, ahoraMs, alCorrer = () 
       }
     }
     if (clave == null) return null;
-    try { const b = await almacen.leer(clave); const j = b && JSON.parse(b.toString()); const e = j && Date.parse(j.empezo); if (Number.isFinite(e)) t = e; if (j && j.run != null) alCorrer(String(j.run)); } catch { /* queda la hora de la clave */ }
+    try { const b = await almacen.leer(clave); const j = b && JSON.parse(b.toString()); const e = j && Date.parse(j.empezo); if (Number.isFinite(e)) t = e; if (j && j.run != null) alCorrer(String(j.run), j.intento != null ? String(j.intento) : null); } catch { /* queda la hora de la clave */ }
     return t;
   } catch { return undefined; }
 }
@@ -89,8 +89,8 @@ export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen,
     } catch (e) { hechos.corridas = null; hechos.actionsError = (e && e.http) || 'error'; }
   }
   if (almacen && fuente.marcaRonda) {
-    const m = await deCache('ronda:' + fuente.marcaRonda, async () => { let run = null; const ms = await ultimaMarcaRonda(almacen, fuente.marcaRonda, ahoraMs, (r) => { run = r; }); return { ms, run }; });
-    hechos.ultimaRondaMs = m.ms; hechos.marcaRun = m.run;
+    const m = await deCache('ronda:' + fuente.marcaRonda, async () => { let run = null, intento = null; const ms = await ultimaMarcaRonda(almacen, fuente.marcaRonda, ahoraMs, (r, n) => { run = r; intento = n; }); return { ms, run, intento }; });
+    hechos.ultimaRondaMs = m.ms; hechos.marcaRun = m.run; hechos.marcaIntento = m.intento;
   }
   if (almacen && fuente.latido) {
     const l = await deCache('latido:' + fuente.latido, () => leerLatido(almacen, fuente.latido));
@@ -257,7 +257,7 @@ export async function relanzarYVer(actions, a, ctx) {
   if (!otras.length) { await actions.relanzar(a.workflow, a.inputs || {}); mandada = true; await ctx.dormir(SONDEO_MS); otras = await vivas(); }
   const corre = otras.find((c) => c.status === 'in_progress');
   const sigue = corre || otras[0] || null;
-  return { ok: true, mandada, run: sigue ? sigue.id : null, encolada: !corre };
+  return { ok: true, mandada, run: sigue ? sigue.id : null, intento: sigue ? sigue.intento ?? null : null, encolada: !corre };
 }
 
 /**
@@ -270,27 +270,31 @@ export function verificarArreglo(v, hechos, { ahoraMs, trabadaMin = TRABADA.trab
   if (!cs) return { ok: null, motivo: 'no se pudieron leer las corridas para verificar el relanzamiento' };
   if (v.trabada != null && cs.some((c) => c.id === v.trabada && VIVA.has(c.status)))
     return { ok: false, motivo: `la corrida trabada de ${v.workflow} SIGUE VIVA: el relanzamiento quedó en cola detrás de ella` };
-  const otras = cs.filter((c) => c.id !== v.trabada);
-  const corre = otras.find((c) => c.status === 'in_progress');
   const desde = Date.parse(v.desde);
-  if (!corre) {
-    if (otras.some((c) => EN_COLA.has(c.status))) return { ok: false, motivo: `la corrida nueva de ${v.workflow} sigue EN COLA (queued/pending), no arrancó` };
-    // la cadena larga (marca) tiene que estar VIVA; una Action corta pudo correr y terminar entre vuelta y vuelta: eso es que
-    // arrancó (si terminó mal, el diagnóstico de esta vuelta lo dice como «Action fallida»)
-    const corrio = otras.find((c) => c.status === 'completed' && (v.run != null ? c.id === v.run : c.creada >= desde - 2 * MIN));
-    if (v.marca || !corrio) return { ok: false, motivo: `no hay ninguna corrida de ${v.workflow} corriendo después del relanzamiento` };
-    return { ok: true, motivo: `la corrida nueva de ${v.workflow} arrancó y terminó (${corrio.conclusion})` };
+  // [n3 v3 · 1] se verifica UNA corrida: la que se siguió (v.run); sin id, la primera creada DESPUÉS de la decisión. El estado y
+  // la señal son de esa misma corrida (y de su intento): el latido de A no acredita a B.
+  const seg = v.run != null ? cs.find((c) => String(c.id) === String(v.run))
+    : cs.filter((c) => c.id !== v.trabada && c.creada >= desde).sort((a, b) => a.creada - b.creada)[0];
+  if (!seg) {
+    if (v.run != null) return { ok: null, motivo: `la corrida que se sigue de ${v.workflow} no aparece en la lista` };
+    if (cs.some((c) => c.id !== v.trabada && EN_COLA.has(c.status))) return { ok: false, motivo: `la corrida nueva de ${v.workflow} sigue EN COLA (queued/pending), no arrancó` };
+    return { ok: false, motivo: `no hay ninguna corrida de ${v.workflow} después del relanzamiento` };
   }
-  if (!v.marca) return { ok: true, motivo: `la corrida nueva de ${v.workflow} corre` };
+  if (EN_COLA.has(seg.status)) return { ok: false, motivo: `la corrida nueva de ${v.workflow} sigue EN COLA (queued/pending), no arrancó` };
+  // [n3 v3 · 3] terminada: sólo con success verifica algo
+  if (seg.status === 'completed' && seg.conclusion !== 'success')
+    return { ok: false, motivo: `la corrida nueva de ${v.workflow} terminó con ${seg.conclusion || 'sin conclusión'}` };
+  if (!v.marca) return { ok: true, motivo: `la corrida nueva de ${v.workflow} ${seg.status === 'completed' ? 'terminó bien' : 'corre'}` };
   // [n3 · 1] sin poder leer la señal: INDETERMINADO (ni ok ni verificado); la vuelta siguiente reintenta.
   if (hechos.latidoMs === undefined || hechos.ultimaRondaMs === undefined) return { ok: null, motivo: 'la señal de vida de la ronda no se pudo leer (R2)' };
-  // [n3 · 3] la señal tiene que ser POSTERIOR al relanzamiento y DE LA CORRIDA NUEVA (por run_id): ni una marca previa ni una
-  // de la cancelada la acreditan.
-  const nueva = v.run != null ? String(v.run) : String(corre.id);
-  const propia = (hechos.latidoMs != null && String(hechos.latidoRun) === nueva && hechos.latidoMs >= desde - 2 * MIN)
-    || (hechos.ultimaRondaMs != null && String(hechos.marcaRun) === nueva && hechos.ultimaRondaMs >= desde - 2 * MIN);
-  if (propia) return { ok: true, motivo: `la corrida nueva de ${v.workflow} corre y dio señal de vida propia después del relanzamiento` };
+  // [n3 v3 · 1 y 2] la señal: de ESA corrida y de su intento, y ESTRICTAMENTE posterior a la decisión (sin tolerancia)
+  const run = String(seg.id), intento = seg.intento != null ? String(seg.intento) : null;
+  const deEsa = (r, n) => r != null && String(r) === run && (intento == null || (n != null && String(n) === intento));
+  const propia = (hechos.latidoMs != null && deEsa(hechos.latidoRun, hechos.latidoIntento) && hechos.latidoMs > desde)
+    || (hechos.ultimaRondaMs != null && deEsa(hechos.marcaRun, hechos.marcaIntento) && hechos.ultimaRondaMs > desde);
+  if (propia) return { ok: true, motivo: `la corrida nueva de ${v.workflow} ${seg.status === 'completed' ? 'terminó bien' : 'corre'} y dio señal de vida propia después del relanzamiento` };
   if (hechos.latidoRun == null && hechos.marcaRun == null) return { ok: null, motivo: 'la ronda no anota de qué corrida es su señal (la ronda de antes del latido)' };
+  if (seg.status === 'completed') return { ok: false, motivo: `la corrida nueva de ${v.workflow} terminó sin dar señal de vida propia` };
   return { ok: false, motivo: `la corrida nueva de ${v.workflow} está viva pero no dio señal de vida propia después del relanzamiento` };
 }
 

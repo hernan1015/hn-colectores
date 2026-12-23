@@ -154,7 +154,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
         i.intentos++;
         i.acciones.push(...hizo.map((a) => ({ ...a, cuando: iso })));
         const rel = hizo.find((a) => a.tipo === 'relanzar' && a.ok);
-        if (rel) i.verificar = { workflow: fuente.workflow, desde: iso, run: rel.run ?? null, trabada: (d.acciones.find((a) => a.tipo === 'cancelar') || {}).run ?? null, marca: !!fuente.marcaRonda };
+        if (rel) i.verificar = { workflow: fuente.workflow, desde: iso, run: rel.run ?? null, intento: rel.intento ?? null, trabada: (d.acciones.find((a) => a.tipo === 'cancelar') || {}).run ?? null, marca: !!fuente.marcaRonda };
         const can = hizo.find((a) => a.tipo === 'cancelar' && !a.ok);
         if (can) i.urgente = can.error === 'freno'
           ? `freno: ya cancelé ${ctx.cfg.maxDia} corrida(s) de ${fuente.workflow} en 24 h; no cancelo más y la cadena sigue trabada`

@@ -501,3 +501,15 @@ test('sondas: 4 s entre pedidos (el radar prueba hasta 3 turnos y corta en el pr
   assert.equal(r.estado, 'ok');
   assert.ok(urls.slice(2).every(([, m]) => m === 'HEAD'));
 });
+
+test('[n3 v3] arreglo VERIFICADO (la Action corre) que no alcanza: igual hay UN mail en la vuelta siguiente (no espera dos veces)', async () => {
+  const act = actionsFalso({ corridas: { 'colector.yml': [terminada(AHORA, { conclusion: 'failure' })] }, paso: 'Colectar', persistente: true });
+  const deps = { sondear: sondasFalsas({ radar: { estado: 'ok', ultimoMs: AHORA - 10 * MIN } }), actions: act, almacen: almacenFalso(), repoVisible: async () => true };
+  const viejo = { radar: { lineas: ['RMA1/20261222100000'] } };
+  const v1 = await correr({ lecturas: lecturas(AHORA, viejo), deps });
+  assert.deepEqual(v1.mails, []);
+  const t2 = AHORA + 30 * MIN;
+  const v2 = await evaluarAhora({ lecturas: lecturas(t2, viejo), estadoPrev: v1.estadoSiSale, ahoraMs: t2, deps });
+  assert.equal(v2.estadoSiNoSale.incidentes['fuente:radar'].verificado, true);
+  assert.deepEqual(tipos(v2), ['inmediato']);
+});

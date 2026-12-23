@@ -21,16 +21,19 @@ export const corridaDeEntorno = (env = {}) => ({ run: env.GITHUB_RUN_ID ? String
 /** → latir(fase, forzar = false): escribe el latido { t, fase, run, intento } si pasaron cadaMs desde el último (o si
  *  forzar). Nunca tira y nunca espera más de topeMs (la escritura que cuelga sigue sola; la ronda no la espera). */
 export function latidor(escribir, { cadaMs = LATIDO_CADA_MS, reloj = Date.now, corrida = { run: null, intento: null }, topeMs = LATIDO_TOPE_MS } = {}) {
-  let ult = -Infinity;
+  let ult = -Infinity, colgadaDesde = null;
   return async (fase, forzar = false) => {
     const t = reloj();
     if (!forzar && t - ult < cadaMs) return false;
+    // [n3 v3] una escritura que pasó el tope sigue en vuelo: no se manda otra (la tardía pisaría a la nueva) hasta cadaMs
+    if (colgadaDesde != null && t - colgadaDesde < cadaMs) return false;
     ult = t;
     let reloj10;
     const tope = new Promise((r) => { reloj10 = setTimeout(() => r(false), topeMs); if (reloj10.unref) reloj10.unref(); });
     const cuerpo = JSON.stringify({ t: new Date(t).toISOString(), fase: String(fase).slice(0, 20), run: corrida.run, intento: corrida.intento });
-    const escrito = (async () => { try { await escribir(CLAVE_LATIDO, cuerpo); return true; } catch { return false; } })();
-    try { return await Promise.race([escrito, tope]); } finally { clearTimeout(reloj10); }
+    let termino = false;
+    const escrito = (async () => { try { await escribir(CLAVE_LATIDO, cuerpo); return true; } catch { return false; } finally { termino = true; if (colgadaDesde === t) colgadaDesde = null; } })();
+    try { const r = await Promise.race([escrito, tope]); if (!termino) colgadaDesde = t; return r; } finally { clearTimeout(reloj10); }
   };
 }
 
