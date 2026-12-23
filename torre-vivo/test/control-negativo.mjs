@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -61,6 +61,12 @@ const MUTANTES = [
   ['v2 #38-2 · callada sin no evaluadas', 'torre-vivo/lib/fallas.mjs', "noEvaluadas: CODIGOS.filter((c) => c !== 'callada' && c !== 'perdida-datos')", "noEvaluadas: [].filter((c) => c)", RAPIDOS],
   ['v2 #38-2 · callada dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', 'const estaCallada = callada || !!fCallada;', 'const estaCallada = false;', RAPIDOS],
   ['v2 OBS · token sin verificación', 'torre-vivo/lib/credenciales.mjs', 'if (!m || verificacion(m[1]) !== m[2]) return false;', 'if (!m) return false;', RAPIDOS],
+  // revisión n3 v3 de Codex
+  ['v3 #37-1 · el analizador cierra con un solo valor', 'torre-vivo/lib/fallas.mjs', "].filter((c) => validas(u2, c) < 3);", "].filter((c) => validas(u2, c) < 1);", RAPIDOS],
+  ['v3 #37-2 · la ronda ciega borra la abierta', 'torre-vivo/robot-torres.mjs', 'const siguen = antes.filter((c) => !x.evaluadas.includes(c));', 'const siguen = [];', RAPIDOS],
+  ['v3 #37-3 · QC sobre las recibidas', 'torre-vivo/lib/qc.mjs', 'const n = Math.max(out.length, esperadas) || 1;', 'const n = out.length || 1;', RAPIDOS],
+  ['v3 #38 · noEvaluadas sólo con columnas faltantes', 'torre-vivo/lib/fallas.mjs', 'CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c))', 'CODIGOS.filter((c) => sinColumnas.has(c) && !abiertasAhora.has(c))', RAPIDOS],
+  ['v3 #38 · con no evaluadas dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', "noEvaluadas.length ? `nada urgente en lo evaluado", "false ? `nada urgente en lo evaluado", RAPIDOS],
 ];
 
 const COPIAR = ['torre-vivo', 'sipan-alto-valle/lib'];

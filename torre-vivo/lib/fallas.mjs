@@ -92,6 +92,15 @@ function pendiente(ys) {
  *             satelite: [{ dia, et }]          (ET diaria del satélite en los días de escena, mm) }
  * → { fallas: [...], evaluadas: [codigos que se pudieron mirar], noEvaluadas: [{ codigo, motivo }] (sin las columnas que la evalúan) }
  */
+/** Por qué no se pudo evaluar cada falla cuando NO es por columnas faltantes. */
+const MOTIVO_NO_EVAL = {
+  'deriva-co2': 'sin línea de base o sin dato de la red', 'torre-inclinada': 'sin línea de base o poco viento',
+  'carga-solar': 'sin línea de base o sin día soleado', 'reloj': 'sin dato de deriva del reloj', 'reloj-deriva': 'sin dato de deriva del reloj',
+  'incoherente-ta': 'sin día completo o sin estación vecina', 'pluviometro': 'sin día completo o sin estación vecina',
+  'incoherente-satelite': 'sin escenas satelitales suficientes', 'cierre-cae': 'menos de 5 días con cierre de balance',
+  'bateria': 'menos de 3 días para proyectar', 'bateria-baja': 'menos de 3 días para proyectar',
+};
+
 export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   const { filas = [], ahoraMs, base = {}, red = {}, estaciones = [], satelite = [] } = e;
   const abiertas = new Set(e.abiertas || []);      // lo que quedó abierto la vuelta anterior (para la histéresis)
@@ -153,6 +162,12 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   faltanCols('analizador-ciego', u2, 'SIGNAL_IRGA', 'DIAG_IRGA_FRAC');
   faltanCols('lente-sucia', u24, 'SIGNAL_IRGA');
   faltanCols('banderas-analizador', u6, 'DIAG_IRGA_FRAC');
+  // revisión n3 v3 de Codex (#37-1): para cerrar (o dar por sano) hacen falta ≥3 mediciones VÁLIDAS de cada columna en 2 h
+  const validas = (fs, c) => fs.filter((f) => f[c] != null && Number.isFinite(f[c])).length;
+  if (!sinColumnas.has('analizador-ciego')) {
+    const pocas = ['SIGNAL_IRGA', 'DIAG_IRGA_FRAC'].filter((c) => validas(u2, c) < 3);
+    if (pocas.length) { noEval.add('analizador-ciego'); sinColumnas.set('analizador-ciego', `menos de 3 mediciones válidas de ${pocas.join(' y ')} en 2 h`); }
+  }
   const senal2 = med(u2.map((f) => f.SIGNAL_IRGA));
   const diag2 = med(u2.map((f) => f.DIAG_IRGA_FRAC));
   if (u2.length >= 3 && seco2 && ((senal2 != null && senal2 < u.senalCiegoPct) || (diag2 != null && diag2 > u.diagIrgaUrgente)))
@@ -325,7 +340,9 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   // una falla sin sus columnas NO se informa como abierta ni como cerrada: queda como estaba, y el resumen lo dice
   // una falla DETECTADA (con lo que sí vino) queda abierta; las demás sin sus columnas: ni se abren ni se cierran, y se dicen
   const abiertasAhora = new Set(fallas.map((f) => f.codigo));
-  return { fallas, evaluadas, noEvaluadas: [...sinColumnas.entries()].filter(([c]) => !abiertasAhora.has(c)).map(([codigo, motivo]) => ({ codigo, motivo })) };
+  // revisión n3 v3 de Codex (#38): TODO lo que no se pudo evaluar sale con su motivo (columnas, datos insuficientes, sin base,
+  // sin datos externos), no sólo lo de columnas faltantes: así el resumen nunca da tranquilidad sobre lo que no miró
+  return { fallas, evaluadas, noEvaluadas: CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c)).map((codigo) => ({ codigo, motivo: sinColumnas.get(codigo) || MOTIVO_NO_EVAL[codigo] || 'datos insuficientes en la ventana' })) };
 }
 
 const conSol = (filas, ahoraMs, u) => porDia(ultimas(filas, 72, ahoraMs)).some((d) => { const dia = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dia.length >= 12 && med(dia.map((f) => f.SW_IN)) > u.diaSoleadoSw; });

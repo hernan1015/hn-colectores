@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2).test.mjs (bloqueantes de las dos vueltas de Codex)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2, -v3).test.mjs (bloqueantes de las tres vueltas de Codex)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -44,7 +44,16 @@ Lo que fijó la segunda vuelta de la revisión n3 (cada punto con su test y su m
 - Un resumen con varias medias horas se guarda partido, una clave por sello; `leerFilas` deduplica por sello.
 - El log del receptor: método, ruta normalizada y estado; nunca el pathname ni un id.
 - Torre callada: sus fallas físicas van a «no evaluadas» y el resumen nunca dice «sin urgencias».
-- Tokens: sólo los del generador (`hnt1.<43 al azar>.<8 de verificación>`).
+- Tokens: sólo los del generador (`hnt1.<43 al azar>.<8 de verificación>`). La verificación detecta errores de tipeo;
+  el azar lo da `randomBytes` del generador (la suma es pública: no prueba el origen).
+
+Tercera vuelta:
+
+- El analizador ciego se da por evaluado sólo con ≥3 mediciones válidas de SIGNAL_IRGA y de DIAG_IRGA_FRAC en 2 h.
+- Una falla abierta que la ronda no pudo evaluar sigue en `memoria.abiertas` (la histéresis de la batería no se pierde).
+- «Datos buenos ayer» sobre las 48 medias horas esperadas: las faltantes cuentan como no buenas.
+- `noEvaluadas` lleva TODO lo no evaluado con su motivo; con alguna, el resumen dice «nada urgente en lo evaluado, pero N
+  SIN EVALUAR», nunca «sin urgencias».
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

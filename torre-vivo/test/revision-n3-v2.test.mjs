@@ -173,9 +173,8 @@ test('v2 #38-2 con la torre CALLADA, las fallas físicas van a «no evaluadas» 
   assert.doesNotMatch(txt, /sin urgencias/);
   assert.match(txt, /CALLADA \(comunicacion\) · no se pudieron evaluar sus fallas físicas/);
   assert.match(txt, /NO EVALUADAS[^\n]*fallas físicas \(torre callada/);
-  // CONTROL
-  const sanas = serieSana(6, T0);
-  assert.match(lineasResumen([{ torre: 'torre-a', ...evalua(sanas) }]).join('\n'), /torre-a: sin urgencias/);
+  // CONTROL: una torre con TODO evaluado (desde v3, «sin urgencias» sólo si no queda nada sin evaluar)
+  assert.match(lineasResumen([{ torre: 'torre-a', fallas: [], evaluadas: [], noEvaluadas: [] }]).join('\n'), /torre-a: sin urgencias/);
 });
 
 // ───────── observación: sólo credenciales del generador ─────────

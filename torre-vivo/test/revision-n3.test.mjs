@@ -127,15 +127,15 @@ test('#37-3 SIN COLUMNAS: si dejan de venir SIGNAL_IRGA, DIAG_IRGA_FRAC y DESCAR
   assert.ok(!v.mails.some((m) => m.tipo === 'resuelto'));
   const lineas = lineasResumen([{ torre: 'torre-a', ...r }]).join('\n');
   assert.match(lineas, /NO EVALUADAS[^\n]*analizador-ciego \(faltan las columnas SIGNAL_IRGA y DIAG_IRGA_FRAC\)/);
-  assert.match(lineas, /sin urgencias entre lo que se pudo evaluar/);
+  assert.match(lineas, /nada urgente en lo evaluado, pero \d+ falla\(s\) física\(s\) SIN EVALUAR/);   // (desde la revisión v3, nunca «sin urgencias»)
   // CONTROL: las mismas horas con las columnas (sanas) → evaluadas, y el incidente se cierra con «resuelto»
   const sanas = serieSana(6, T0);
   const r2 = evalua(sanas, ['analizador-ciego']);
   assert.ok(r2.evaluadas.includes('analizador-ciego') && r2.evaluadas.includes('sonico-ciego'));
-  assert.deepEqual(r2.noEvaluadas, []);
+  assert.ok(!r2.noEvaluadas.some((x) => ['analizador-ciego', 'sonico-ciego'].includes(x.codigo)));   // (lo externo sin estación vecina sí queda)
   const v2 = vueltaIncidentes(prev, externosDeTorres([{ torre: 'torre-a', ...r2 }]), sanas[sanas.length - 1].ms);
   assert.ok(v2.mails.some((m) => m.tipo === 'resuelto'));
-  assert.doesNotMatch(lineasResumen([{ torre: 'torre-a', ...r2 }]).join('\n'), /NO EVALUADAS/);
+  assert.doesNotMatch(lineasResumen([{ torre: 'torre-a', ...r2 }]).join('\n'), /NO EVALUADAS[^\n]*(analizador|sonico)-ciego/);
 });
 
 test('#37-3 SIN COLUMNAS: una torre que nunca manda batería, gabinete, reloj ni carga no da esas fallas por sanas', () => {
