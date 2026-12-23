@@ -18,7 +18,7 @@
 - con un User-Agent genérico (`colector-datos-abiertos/1.0`, sin nombres ni mails);
 - ante un 403 o un 429 corta en el acto; ante un 5xx o un timeout, al segundo seguido;
 - la marca de cortes es la de `estaciones-privadas/cortes.mjs`, por separado para la tabla (`_cortes.json`) y para la serie (`_cortes-serie.json`): con 3 corridas seguidas cortadas no pide más, y cada 6 h prueba un solo pedido. La corrida que prueba la marca de la tabla hace ese único pedido y nada más;
-- la serie del día queda hecha sólo con `completa: true`. Si un pedido falló, hubo corte o se llegó al tope, `faltan` guarda qué sensores quedaron y la próxima corrida pide sólo esos, sin pasar el tope.
+- la serie del día queda hecha sólo con `completa: true`. Si un pedido falló, hubo corte o se llegó al tope, `faltan` guarda qué sensores quedaron y la próxima corrida pide sólo esos, sin pasar el tope. Un 200 con otra forma (una página de mantenimiento, una respuesta vacía) no cuenta como recibido y sigue en `faltan`. El 2.º 5xx seguido corta en ese mismo pedido, aunque sea el último. Si no anda ningún pedido, igual queda guardado qué falta.
 
 ## El QC (`lib/qc.mjs`)
 

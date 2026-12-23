@@ -83,14 +83,15 @@ export function pedidor({ fetchFn = fetch, dormir = (ms) => new Promise((r) => s
     } catch (e) {
       c.seguidos++;
       if (c.seguidos >= SEGUIDOS_5XX) c.corte = 'error_seguido';
-      return { error: claseError(e) };
+      // el 2.º seguido comunica el corte EN ESTE resultado (aunque no quede otro pedido que lo vea)
+      return { error: claseError(e), ...(c.corte ? { corte: c.corte } : {}) };
     }
     if (r.status === 403 || r.status === 429) { c.corte = 'http ' + r.status; try { await r.body?.cancel(); } catch {} return { corte: c.corte }; }
     if (r.status >= 500) {
       c.seguidos++;
       if (c.seguidos >= SEGUIDOS_5XX) c.corte = '5xx_seguido';
       try { await r.body?.cancel(); } catch {}
-      return { error: 'http ' + r.status };
+      return { error: 'http ' + r.status, ...(c.corte ? { corte: c.corte } : {}) };
     }
     c.seguidos = 0;
     return { status: r.status, tipo: r.headers.get('content-type') || '', cuerpo: await r.text() };
@@ -184,7 +185,7 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
     const hasta = previa?.hasta || dia;
     const lista = previa ? (Array.isArray(previa.faltan) ? previa.faltan : []) : sensoresParaSerie(sensores).map((s) => ({ rid: s.rid, sitio: s.sitio, prof_cm: s.prof_cm }));
     const out = [], faltan = [];
-    let filas = 0, imposibles = 0, utiles = 0, fallidos = 0, recortada = false, pedidosSerie = 0, cortada = false;
+    let filas = 0, imposibles = 0, utiles = 0, fallidos = 0, formatoInvalido = 0, recortada = false, pedidosSerie = 0, cortada = false;
     for (const s of lista) {
       if (cortada || recortada || (pruebaSerie && pedidosSerie >= 1)) { faltan.push(s); continue; }
       const x = await P.pedir(urlSerie(s.sitio, s.prof_cm, desde, hasta));
@@ -193,6 +194,8 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
       if (x.corte) { cortada = true; faltan.push(s); continue; }
       if (!x.cuerpo || x.status !== 200) { fallidos++; faltan.push(s); continue; }
       const l = leerSerieCsv(x.cuerpo, ahora);
+      // un 200 con otra forma (página de mantenimiento, vacía) NO es una serie recibida: sigue pendiente
+      if (l.formato !== 'ok') { formatoInvalido++; faltan.push(s); continue; }
       filas += l.lecturas.length;
       imposibles += l.lecturas.filter((y) => y.marcas.some((m) => /_imposible$/.test(m))).length;
       utiles += l.lecturas.filter((y) => y.util).length;
@@ -205,12 +208,12 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
     const recibidos = new Set(out.map(clave));
     const sensoresDia = [...(previa?.sensores || []).filter((x) => !recibidos.has(clave(x))), ...out];
     const completa = faltan.length === 0;
-    if (out.length || previa) {
+    if (out.length || previa || pedidosSerie) {   // aunque no ande ningún pedido, queda guardado qué falta
       await almacen.escribir(kSerie, JSON.stringify({ leido: previa?.leido || iso, actualizado: iso, atribucion: ATRIBUCION, desde, hasta,
         completa, faltan, sensores: sensoresDia }));
     }
     serie = { pedidos: pedidosSerie, sensores_activos: previa ? sensoresDia.length + faltan.length : lista.length, pendientes: previa ? lista.length : 0,
-      con_serie: out.length, fallidos, filas, utiles, imposibles, recortada, completa, faltan: faltan.length, corte: cortada ? 'corte' : null,
+      con_serie: out.length, fallidos, formato_invalido: formatoInvalido, filas, utiles, imposibles, recortada, completa, faltan: faltan.length, corte: cortada ? 'corte' : null,
       cortes_seguidos: Number(mSerie?.seguidos) || 0, ...(pruebaSerie ? { prueba_marca: true } : {}) };
     resumen.serie = serie;
   }

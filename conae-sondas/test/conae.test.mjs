@@ -246,7 +246,10 @@ test('④ 5xx repetidos en la serie: al 2.º seguido se corta y la serie no se d
   const r = await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO });
   assert.equal(F.pedidos.length, 3);                                  // tabla + 2 series con 503
   assert.equal(r.serie.corte, 'corte');
-  assert.equal(await al.leer(PREF_SERIE + '2026-12-22.json'), null);
+  const s = JSON.parse((await al.leer(PREF_SERIE + '2026-12-22.json')).toString());   // no hecha: queda qué falta (n3 v2)
+  assert.equal(s.completa, false);
+  assert.equal(s.faltan.length, 4);
+  assert.equal(s.sensores.length, 0);
   const F2 = fetchFalso({ serie: (n) => (n === 2 ? 503 : 200) });     // control negativo: un 5xx suelto no corta
   const al2 = almacenCarpeta(temporal());
   const r2 = await correr({ almacen: al2, fetchFn: F2.fn, dormir: sinPausa().fn, ahora: LEIDO });
@@ -386,4 +389,59 @@ test('⑥ la CE sola no hace útil una lectura (igual que el mapa, hn-agro#160):
   assert.equal(controlar({ instante: t0, ce: 0.05 }, LEIDO).util, false);
   assert.equal(controlar({ instante: t0, ce: 0.05, hum_vol: 0.2 }, LEIDO).util, true);
   assert.equal(controlar({ instante: t0, ce: 0.05, temp_suelo_c: 20 }, LEIDO).util, true);
+});
+
+// ── ⑦ segunda vuelta de Codex (n3 v2) ──
+const MANTENIMIENTO = '<!doctype html><html><body><h1>Sitio en mantenimiento</h1></body></html>';
+function fetchGuion(respuestaSerie) {
+  const pedidos = [];
+  const fn = async (url) => {
+    pedidos.push(url);
+    if (url === URL_TABLA) return new Response(TABLA, { status: 200, headers: { 'content-type': 'application/json' } });
+    const [st, cuerpo] = respuestaSerie(pedidos.length);
+    return new Response(cuerpo, { status: st, headers: { 'content-type': 'text/html' } });
+  };
+  return { fn, pedidos };
+}
+
+test('⑦ una página de mantenimiento con 200 NO es una serie recibida: el sensor queda en faltan', async () => {
+  const al = almacenCarpeta(temporal());
+  const F = fetchGuion((n) => (n === 2 ? [200, MANTENIMIENTO] : [200, SERIE]));   // el 1.er sensor recibe la página
+  const r = await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO });
+  const s = await leerSerieDia(al);
+  assert.equal(s.completa, false);
+  assert.equal(s.faltan.length, 1);
+  assert.equal(s.sensores.length, 3);
+  assert.ok(s.sensores.every((x) => x.formato === 'ok'));
+  assert.equal(r.serie.formato_invalido, 1);
+  // y una respuesta vacía con 200, igual
+  const al2 = almacenCarpeta(temporal());
+  await correr({ almacen: al2, fetchFn: fetchGuion(() => [200, '']).fn, dormir: sinPausa().fn, ahora: LEIDO });
+  const s2 = await leerSerieDia(al2);
+  assert.equal(s2.completa, false);
+  assert.equal(s2.faltan.length, 4);
+  assert.equal(s2.sensores.length, 0);
+});
+
+test('⑦ el 2.º 5xx seguido corta EN ESE MISMO pedido, aunque sea el último pendiente; la corrida no queda ok', async () => {
+  const al = almacenCarpeta(temporal());
+  // 1.ª corrida: los 2 primeros bien, el 3.º y 4.º fallan con 5xx → el 4.º es el último y ahí llega el corte
+  const F = fetchGuion((n) => (n >= 4 ? [503, 'x'] : [200, SERIE]));
+  const r = await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO });
+  assert.equal(F.pedidos.length, 5);
+  assert.equal(r.serie.corte, 'corte');
+  assert.equal(r.serie.cortes_seguidos, 1);
+  assert.equal(JSON.parse((await al.leer(PREF + '_cortes-serie.json')).toString()).seguidos, 1);
+  const s = await leerSerieDia(al);
+  assert.equal(s.completa, false);
+  assert.equal(s.faltan.length, 2);
+});
+
+test('⑦ si ningún pedido de la serie anda, se guarda igual qué falta', async () => {
+  const al = almacenCarpeta(temporal());
+  await correr({ almacen: al, fetchFn: fetchGuion(() => [404, 'no']).fn, dormir: sinPausa().fn, ahora: LEIDO });
+  const s = await leerSerieDia(al);
+  assert.equal(s.completa, false);
+  assert.equal(s.faltan.length, 4);
+  assert.equal(s.sensores.length, 0);
 });
