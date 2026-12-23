@@ -27,10 +27,10 @@ export function clienteActions({ token, repo, fetchFn = globalThis.fetch, ref = 
     },
     async relanzar(workflow, inputs = {}) { await pedir('POST', `/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`, { ref, inputs }); return true; },
     async cancelar(runId) { await pedir('POST', `/repos/${repo}/actions/runs/${runId}/cancel`); return true; },
-    /** [fix/robot-trabada] UNA corrida por id: { id, status, conclusion, workflow (el archivo: «estaciones-privadas.yml»), creada }. */
+    /** [fix/robot-trabada] UNA corrida por id: { id, intento (run_attempt), status, conclusion, workflow (el archivo: «estaciones-privadas.yml»), creada }. */
     async corrida(runId) {
       const x = await pedir('GET', `/repos/${repo}/actions/runs/${runId}`);
-      return x && { id: x.id, status: x.status, conclusion: x.conclusion, workflow: String(x.path || '').split('@')[0].split('/').pop(),
+      return x && { id: x.id, intento: x.run_attempt ?? null, status: x.status, conclusion: x.conclusion, workflow: String(x.path || '').split('@')[0].split('/').pop(),
         creada: Date.parse(x.run_started_at || x.created_at) };
     },
     /** [fix/robot-trabada] force-cancel: para el runner colgado que no atiende el cancel común (misma API, `actions: write`). */

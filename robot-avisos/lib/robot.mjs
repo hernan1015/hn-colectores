@@ -119,6 +119,9 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   const { abiertas, evaluadas } = condiciones({ lecturas, ahoraMs, claves });
   const iso = new Date(ahoraMs).toISOString();
   const inc = {}, avisos = [], eventos = [], historial = [...(prev.historial || [])];
+  // [n3 v5 · 1] cada urgencia es un EVENTO con fecha; queda hasta que el resumen de las 9 la lleve (aplicarEfecto la borra). Una
+  // verificación exitosa posterior no la borra.
+  const urgencias = [...(prev.urgencias || [])];
 
   for (const c of abiertas) {
     const p = prev.incidentes[c.clave];
@@ -161,6 +164,8 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
         if (can) i.urgente = can.error === 'freno'
           ? `freno: ya cancelé ${ctx.cfg.maxDia} corrida(s) de ${fuente.workflow} en 24 h; no cancelo más y la cadena sigue trabada`
           : can.error === 'otro-workflow' ? `la corrida a cancelar no es de ${fuente.workflow}: no la toqué`
+            : can.error === 'otro-intento' ? `la corrida trabada de ${fuente.workflow} se volvió a correr (otro intento): no la toqué y no relancé`
+            : can.error === 'sin-intento' ? `no sé qué intento de la corrida de ${fuente.workflow} corre: no la cancelé ni relancé`
             : `no pude cancelar la corrida trabada de ${fuente.workflow} (${can.error}${can.forzada ? ', ni con force-cancel' : ''}); no relancé para no dejarla en cola detrás`;
       } else if (d.acciones.length && !deps.actions) i.hallazgos.push('El robot no tiene permiso de Actions para arreglarlo.');
       if (i.urgente && !i.hallazgos.some((h) => h.includes(i.urgente))) i.hallazgos.push(`URGENTE: ${i.urgente}.`);
@@ -176,6 +181,10 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     // ¿mail ahora? Nunca dos veces; no mientras se espera la verificación de un arreglo; la lectura recién en la 2.ª vuelta.
     // Lo URGENTE (el relanzamiento no arrancó, no se pudo cancelar, el freno de cancelaciones) sale aunque ya se haya avisado,
     // una vez por motivo.
+    if (i.urgente && i.urgente !== (p && p.urgente)) {   // la misma urgencia de varias redes en la vuelta: UN evento con todas
+      const motivo = String(i.urgente).slice(0, 200), ya = urgencias.find((u) => u.cuando === iso && u.motivo === motivo);
+      if (ya) ya.nombre = ya.nombre + ', ' + (i.nombre || c.clave); else urgencias.push({ cuando: iso, nombre: i.nombre || c.clave, motivo });
+    }
     const silencioOrigen = origenAlResumen && i.causa === 'origen';
     if (i.urgente) i.titulo = 'URGENTE · ' + i.titulo;
     const urgenteNuevo = !!i.urgente && i.urgenteAvisado !== i.urgente;
@@ -208,6 +217,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   const limite = ahoraMs - HISTORIAL_DIAS * 24 * H;
   const hist = historial.filter((h) => Date.parse(h.hasta) >= limite);
   const estado = { v: 2, incidentes: inc, historial: hist, resumenes: prev.resumenes || {}, pendientes };
+  if (urgencias.length) estado.urgencias = urgencias.slice(-50);
   if (prev.avisoMemoria) estado.avisoMemoria = prev.avisoMemoria;
   if (prev.freno) estado.freno = prev.freno;          // el freno de la cadena (lo maneja `cadena`): la vuelta no lo toca
   if (Object.keys(ctx.cancelaciones).length) estado.cancelaciones = ctx.cancelaciones;   // [fix/robot-trabada] el freno de cancelaciones
@@ -227,6 +237,10 @@ export function aplicarEfecto(estado, efecto = {}, iso) {
     e.resumenes = { ...Object.fromEntries(Object.entries(e.resumenes).filter(([d]) => d >= corte)), [efecto.resumen]: iso };
   }
   if (efecto.memoria) delete e.avisoMemoria;
+  if (efecto.urgenciasHasta && e.urgencias) {   // [n3 v5 · 1] las que llevó el resumen
+    e.urgencias = e.urgencias.filter((u) => u.cuando > efecto.urgenciasHasta);
+    if (!e.urgencias.length) delete e.urgencias;
+  }
   return e;
 }
 

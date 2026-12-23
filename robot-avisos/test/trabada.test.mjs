@@ -429,3 +429,75 @@ test('inmediatos APAGADOS: el resumen de las 9 lista lo URGENTE arriba y qué hi
   assert.match(r.cuerpo, /NO pudo: cancelé la vuelta trabada/);
   assert.match(r.cuerpo, /Sin mails inmediatos/);
 });
+
+// ── [n3 v5 de Codex sobre 857df60]
+test('n3 v5 · 2: la cancelación exige el MISMO intento diagnosticado: un re-run sano (mismo id, otro intento) no se toca', async () => {
+  const ctx = () => contextoArreglos({ ahoraMs: T0, dormir: async () => {} });
+  const act = actionsFalso({ corridas: { [WF]: [{ ...colgada(), intento: 2 }] }, persistente: true, ahora: T0 });
+  assert.deepEqual(await cancelarTrabada(act, RUN, WF, ctx(), T0, 1), { ok: false, error: 'otro-intento' });
+  // sin intento (ni el diagnosticado ni el releído): no cancela
+  assert.deepEqual(await cancelarTrabada(act, RUN, WF, ctx(), T0, null), { ok: false, error: 'sin-intento' });
+  const sinIntento = actionsFalso({ corridas: { [WF]: [{ ...colgada(), intento: null }] }, persistente: true, ahora: T0 });
+  sinIntento.corrida = async (id) => { const c = sinIntento.runs[WF].find((x) => x.id === id); return c && { ...c, intento: null }; };
+  assert.deepEqual(await cancelarTrabada(sinIntento, RUN, WF, ctx(), T0, 1), { ok: false, error: 'sin-intento' });
+  assert.equal(llam(act, 'cancelar', 'forzar').length + llam(sinIntento, 'cancelar', 'forzar').length, 0);
+  // el mismo intento sí se cancela
+  const igual = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, ahora: T0 });
+  assert.equal((await cancelarTrabada(igual, RUN, WF, ctx(), T0, 1)).ok, true);
+  // en la vuelta: el diagnóstico vio el intento 1, al releer ya va por el 2 → no cancela, no relanza, y es URGENTE (al resumen)
+  const rr = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, ahora: T0 });
+  const orig = rr.corrida.bind(rr);
+  rr.corrida = async (id) => { const c = await orig(id); return c && { ...c, intento: 2 }; };
+  const v = await evaluarAhora({ lecturas: enHueco(T0), estadoPrev: null, ahoraMs: T0, inmediatos: false, deps: { sondear: sanas, actions: rr, almacen: almacenFalso(marcaRonda(ultimaMarca)) } });
+  assert.equal(llam(rr, 'cancelar', 'forzar', 'relanzar').length, 0);
+  assert.match(inc(v).urgente, /otro intento/);
+  // el diagnosticado en el intento 3 y releído en el 3: ése sí se cancela (la acción lleva el intento que se vio)
+  const i3 = actionsFalso({ corridas: { [WF]: [{ ...colgada(), intento: 3 }] }, persistente: true, ahora: T0 });
+  await evaluarAhora({ lecturas: enHueco(T0), estadoPrev: null, ahoraMs: T0, inmediatos: false, deps: { sondear: sanas, actions: i3, almacen: almacenFalso(marcaRonda(ultimaMarca)) } });
+  assert.deepEqual(llam(i3, 'cancelar').map((l) => l[1]), [RUN]);
+});
+
+test('n3 v5 · 3: sin id seguido, la primera creada desde la decisión tiene que estar en el intento 1 (su re-run no la verifica)', () => {
+  const v = { workflow: WF, intento: null, desde: new Date(T0).toISOString(), run: null, trabada: RUN, marca: true };
+  const senal = (n) => ({ ultimaRondaMs: T0 + MIN, marcaRun: '10', marcaIntento: String(n), latidoMs: T0 + 5 * MIN, latidoRun: '10', latidoIntento: String(n) });
+  assert.equal(verificarArreglo(v, { corridas: [{ id: 10, intento: 2, status: 'in_progress', creada: T0 + MIN }], ...senal(2) }, { ahoraMs: T0 + 30 * MIN }).ok, null);
+  assert.equal(verificarArreglo(v, { corridas: [{ id: 10, intento: 1, status: 'in_progress', creada: T0 + MIN }], ...senal(1) }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+  const corta = { workflow: 'parseo.yml', intento: null, desde: new Date(T0).toISOString(), run: null, trabada: null, marca: false };
+  assert.equal(verificarArreglo(corta, { corridas: [{ id: 77, intento: 2, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, null);
+});
+
+test('n3 v5 · 1: una urgencia queda como EVENTO hasta el resumen de las 9, aunque una verificación posterior la arregle', async () => {
+  const act = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, ahora: T0 });
+  const alm = almacenFalso(marcaRonda(ultimaMarca, RUN));
+  const deps = { sondear: sanas, actions: act, almacen: alm };
+  const v1 = await evaluarAhora({ lecturas: enHueco(T0), estadoPrev: null, ahoraMs: T0, inmediatos: false, deps });
+  // la vuelta siguiente: la nueva no dio señal propia → verificación FALLIDA (urgente)
+  const t2 = T0 + 30 * MIN;
+  const v2 = await evaluarAhora({ lecturas: enHueco(t2), estadoPrev: v1.estadoSiSale, ahoraMs: t2, inmediatos: false, deps });
+  assert.ok(inc(v2).urgente, 'la verificación falló');
+  assert.equal(v2.estadoSiSale.urgencias.length, 1);
+  // la nueva late después: la próxima verificación pasa y el urgente del incidente se borra… pero el EVENTO queda
+  const nueva = act.runs[WF].find((c) => c.status === 'in_progress' && c.id !== RUN);
+  for (const [k, c] of Object.entries(latidoDe(t2 + 10 * MIN, nueva.id))) await alm.escribir(k, c);
+  let prev = v2.estadoSiSale;
+  for (const t of [T0 + 3 * H, T0 + 3.5 * H]) { const v = await evaluarAhora({ lecturas: enHueco(t), estadoPrev: prev, ahoraMs: t, inmediatos: false, deps }); prev = v.estadoSiSale; }
+  assert.ok(prev.urgencias && prev.urgencias.length >= 1, 'el evento sigue');
+  // el resumen de las 9 la lista y, al salir, la borra
+  const t9 = Date.parse('2026-12-23T12:10:00Z');
+  const v9 = await evaluarAhora({ lecturas: lecturas(t9), estadoPrev: prev, ahoraMs: t9, inmediatos: false, deps });
+  const r = v9.mails.find((m) => m.tipo === 'resumen');
+  assert.match(r.asunto, /^‼ URGENTE · /);
+  assert.match(r.cuerpo, /no dio señal de vida propia/);
+  assert.equal(v9.estadoSiSale.urgencias, undefined, 'el resumen que salió las lleva');
+  assert.ok(v9.estadoSiNoSale.urgencias.length >= 1, 'si el resumen no sale, quedan');
+});
+
+test('n3 v5 · 2: el cliente de Actions trae el intento (run_attempt) en la lista y en la corrida por id (sin red)', async () => {
+  const { clienteActions } = await import('../lib/actions.mjs');
+  const x = { id: 5, run_attempt: 2, status: 'in_progress', conclusion: null, event: 'schedule', path: '.github/workflows/estaciones-privadas.yml@refs/heads/main', run_started_at: '2026-12-22T19:01:32Z', updated_at: '2026-12-22T23:00:00Z' };
+  const fetchFn = async (url) => ({ ok: true, status: 200, json: async () => (/\/runs\/5$/.test(url) ? x : { workflow_runs: [x] }) });
+  const cli = clienteActions({ token: 't', repo: 'o/r', fetchFn });
+  assert.equal((await cli.corrida(5)).intento, 2);
+  assert.equal((await cli.corrida(5)).workflow, 'estaciones-privadas.yml');
+  assert.equal((await cli.corridas('estaciones-privadas.yml'))[0].intento, 2);
+});

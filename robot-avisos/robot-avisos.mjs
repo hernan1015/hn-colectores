@@ -74,7 +74,7 @@ export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(),
   let conteos = null;
   if (tocaResumen(estado, ahoraMs) && !resumenYaSalio) {
     const r = armarResumen({ lecturas, estado, ahoraMs, claves, inmediatos });
-    mails.push({ tipo: 'resumen', asunto: r.asunto, cuerpo: r.cuerpo, efecto: { resumen: diaAR(ahoraMs) } });
+    mails.push({ tipo: 'resumen', asunto: r.asunto, cuerpo: r.cuerpo, efecto: { resumen: diaAR(ahoraMs), urgenciasHasta: iso } });
     conteos = r.conteos;
   }
   // si salen TODOS (para los tests y para comparar); mandar confirma uno por uno

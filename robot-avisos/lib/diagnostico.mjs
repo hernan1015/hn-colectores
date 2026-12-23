@@ -161,7 +161,7 @@ export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs, trabadaMin = 
       hallazgos.push(sinMarca && viva <= fuente.topeMin
         ? `La cadena de ${fuente.workflow} está TRABADA: viva hace ${viva} min, pero sin ${vida.cual} ${vida.ms == null ? 'en dos días' : 'desde hace ' + Math.round((ahoraMs - vida.ms) / MIN) + ' min'} (umbral ${vida.umbralMin}).`
         : `La vuelta de ${fuente.workflow} está trabada (en curso hace ${viva} min; el tope es ${fuente.topeMin}).`);
-      acciones.push({ tipo: 'cancelar', run: enCurso.id, workflow: fuente.workflow });
+      acciones.push({ tipo: 'cancelar', run: enCurso.id, intento: enCurso.intento ?? null, workflow: fuente.workflow });
       if (!nosFrena) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs, trasCancelar: enCurso.id });
     } else if (!enCurso) {
       if (ult && ult.conclusion === 'failure') hallazgos.push(`Action fallida: la última corrida de ${fuente.workflow} falló en el paso «${hechos.pasoFallido || '¿?'}».`);
@@ -221,9 +221,12 @@ export function contextoArreglos({ cancelaciones = {}, ahoraMs, cfg = TRABADA, d
  *   · cancel común → espera hasta cfg.esperaMin que termine → si sigue viva, force-cancel → espera 2 min más.
  * → { ok, forzada?, error? ('otro-workflow' | 'freno' | 'sigue-viva' | http) }
  */
-export async function cancelarTrabada(actions, run, workflow, ctx, ahoraMs) {
+export async function cancelarTrabada(actions, run, workflow, ctx, ahoraMs, intento = null) {
   const c = await actions.corrida(run);
   if (!c || c.workflow !== workflow) return { ok: false, error: 'otro-workflow' };
+  // [n3 v5 · 2] sólo el MISMO intento diagnosticado: un re-run (otro intento, mismo id) no se toca; sin intento, tampoco
+  if (intento == null || c.intento == null) return { ok: false, error: 'sin-intento' };
+  if (String(c.intento) !== String(intento)) return { ok: false, error: 'otro-intento' };
   if (!VIVA.has(c.status)) return { ok: true, ya: 'terminada' };
   const hechas = ctx.cancelaciones[workflow] || [];
   if (hechas.length >= ctx.cfg.maxDia) return { ok: false, error: 'freno' };
@@ -283,7 +286,7 @@ export function verificarArreglo(v, hechos, { ahoraMs, trabadaMin = TRABADA.trab
   if (EN_COLA.has(seg.status)) return { ok: false, motivo: `la corrida nueva de ${v.workflow} sigue EN COLA (queued/pending), no arrancó` };
   // [n3 v4 · 2] el intento: el SEGUIDO (v.intento) tiene que ser el que se ve; un re-run (otro intento) no verifica la acción del
   // robot, y sin intento conocido no se puede atribuir → indeterminado
-  const seguido = v.run != null ? v.intento : seg.intento;
+  const seguido = v.run != null ? v.intento : 1;   // [n3 v5 · 3] sin id: el dispatch es el intento 1; su re-run no lo verifica
   if (seguido == null || seg.intento == null) return { ok: null, motivo: `no se conoce el intento de la corrida de ${v.workflow} que se sigue` };
   if (String(seguido) !== String(seg.intento)) return { ok: null, motivo: `la corrida de ${v.workflow} que se sigue se volvió a correr (intento ${seg.intento}, se seguía el ${seguido}): no es el arreglo del robot` };
   // [n3 v3 · 3] terminada: sólo con success verifica algo
@@ -313,7 +316,7 @@ export async function ejecutar(acciones, { actions, almacen, fuente, ahoraMs, ct
     if (clave && ctx.hechas.has(clave)) { out.push({ ...ctx.hechas.get(clave), compartida: true }); continue; }
     let r;
     try {
-      if (a.tipo === 'cancelar') r = { tipo: a.tipo, run: a.run, ...(await cancelarTrabada(actions, a.run, a.workflow || fuente.workflow, ctx, ahoraMs)) };
+      if (a.tipo === 'cancelar') r = { tipo: a.tipo, run: a.run, ...(await cancelarTrabada(actions, a.run, a.workflow || fuente.workflow, ctx, ahoraMs, a.intento)) };
       else if (a.tipo === 'relanzar') r = { tipo: a.tipo, ...(await relanzarYVer(actions, a, ctx)) };
       else if (a.tipo === 'rellenar') await actions.relanzar(a.workflow, a.inputs || {});
       else if (a.tipo === 'parseo') await actions.relanzar(PARSEO.workflow, { modo: 'real', horas: String(a.horas) });

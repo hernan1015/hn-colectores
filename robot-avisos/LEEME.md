@@ -6,6 +6,7 @@ El 20/12 llegaron 11 mails de SATCHI y el 21/12, 7, más unos 8 de estaciones, u
 
 **Decisión del maker del 22/12: los inmediatos están APAGADOS.** Queda un solo aviso por día, el resumen de las 9.
 - Sólo `ROBOT_INMEDIATOS=si` los vuelve a prender, también los URGENTE: la cancelación que no se suelta, la verificación fallida y las 3 vueltas sin poder verificar.
+- Cada urgencia queda como **evento con fecha** (`urgencias`) hasta que la lleva el resumen de las 9. Una verificación exitosa posterior no la borra; sólo la borra el resumen que salió.
 - La variable va en `evaluar` y en `mandar`.
 - Con los inmediatos apagados, el resumen lleva **arriba** lo URGENTE de las últimas 24 h (el asunto empieza con «‼ URGENTE ·»). Después, por incidente, qué hizo el robot, qué NO pudo y si quedó arreglado.
 - El aviso del FRENO del robot sigue como siempre.
@@ -128,7 +129,10 @@ Las 7 redes de la ronda comparten la misma lectura de corridas y de marcas: se c
 - que la corrida seguida esté `in_progress` o haya terminado con `success`; una corrida terminada con otra conclusión no verifica nada;
 - **el intento seguido:** tiene que ser el mismo que se ve. Un re-run, que es otro intento, no verifica la acción del robot. Sin intento conocido, la verificación queda indeterminada;
 - para la ronda, además, una señal de vida (latido o marca) **de esa misma corrida y de ese intento** (`run` y `intento`), **estrictamente posterior** a la decisión. No hay tolerancia hacia atrás, y el latido de otra corrida no la acredita;
-- un relanzamiento nuevo borra el «verificado» del anterior, así que no lo acredita.
+- un relanzamiento nuevo borra el «verificado» del anterior, así que no lo acredita;
+- sin id seguido (el dispatch todavía no aparecía), la primera corrida creada desde la decisión tiene que estar en el intento 1. Si ya va por otro intento, la verificación queda indeterminada: su re-run no la verifica.
+
+**Cancelar** guarda la corrida y el intento diagnosticados. `cancelarTrabada` relee la corrida (con `run_attempt`) y exige el **mismo intento**. Si es un re-run (otro intento) o no se sabe el intento, no la toca, no relanza y queda como URGENTE para el resumen.
 - Si la señal no se puede leer (R2), o la ronda todavía no anota de qué corrida es, la verificación queda **indeterminada**: no cuenta como verificada, el incidente sigue abierto y se reintenta en la vuelta siguiente. A las 3 vueltas seguidas (`MAX_INDETERMINADAS`), avisa.
 - Un relanzamiento visto corriendo no es un arreglo por sí solo. Si el dato vuelve antes de verificar, se verifica al cerrar, y sólo cuenta como «arreglado solo» si pasa.
 - Si pasa: queda «verificado». Si el dato todavía no llegó a la base (la ronda tarda ~45 min más el parseo), el robot espera **una** vuelta más.
@@ -152,9 +156,9 @@ El granizo (SATCHI da sólo el último scan), WeatherLink, Weathercloud, Mendoza
 - `sql/robot-avisos_PROPUESTA.sql`: suma `robot_avisos` a la política de `registro_procesos`. **Sin aplicar.**
 - Tests:
   - `test/robot.test.mjs`: 37, sin red; lo corre el workflow;
-  - `test/trabada.test.mjs`: 27, la cadena trabada (n3 v4: el re-run y el verificado anterior; los inmediatos apagados y el resumen con lo URGENTE; n3 de Codex incluido: latido de otra corrida, verificación indeterminada, señal de la misma corrida e intento, sin tolerancia, failure, el caso del 22/12, la cadena sana que se saltea una hora y la trabada de verdad), sin red;
+  - `test/trabada.test.mjs`: 31, la cadena trabada (n3 v5: urgencias como eventos, cancelar sólo el mismo intento, sin id el intento 1; n3 v4: el re-run y el verificado anterior; los inmediatos apagados y el resumen con lo URGENTE; n3 de Codex incluido: latido de otra corrida, verificación indeterminada, señal de la misma corrida e intento, sin tolerancia, failure, el caso del 22/12, la cadena sana que se saltea una hora y la trabada de verdad), sin red;
   - `estaciones-privadas/latido.test.mjs`: 7, el latido (con su corrida, su tope de 10 s y nunca dos escrituras en vuelo) y la hora «hecha»;
-  - `test/control-negativo.mjs`: 119 mutantes (68 de la cadena trabada y del latido), cada uno tiene que dar rojo.
+  - `test/control-negativo.mjs`: 127 mutantes (76 de la cadena trabada y del latido), cada uno tiene que dar rojo.
 
 ## Secretos y variables
 

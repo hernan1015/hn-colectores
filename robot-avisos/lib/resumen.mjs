@@ -81,8 +81,11 @@ export function armarResumen({ lecturas, estado, ahoraMs, claves = {}, inmediato
   const total = cerrados.length + abiertos.length;
   // [fix/robot-trabada] lo URGENTE (no se soltó la cancelación, el relanzamiento no se pudo verificar, quedó en cola…) va
   // ARRIBA del resumen: con los inmediatos apagados, éste es el único aviso
-  const urgentes = [...abiertos.filter(([, i]) => i.urgente).map(([k, i]) => `${i.nombre || k} (abierto): ${i.urgente}`),
-    ...cerrados.filter((h) => h.urgente).map((h) => `${h.nombre || h.clave} (ya cerrado): ${h.urgente}`)];
+  // [n3 v5 · 1] las urgencias son EVENTOS guardados hasta este resumen (aunque después se hayan arreglado); más las abiertas
+  // de antes de los eventos
+  const ev0 = estado.urgencias || [];
+  const urgentes = [...ev0.map((u) => `${fmtAR(Date.parse(u.cuando))} · ${u.nombre}: ${u.motivo}`),
+    ...abiertos.filter(([, i]) => i.urgente && !ev0.some((u) => u.motivo === String(i.urgente).slice(0, 200))).map(([k, i]) => `${i.nombre || k} (abierto): ${i.urgente}`)];
   if (urgentes.length) p.unshift(`‼ URGENTE (${urgentes.length}):`, ...urgentes.map((u) => '· ' + u), '');
   if (estado.avisoMemoria) p.push('', `El robot perdió su memoria (${estado.avisoMemoria.origen}) el ${fmtAR(Date.parse(estado.avisoMemoria.cuando))} y la reconstruyó.`);
   const hizo = (xs) => xs.map((a) => TEXTO_ACCION[a] || a).join(', ');
