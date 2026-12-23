@@ -152,6 +152,8 @@ test('#38 v3 la torre que vuelve con UNA sola fila (no callada): el resumen del 
   const r = evaluarTorre({ filas: [f], ahoraMs: AHORA_RESUMEN, base: {}, latido: null });
   assert.ok(!r.fallas.some((x) => x.codigo === 'callada'));
   for (const c of ['analizador-ciego', 'sonico-ciego', 'gabinete-agua']) assert.ok(r.noEvaluadas.some((x) => x.codigo === c && x.motivo), c);
+  // y TODO lo no evaluado (también lo que no es por columnas: sin base, sin datos externos, pocos días)
+  for (const c of CODIGOS) if (!r.evaluadas.includes(c) && !r.fallas.some((x) => x.codigo === c)) assert.ok(r.noEvaluadas.some((x) => x.codigo === c), c);
   const res = (await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN,
     torres: { externos: externosDeTorres([{ torre: 'torre-a', ...r }]), lineas: lineasResumen([{ torre: 'torre-a', ...r }]), memoria: {} } })).mails.find((m) => m.tipo === 'resumen');
   const seccion = res.cuerpo.slice(res.cuerpo.indexOf('TORRES DE FLUJO'));
@@ -161,4 +163,27 @@ test('#38 v3 la torre que vuelve con UNA sola fila (no callada): el resumen del 
   // CONTROL
   const sana = (await evaluarAhora({ lecturas: lecturas(AHORA_RESUMEN), estadoPrev: null, ahoraMs: AHORA_RESUMEN, torres: torres([]) })).mails.find((m) => m.tipo === 'resumen');
   assert.match(sana.cuerpo, /torre-a: sin urgencias/);
+});
+
+// ───────── revisión n3 v4 de Codex (#38): una urgencia física con UNA sola medición válida no se da por evaluada ─────────
+test('#38 v4 sónico ciego y agua en el gabinete abiertos: con 3 filas recientes y UNA sola medición válida, el robot NO los resuelve y el resumen los nombra sin evaluar · control: con las 3 válidas, se resuelven (con 7a8ceb1 se cerraban)', async () => {
+  const { evaluarTorre } = await import('../../torre-vivo/lib/fallas.mjs');
+  const fila = (ms, extra = {}) => ({ ms, CO2: 400, H2O: 12, TA: 20, RH: 60, PA: 100, WS: 3, W_MEAN: 0, V_BAT: 13, SIGNAL_IRGA: 95, DIAG_IRGA_FRAC: 0, DESCARTES_SONIC_FRAC: 0, T_GABINETE: 30, RH_GABINETE: 30, DERIVA_RELOJ_S: 0, P: 0, ...extra });
+  const t = AHORA_RESUMEN;
+  const evalua = (sinDato) => evaluarTorre({ filas: [1.5, 1, 0.5].map((h, i) => fila(t - h * H, i < 2 && sinDato ? { DESCARTES_SONIC_FRAC: null, RH_GABINETE: null } : {})), ahoraMs: t, base: {}, latido: null, abiertas: ['sonico-ciego', 'gabinete-agua'] });
+  const prev = (await vuelta(AHORA, null, torres([falla('sonico-ciego', 'urgente'), falla('gabinete-agua', 'urgente')]))).estadoSiSale;
+  const r = evalua(true);
+  for (const c of ['sonico-ciego', 'gabinete-agua']) {
+    assert.ok(!r.evaluadas.includes(c), c);
+    assert.ok(r.noEvaluadas.some((x) => x.codigo === c && /menos de 3 mediciones válidas/.test(x.motivo)), c);
+  }
+  const v = await evaluarAhora({ lecturas: lecturas(t), estadoPrev: prev, ahoraMs: t, torres: { externos: externosDeTorres([{ torre: 'torre-a', ...r }]), lineas: lineasResumen([{ torre: 'torre-a', ...r }]), memoria: {} } });
+  for (const c of ['sonico-ciego', 'gabinete-agua']) assert.ok(Object.keys(v.estadoSiSale.incidentes).some((k) => k.endsWith(':' + c)), `${c} sigue abierto`);
+  assert.ok(!v.mails.some((m) => m.tipo === 'resuelto'));
+  const res = v.mails.find((m) => m.tipo === 'resumen');
+  assert.match(res.cuerpo.slice(res.cuerpo.indexOf('TORRES DE FLUJO')), /NO EVALUADAS[^\n]*sonico-ciego/);
+  // CONTROL: con las 3 válidas, se evalúan y se resuelven
+  const r2 = evalua(false);
+  const v2 = await evaluarAhora({ lecturas: lecturas(t), estadoPrev: prev, ahoraMs: t, torres: { externos: externosDeTorres([{ torre: 'torre-a', ...r2 }]), lineas: lineasResumen([{ torre: 'torre-a', ...r2 }]), memoria: {} } });
+  for (const c of ['sonico-ciego', 'gabinete-agua']) assert.ok(!Object.keys(v2.estadoSiSale.incidentes).some((k) => k.endsWith(':' + c)), `${c} se cierra`);
 });

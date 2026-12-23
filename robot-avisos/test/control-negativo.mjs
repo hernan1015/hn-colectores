@@ -85,6 +85,10 @@ const MUTANTES = [
   // revisión n3 v3 de Codex (#38): lo no evaluado por datos insuficientes también se dice
   ['torres v3 · noEvaluadas sólo con columnas faltantes', 'torre-vivo/lib/fallas.mjs', 'CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c))', 'CODIGOS.filter((c) => sinColumnas.has(c) && !abiertasAhora.has(c))'],
   ['torres v3 · con no evaluadas dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', "noEvaluadas.length ? `nada urgente en lo evaluado", "false ? `nada urgente en lo evaluado"],
+  // revisión n3 v4 de Codex (#38): cobertura válida antes de dar por evaluada (y cerrar) una urgencia física
+  ['torres v4 · cuenta filas, no mediciones válidas', 'torre-vivo/lib/fallas.mjs', 'const validas = (fs, c) => fs.filter((f) => f[c] != null && Number.isFinite(f[c])).length;', 'const validas = (fs, c) => (fs.some((f) => f[c] != null) ? fs.length : 0);'],
+  ['torres v4 · sónico ciego con 1 válida', 'torre-vivo/lib/fallas.mjs', "'sonico-ciego': { cols: ['DESCARTES_SONIC_FRAC'], min: 3,", "'sonico-ciego': { cols: ['DESCARTES_SONIC_FRAC'], min: 1,"],
+  ['torres v4 · gabinete-agua con 1 válida', 'torre-vivo/lib/fallas.mjs', "'gabinete-agua': { cols: ['RH_GABINETE'], min: 3,", "'gabinete-agua': { cols: ['RH_GABINETE'], min: 1,"],
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
 ];
 
