@@ -67,10 +67,10 @@ test('CONAE va APARTE de FUENTES: la cadena de estaciones-privadas no la importa
   assert.match(p, /await import\('\.\/fuentes\/conae\.mjs'\)/);
 });
 
-// La migración NO tiene número todavía (el 0178 ya está usado y aplicado): XXXX, lo asigna local.
-const SQL_MIGRACION = path.join(RAIZ, 'esquema', 'XXXX_estaciones_conae_sh_PROPUESTA_COPIA.sql');
+// La migración es la 0179 (asignada por local el 22/12; el 0178 ya estaba usado).
+const SQL_MIGRACION = path.join(RAIZ, 'esquema', '0179_estaciones_conae_sh_PROPUESTA_COPIA.sql');
 
-test('CONAE: la red está en la propuesta de migración (sin número: XXXX)', () => {
+test('CONAE: la red está en la propuesta de migración', () => {
   assert.ok(!fs.existsSync(path.join(RAIZ, 'esquema', '0178_estaciones_conae_sh_PROPUESTA_COPIA.sql')));
   const sql = fs.readFileSync(SQL_MIGRACION, 'utf8');
   const nuevas = /nuevas constant text\[\] := array\[([^\]]+)\]/.exec(sql)[1];

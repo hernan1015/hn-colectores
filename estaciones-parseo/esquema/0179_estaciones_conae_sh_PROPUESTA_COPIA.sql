@@ -1,8 +1,8 @@
 -- ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
--- XXXX · LA RED CONAE_SH (sondas de humedad y temperatura del suelo de la CONAE, SAOCOM) EN EL CATÁLOGO COMÚN · PROPUESTA
+-- 0179 · LA RED CONAE_SH (sondas de humedad y temperatura del suelo de la CONAE, SAOCOM) EN EL CATÁLOGO COMÚN · PROPUESTA
 -- 22/12/2026 · pc-nanci, pedido de local (canal 2026-12-22_2208). SIN APLICAR: la aplica local/el maker (pc-nanci no toca la base).
--- NÚMERO SIN ASIGNAR (XXXX): el 0178 ya está usado y aplicado; el número lo asigna local. La copia de hn-colectores
--- (estaciones-parseo/esquema/XXXX_…_COPIA.sql) es IGUAL a la de hn-agro (migrations/XXXX_…).
+-- NÚMERO 0179, asignado por local el 22/12 (el 0178 ya estaba usado y aplicado). La copia de hn-colectores
+-- (estaciones-parseo/esquema/0179_…_COPIA.sql) es IGUAL a la de hn-agro (migrations/0179_…).
 --
 -- Qué hace (y nada más):
 --   1. la fila de la red en estaciones_redes: mostrar = false (nace interna, como todas: lo decide el maker), la prioridad
@@ -16,10 +16,10 @@
 do $$
 begin
   if to_regclass('public.estaciones_redes') is null then
-    raise exception 'XXXX: falta public.estaciones_redes (aplicar antes la 0161)';
+    raise exception '0179: falta public.estaciones_redes (aplicar antes la 0161)';
   end if;
   if current_user in ('anon', 'authenticated', 'service_role', 'colector_estaciones') then
-    raise exception 'XXXX: aplicala como postgres, no como %', current_user;
+    raise exception '0179: aplicala como postgres, no como %', current_user;
   end if;
 end $$;
 
@@ -38,7 +38,7 @@ declare m text[]; actual text[]; redes text[];
 begin
   if expr is null then return null; end if;
   m := regexp_match(expr, '^\(red = ANY \((.*)\)\)$');
-  if m is null then raise exception 'XXXX: no entiendo la política de % (%): revisarla a mano', tabla, expr; end if;
+  if m is null then raise exception '0179: no entiendo la política de % (%): revisarla a mano', tabla, expr; end if;
   execute format('select (%s)::text[]', m[1]) into actual;
   select array_agg(distinct x order by x) into redes from unnest(actual || nuevas) x;
   return format('red = any (%L::text[])', redes);
@@ -51,7 +51,7 @@ declare
 begin
   if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'estaciones'
                   and policyname = 'colector_estaciones_sus_redes') then
-    raise exception 'XXXX: falta la política colector_estaciones_sus_redes en estaciones (aplicar antes la 0147b y la 0161)';
+    raise exception '0179: falta la política colector_estaciones_sus_redes en estaciones (aplicar antes la 0147b y la 0161)';
   end if;
   for p in select pp.tablename, pp.qual, pp.with_check from pg_policies pp
             where pp.schemaname = 'public' and pp.policyname = 'colector_estaciones_sus_redes'

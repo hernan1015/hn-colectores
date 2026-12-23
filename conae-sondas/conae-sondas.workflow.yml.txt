@@ -46,7 +46,7 @@ jobs:
       - name: Dependencias del parseo
         if: ${{ vars.ESTACIONES_PARSEO_ON == 'si' }}
         run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
-      - name: Parseo de la CONAE (R2 → base; sólo con la llave del parseo y la migración XXXX aplicada)
+      - name: Parseo de la CONAE (R2 → base; sólo con la llave del parseo y la migración 0179 aplicada)
         if: ${{ vars.ESTACIONES_PARSEO_ON == 'si' && vars.CONAE_PARSEO_ON == 'si' }}
         env:
           PARSEO_R2_ACCESS_KEY_ID: ${{ secrets.PARSEO_R2_ACCESS_KEY_ID }}

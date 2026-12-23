@@ -49,7 +49,7 @@ Las lecturas imposibles **se marcan con su motivo y nunca se usan**. El valor ta
 - El parseo (`estaciones-parseo/fuentes/conae.mjs`, red `CONAE_SH`) arma **una estación por sitio**. Los sensores, con su última lectura ya controlada, van en `metadatos.conae`.
 - **A `estaciones_lecturas` no escribe nada.** Esa tabla es del aire: una T de suelo en `temp_c` sería un número equivocado para las heladas, la ET o el selector de fuentes.
 - Va **aparte** de las 9 fuentes de la ronda: sólo corre con `--fuentes conae`.
-- Necesita la migración **XXXX** (`XXXX_estaciones_conae_sh_PROPUESTA.sql`; el número lo asigna local, el 0178 ya está usado), que todavía está **SIN APLICAR**.
+- Necesita la migración **0179** (`0179_estaciones_conae_sh_PROPUESTA.sql`), que todavía está **SIN APLICAR**.
 - Llaves: `ESTACIONES_PARSEO_ON = si` y `CONAE_PARSEO_ON = si`.
 - El mapa de estaciones de HN AGRO (`_v1939`) lo lee de ahí.
 
@@ -73,7 +73,7 @@ Para sumarla, en `robot-avisos/lib/resumen.mjs` (o donde arme el resumen) hay qu
 
 1. Copiar `conae-sondas.workflow.yml.txt` a `.github/workflows/conae-sondas.yml`. Lo hace el maker: el token de pc-nanci no tiene el permiso `workflow`.
 2. Poner la variable del repo `CONAE_SONDAS_ON = si`.
-3. Para la base: aplicar la XXXX y después poner `CONAE_PARSEO_ON = si`.
+3. Para la base: aplicar la 0179 y después poner `CONAE_PARSEO_ON = si`.
 
 ## Tests
 
