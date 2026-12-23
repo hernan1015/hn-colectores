@@ -199,6 +199,9 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
       const l = leerSerieCsv(x.cuerpo, ahora);
       // un 200 con otra forma (página de mantenimiento, vacía) NO es una serie recibida: sigue pendiente
       if (l.formato !== 'ok') { formatoInvalido++; pendiente(l.formato); continue; }
+      // REGLA INVERSA (revisión n3 v4): un sensor sale de `faltan` SÓLO si su serie trae ≥1 lectura útil (humedad o temperatura
+      // válidas que pasan el QC). Filas vacías, sólo CE, todo imposible u hora adelantada → sigue pendiente.
+      if (!l.lecturas.some((y) => y.util)) { formatoInvalido++; pendiente('sin_lecturas_utiles'); continue; }
       filas += l.lecturas.length;
       imposibles += l.lecturas.filter((y) => y.marcas.some((m) => /_imposible$/.test(m))).length;
       utiles += l.lecturas.filter((y) => y.util).length;
@@ -215,7 +218,7 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
       await almacen.escribir(kSerie, JSON.stringify({ leido: previa?.leido || iso, actualizado: iso, atribucion: ATRIBUCION, desde, hasta,
         completa, faltan, sensores: sensoresDia }));
     }
-    serie = { pedidos: pedidosSerie, sensores_activos: previa ? sensoresDia.length + faltan.length : lista.length, pendientes: previa ? lista.length : 0,
+    serie = { dia: hasta, pedidos: pedidosSerie, sensores_activos: previa ? sensoresDia.length + faltan.length : lista.length, pendientes: previa ? lista.length : 0,
       con_serie: out.length, fallidos, formato_invalido: formatoInvalido, filas, utiles, imposibles, recortada, completa, faltan: faltan.length, corte: cortada ? 'corte' : null,
       cortes_seguidos: Number(mSerie?.seguidos) || 0, ...(pruebaSerie ? { prueba_marca: true } : {}) };
     resumen.serie = serie;

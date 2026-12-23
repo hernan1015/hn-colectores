@@ -86,6 +86,12 @@ export function lineaResumen(estado, ahoraMs) {
   if (t.activos_imposibles) partes.push(`${t.activos_imposibles} activo(s) con lecturas imposibles (marcadas, no se usan)`);
   if (estado.corte && estado.corte.seguidos) partes.push(`${estado.corte.seguidos} corrida(s) seguidas con corte del servidor`);
   if (estado.serie && estado.serie.cortes_seguidos) partes.push(`la serie lleva ${estado.serie.cortes_seguidos} corrida(s) seguidas con corte`);
-  if (estado.serie && estado.serie.completa === false) partes.push(`la serie de hoy está incompleta (faltan ${estado.serie.faltan || 0})`);
+  if (estado.serie && estado.serie.completa === false) {
+    // «de hoy» sólo si la serie es del día de HOY en Argentina (UTC−3); si es de otro día, se la nombra con su fecha (n3 v4)
+    const hoy = new Date(ahoraMs - 3 * H).toISOString().slice(0, 10);
+    const dia = /^\d{4}-\d{2}-\d{2}$/.test(estado.serie.dia || '') ? estado.serie.dia : null;
+    partes.push(dia === hoy ? `la serie de hoy está incompleta (faltan ${estado.serie.faltan || 0})`
+      : `la serie del ${dia || 'día anterior'} quedó incompleta (faltan ${estado.serie.faltan || 0})`);
+  }
   return partes.join(' · ') + '.';
 }

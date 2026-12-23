@@ -481,3 +481,50 @@ test('⑧ una tabla con rows: [] no es «ok»: la corrida es «tabla_vacia» y e
   assert.equal(e.tabla.sensores, antes.tabla.sensores);
   assert.equal((await al.listar(PREF)).filter((k) => /\d{4}\.json$/.test(k)).length, 1);   // no se escribe una ronda vacía
 });
+
+// ── ⑨ cuarta vuelta de Codex (n3 v4): un sensor sale de `faltan` SÓLO con ≥1 lectura útil ──
+test('⑨ regla inversa: sólo una serie con ≥1 lectura útil saca al sensor de faltan; todo lo demás queda con su motivo', async () => {
+  const cab = SERIE.split(/\r?\n/)[0];
+  const cols = cab.split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+  const fila = (o) => cols.map((k) => (k === 'Fecha' ? '2026-12-22 10:00:00+00:00' : k === 'Humedad' ? (o.h ?? '')
+    : k === 'Temperatura' ? (o.t ?? '') : k === 'Conductividad Electrica' ? (o.ce ?? '') : '')).join(',');
+  const casos = [
+    ['sin filas', cab + '\n', 'sin_filas'],
+    ['filas con fecha y mediciones vacías', cab + '\n' + fila({}) + '\n' + fila({}) + '\n', 'sin_lecturas_utiles'],
+    ['sólo CE', cab + '\n' + fila({ ce: 0.05 }) + '\n', 'sin_lecturas_utiles'],
+    ['todo imposible', cab + '\n' + fila({ t: -31.7 }) + '\n' + fila({ h: -0.03 }) + '\n', 'sin_lecturas_utiles'],
+    ['formato raro', '<html>mantenimiento</html>', 'formato_cambiado'],
+    ['hora adelantada', cab + '\n' + fila({ t: 20, h: 0.2 }).replace('2026-12-22 10:00', '2026-12-23 10:00') + '\n', 'sin_lecturas_utiles'],
+    ['control: una lectura útil (sólo humedad)', cab + '\n' + fila({}) + '\n' + fila({ h: 0.21 }) + '\n', null],
+    ['control: una lectura útil (sólo temperatura)', cab + '\n' + fila({ t: 22.4 }) + '\n', null],
+  ];
+  for (const [nombre, cuerpo, motivo] of casos) {
+    const al = almacenCarpeta(temporal());
+    const F = fetchGuion((n) => (n === 5 ? [200, cuerpo] : [200, SERIE]));    // el caso le toca al ÚLTIMO pendiente
+    await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO });
+    const s = await leerSerieDia(al);
+    if (motivo) {
+      assert.equal(s.completa, false, nombre);
+      assert.deepEqual(s.faltan.map((x) => x.motivo), [motivo], nombre);
+      assert.equal(s.sensores.length, 3, nombre);
+    } else {
+      assert.equal(s.completa, true, nombre);
+      assert.deepEqual(s.faltan, [], nombre);
+      assert.equal(s.sensores.length, 4, nombre);
+    }
+  }
+});
+
+test('⑨ lineaResumen dice «serie de hoy» sólo si la serie es de hoy (fecha AR); si no, la nombra con su fecha', () => {
+  const base = estadoNuevo(null, { ahoraMs: LEIDO, tabla: { ok: true, firma: 'f', conteo: contar(leerTabla(TABLA, LEIDO).sensores) },
+    serie: { dia: '2026-12-22', completa: false, faltan: 2 } });
+  assert.match(lineaResumen(base, LEIDO + H), /la serie de hoy está incompleta \(faltan 2\)/);
+  // el 23/12 a las 00:30 ART la serie guardada es la del 22: no es «de hoy»
+  const otroDia = Date.parse('2026-12-23T03:30:00Z');
+  const l = lineaResumen({ ...base, tabla: { ...base.tabla, ultima_ok: new Date(otroDia).toISOString() } }, otroDia);
+  assert.doesNotMatch(l, /serie de hoy/);
+  assert.match(l, /la serie del 2026-12-22 quedó incompleta \(faltan 2\)/);
+  // a las 23:30 ART del 22 (02:30 UTC del 23) sigue siendo «de hoy»: cuenta la fecha AR, no la UTC
+  const tarde = Date.parse('2026-12-23T02:30:00Z');
+  assert.match(lineaResumen({ ...base, tabla: { ...base.tabla, ultima_ok: new Date(tarde).toISOString() } }, tarde), /serie de hoy/);
+});
