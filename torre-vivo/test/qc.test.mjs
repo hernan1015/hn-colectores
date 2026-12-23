@@ -53,7 +53,8 @@ test('cierre del balance por día: ~0,8 está bien, 0,4 no; con poca energía no
 });
 
 test('qcSerie cuenta los porcentajes de datos buenos', () => {
-  const s = qcSerie([filaSana(T), filaSana(T + 1800e3, { P: 2 }), filaSana(T + 3600e3), filaSana(T + 5400e3)], cfg);
+  // (con `ms`: la fila anterior es contexto sólo si es la media hora inmediatamente anterior)
+  const s = qcSerie([filaSana(T, { ms: T }), filaSana(T + 1800e3, { P: 2, ms: T + 1800e3 }), filaSana(T + 3600e3, { ms: T + 3600e3 }), filaSana(T + 5400e3, { ms: T + 5400e3 })], cfg);
   assert.equal(s.buenosPct.H, 100); assert.equal(s.buenosPct.FC, 50);      // la de lluvia y la siguiente
   assert.equal(s.motivos.lluvia, 2);
 });

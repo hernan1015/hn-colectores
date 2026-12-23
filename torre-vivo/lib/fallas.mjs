@@ -115,10 +115,18 @@ export const COBERTURA = Object.freeze({
   'gabinete-agua': { cols: ['RH_GABINETE'], min: 3, donde: '2 h' },
   'gabinete-humedo': { cols: ['RH_GABINETE'], min: 24, donde: '24 h' },
   'gabinete-calor': { cols: ['T_GABINETE'], min: 24, donde: '24 h' },
-  'ruido-TA': { cols: ['TA'], min: 3, donde: 'la ventana de ruido' },
+  'ruido-TA': { cols: ['TA'], min: 8, donde: 'la ventana de ruido' },   // 6 saltos piden 6 tríos: 8 medias horas
   'incoherente-ta': { cols: ['TA'], min: 40, donde: 'el día de ayer' },
   'pluviometro': { cols: ['P'], min: 40, donde: 'el día de ayer' },
 });
+
+/**
+ * I2 (revisión n3 v5 de Codex): una ventana que la regla declara CONTINUA («8 medias horas seguidas», «la media hora
+ * anterior», tríos para el ruido) exige sellos consecutivos de 30 min. El único helper para eso.
+ */
+export const MEDIA_HORA = 1800e3;
+export const consecutivas = (a, b) => !!(a && b) && b.ms - a.ms === MEDIA_HORA;
+export const continua = (fs) => fs.every((f, i) => !i || consecutivas(fs[i - 1], f));
 
 /** Por qué no se pudo evaluar cada falla cuando NO es por columnas faltantes. */
 const MOTIVO_NO_EVAL = {
@@ -192,24 +200,31 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   const secas24 = u24.filter((f) => !llovio(filas, f.ms, 3)), secas6 = u6.filter((f) => !llovio(filas, f.ms, 3));
 
   // ---- 2 · analizador de gases ----
+  // I1 (revisión n3 v5 de Codex): un código se cierra sólo si en esta ronda se lo miró y dio AUSENTE. Cuando una falla
+  // ESCALA (lente-sucia/banderas → analizador-ciego, sonico-descartes → sonico-ciego, bateria-baja → bateria,
+  // gabinete-humedo → gabinete-agua, reloj-deriva → reloj), el código menor se mira IGUAL (nada de `else if`): si sigue
+  // presente y estaba abierto, sigue abierto; si sigue presente y no estaba abierto, queda «incluido» en el mayor (no se
+  // abre aparte, y no figura como evaluado-ausente). Sólo un menor que dio ausente se puede cerrar.
+  const subsumidas = new Set();
+  const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor) || abiertas.has(f.codigo)) fallas.push(f); else subsumidas.add(f.codigo); };
   cubre('analizador-ciego', u2); cubre('lente-sucia', secas24); cubre('banderas-analizador', secas6);
   const senal2 = med(u2.map((f) => f.SIGNAL_IRGA));
   const diag2 = med(u2.map((f) => f.DIAG_IRGA_FRAC));
   if (u2.length >= 3 && seco2 && ((senal2 != null && senal2 < u.senalCiegoPct) || (diag2 != null && diag2 > u.diagIrgaUrgente)))
     fallas.push(falla('analizador-ciego', 'urgente', 'fisico', 'analizador de gases ciego', 'limpiar la ventana del analizador; si no vuelve, revisarlo',
       'kit de limpieza de la lente, agua destilada, analizador de repuesto si hay', [`señal ${senal2} % y banderas ${diag2} en 2 h sin lluvia`]));
-  else {
+  {   // (I1: se mira aunque el analizador esté ciego)
     const secas = secas24;
     const senal24 = med(secas.map((f) => f.SIGNAL_IRGA));
     if (secas.length < 12 || senal24 == null) noEval.add('lente-sucia');
     if (secas.length >= 12 && senal24 != null && senal24 < u.senalSuciaPct)
-      fallas.push(falla('lente-sucia', 'visita', 'fisico', 'lente del analizador sucia (señal baja con tiempo seco)', 'limpiar la ventana del analizador en la próxima visita',
+      pushMenor('analizador-ciego', falla('lente-sucia', 'visita', 'fisico', 'lente del analizador sucia (señal baja con tiempo seco)', 'limpiar la ventana del analizador en la próxima visita',
         'kit de limpieza de la lente', [`señal mediana ${senal24} % en 24 h secas`]));
     // (secas6: con lluvia las banderas son normales: no cuentan)
     const diag6 = med(secas6.map((f) => f.DIAG_IRGA_FRAC));
     if (secas6.length < 8 || diag6 == null) noEval.add('banderas-analizador');
     if (secas6.length >= 8 && diag6 != null && diag6 > u.diagIrgaVisita)
-      fallas.push(falla('banderas-analizador', 'visita', 'fisico', 'banderas de diagnóstico del analizador', 'revisar el analizador (bandera de diagnóstico prendida)', 'notebook con el programa del analizador', [`${r2(diag6 * 100)} % de muestras con bandera en 6 h`]));
+      pushMenor('analizador-ciego', falla('banderas-analizador', 'visita', 'fisico', 'banderas de diagnóstico del analizador', 'revisar el analizador (bandera de diagnóstico prendida)', 'notebook con el programa del analizador', [`${r2(diag6 * 100)} % de muestras con bandera en 6 h`]));
   }
   // deriva del cero: contra su línea de base Y contra la red (las dos; con una sola no se sabe quién se corrió)
   const mediodias48 = ultimas(filas, 48, ahoraMs).filter(mediodia);
@@ -241,8 +256,8 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   cubre('torre-inclinada', u6);
   if (u2.length >= 3 && seco2 && son2 != null && son2 > u.sonicoUrgente)
     fallas.push(falla('sonico-ciego', 'urgente', 'fisico', 'anemómetro sónico sin datos válidos', 'revisar el sónico (transductores, cable)', 'sónico de repuesto o cable', [`${r1(son2 * 100)} % de muestras descartadas en 2 h sin lluvia`]));
-  else if (secasS.length >= 8 && son6 != null && son6 > u.sonicoVisita)
-    fallas.push(falla('sonico-descartes', 'visita', 'fisico', 'el sónico descarta muestras', 'revisar el sónico y limpiar los transductores en la próxima visita', 'paño, agua destilada', [`${r1(son6 * 100)} % descartadas en 6 h`]));
+  if (secasS.length >= 8 && son6 != null && son6 > u.sonicoVisita)
+    pushMenor('sonico-ciego', falla('sonico-descartes', 'visita', 'fisico', 'el sónico descarta muestras', 'revisar el sónico y limpiar los transductores en la próxima visita', 'paño, agua destilada', [`${r1(son6 * 100)} % descartadas en 6 h`]));
   const incl = med(u6.map(inclinacion));
   if (incl == null || base.inclinacionDeg == null || u6.filter((f) => inclinacion(f) != null).length < 4) noEval.add('torre-inclinada');
   if (incl != null && base.inclinacionDeg != null && u6.filter((f) => inclinacion(f) != null).length >= 4 && Math.abs(incl - base.inclinacionDeg) > u.inclinacionDeg)
@@ -252,11 +267,14 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   // ---- 4 · energía ----
   // si la carga solar ANDA (cargó normal el último día de sol, o está cargando ahora), la batería se está recuperando: la
   // proyección no vale (evita el ida y vuelta del aviso justo después del arreglo). El piso absoluto de tensión vale siempre.
-  const cargaAhora = base.cargaMax > 0 && ultimas(filas, 3, ahoraMs).some((f) => (f.I_CARGA ?? 0) >= u.cargaRelativaMin * base.cargaMax);
+  // I3 (revisión n3 v5 de Codex): la recuperación que anula la proyección tiene que ser POSTERIOR a la caída que se proyecta
+  // (carga normal medida después del último mínimo de tensión); un máximo de carga de antes no dice que se esté recuperando
+  const proyCruda = proyeccionBateria(filas, u);
+  const cargaNormal = (f) => Number.isFinite(f.I_CARGA) && f.I_CARGA >= u.cargaRelativaMin * base.cargaMax;
   const diasSol = porDia(ultimas(filas, 72, ahoraMs)).filter((d) => { const dd = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dd.length >= 12 && med(dd.map((f) => f.SW_IN)) > u.diaSoleadoSw; });
   const ultSol = diasSol[diasSol.length - 1];
-  const cargaSana = cargaAhora || (base.cargaMax > 0 && ultSol && Math.max(...ultSol.filas.map((f) => f.I_CARGA ?? 0)) >= u.cargaRelativaMin * base.cargaMax);
-  const proy = cargaSana ? { dias: null, minimos: proyeccionBateria(filas, u).minimos } : proyeccionBateria(filas, u);
+  const cargaSana = base.cargaMax > 0 && proyCruda.msUltimoMinimo != null && filas.some((f) => f.ms > proyCruda.msUltimoMinimo && f.ms <= ahoraMs && cargaNormal(f));
+  const proy = cargaSana ? { dias: null, minimos: proyCruda.minimos, msUltimoMinimo: proyCruda.msUltimoMinimo } : proyCruda;
   const diasUrgente = abiertas.has('bateria') ? u.bateriaCierreDias : u.bateriaUrgenteDias;
   // la batería se evalúa (y se puede CERRAR) sólo con V_BAT en el ÚLTIMO dato y datos para proyectar (3 ventanas de 24 h)
   cubre('bateria', u24); cubre('bateria-baja', u24);
@@ -266,8 +284,8 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
     fallas.push(falla('bateria', 'urgente', 'fisico', 'batería camino a apagarse', 'ir antes del apagado: batería, panel, regulador', 'batería de 12 V cargada, multímetro, regulador de repuesto',
       [`batería ${ult.V_BAT} V; mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ${proy.dias != null ? 'se apaga en ~' + r1(proy.dias) + ' días' : 'ya por debajo de ' + u.bateriaUrgenteV + ' V'}`]));
   // la visita sólo si hubo SOL y aun así baja (si baja por una semana nublada es el clima: avisa recién si va al corte)
-  else if (proy.dias != null && proy.dias < u.bateriaVisitaDias && conSol(filas, ahoraMs, u))
-    fallas.push(falla('bateria-baja', 'visita', 'fisico', 'la batería viene bajando', 'revisar batería y carga en la próxima visita', 'multímetro', [`mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ~${r1(proy.dias)} días al corte`]));
+  if (proy.dias != null && proy.dias < u.bateriaVisitaDias && conSol(filas, ahoraMs, u))
+    pushMenor('bateria', falla('bateria-baja', 'visita', 'fisico', 'la batería viene bajando', 'revisar batería y carga en la próxima visita', 'multímetro', [`mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ~${r1(proy.dias)} días al corte`]));
   const dias = porDia(ultimas(filas, 72, ahoraMs));
   const soleados = dias.filter((d) => { const dia = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dia.length >= 12 && med(dia.map((f) => f.SW_IN)) > u.diaSoleadoSw; });
   const ultS = soleados[soleados.length - 1];
@@ -287,8 +305,8 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   if (!(u24.length >= 24)) noEval.add('gabinete-humedo');
   if (u2.length >= 3 && rh2 != null && rh2 > u.gabineteAguaRh)
     fallas.push(falla('gabinete-agua', 'urgente', 'fisico', 'agua o condensación en el gabinete', 'ir a secar el gabinete, revisar la junta y los pasacables', 'desecante, sellador, pasacables', [`humedad interna ${rh2} % en 2 h`]));
-  else if (u24.length >= 24 && rh24 != null && rh24 > u.gabineteHumedoRh)
-    fallas.push(falla('gabinete-humedo', 'visita', 'fisico', 'gabinete húmedo', 'cambiar el desecante en la próxima visita', 'desecante', [`humedad interna mediana ${rh24} % en 24 h`]));
+  if (u24.length >= 24 && rh24 != null && rh24 > u.gabineteHumedoRh)
+    pushMenor('gabinete-agua', falla('gabinete-humedo', 'visita', 'fisico', 'gabinete húmedo', 'cambiar el desecante en la próxima visita', 'desecante', [`humedad interna mediana ${rh24} % en 24 h`]));
   if (u24.length && t24 > u.gabineteCalorC)
     fallas.push(falla('gabinete-calor', 'visita', 'fisico', 'gabinete muy caliente', 'revisar la ventilación y la sombra del gabinete', null, [`máxima interna ${t24} °C`]));
 
@@ -297,21 +315,25 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   if (deriva == null) { noEval.add('reloj'); noEval.add('reloj-deriva'); if (!hay(u2, 'DERIVA_RELOJ_S')) { sinColumnas.set('reloj', 'falta la columna DERIVA_RELOJ_S'); sinColumnas.set('reloj-deriva', 'falta la columna DERIVA_RELOJ_S'); } }
   if (deriva != null && Math.abs(deriva) > u.relojUrgenteS)
     fallas.push(falla('reloj', 'urgente', 'fisico', 'el reloj de la torre está corrido', 'sincronizar el reloj (GPS/NTP) ya: las medias horas dejan de coincidir', 'notebook, antena GPS', [`deriva ${r1(deriva)} s`]));
-  else if (deriva != null && Math.abs(deriva) > u.relojVisitaS)
-    fallas.push(falla('reloj-deriva', 'visita', 'fisico', 'el reloj de la torre se va corriendo', 'revisar la sincronización (GPS/NTP) en la próxima visita', 'antena GPS', [`deriva ${r1(deriva)} s`]));
+  if (deriva != null && Math.abs(deriva) > u.relojVisitaS)
+    pushMenor('reloj', falla('reloj-deriva', 'visita', 'fisico', 'el reloj de la torre se va corriendo', 'revisar la sincronización (GPS/NTP) en la próxima visita', 'antena GPS', [`deriva ${r1(deriva)} s`]));
 
   // ---- 7 · datos ----
   const ventana = filas.slice(-u.clavadaFilas);
-  const ventanaOk = ventana.length === u.clavadaFilas && ventana[0].ms > ahoraMs - (u.clavadaFilas / 2 + 1) * H;
+  const ventanaLlena = ventana.length === u.clavadaFilas && ventana[0].ms > ahoraMs - (u.clavadaFilas / 2 + 1) * H;
+  const ventanaOk = ventanaLlena && continua(ventana);           // I2: 8 medias horas SEGUIDAS, sin huecos
+  if (ventanaLlena && !ventanaOk) for (const v of [...VARS_CRITICAS, ...VARS_AUX]) sinColumnas.set('clavada-' + v, 'hueco en la ventana de 4 h');
   for (const v of [...VARS_CRITICAS, ...VARS_AUX]) {
     // sin la ventana entera, o con algún hueco de esa variable, no se puede decir que está (o que dejó de estar) clavada
-    if (!ventanaOk || ventana.some((f) => f[v] == null)) { noEval.add('clavada-' + v); if (ventanaOk && !hay(ventana, v)) sinColumnas.set('clavada-' + v, 'falta la columna ' + v); }
+    if (!ventanaOk || ventana.some((f) => !Number.isFinite(f[v]))) { noEval.add('clavada-' + v);   // (un NaN no es un valor: propiedades v5)
+      if (ventanaOk && !hay(ventana, v)) sinColumnas.set('clavada-' + v, 'falta la columna ' + v); }
   }
   if (ventanaOk) {
     for (const v of [...VARS_CRITICAS, ...VARS_AUX]) {
       const xs = ventana.map((f) => f[v]);
-      if (v === 'RH' && xs[0] >= 99.5) continue;                    // saturado (niebla, rocío): es físico, no un sensor clavado
-      if (xs.every((x) => x != null) && xs.every((x) => x === xs[0])) {
+      // saturado (niebla, rocío): es físico, no un sensor clavado; pero tampoco prueba que NO lo esté (I1): no evaluada
+      if (v === 'RH' && xs[0] >= 99.5) { noEval.add('clavada-RH'); sinColumnas.set('clavada-RH', 'RH saturada (niebla o rocío): no se puede saber'); continue; }
+      if (xs.every(Number.isFinite) && xs.every((x) => x === xs[0])) {
         const crit = VARS_CRITICAS.includes(v);
         fallas.push(falla(`clavada-${v}`, crit ? 'urgente' : 'visita', 'datos', `${v} clavada en ${xs[0]} hace ${u.clavadaFilas / 2} h`,
           crit ? 'pérdida de datos en curso: revisar el sensor de ' + v : 'revisar el sensor de ' + v + ' en la próxima visita', 'sensor de repuesto si hay', [`${u.clavadaFilas} medias horas seguidas con ${xs[0]}`]));
@@ -320,11 +342,15 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   }
   let saltos = 0;
   const uR = ultimas(filas, u.ruidoVentanaH, ahoraMs);
+  let trios = 0;
   for (let i = 1; i < uR.length - 1; i++) {
+    if (!consecutivas(uR[i - 1], uR[i]) || !consecutivas(uR[i], uR[i + 1])) continue;     // I2: el trío tiene que ser seguido
     const [a, b, c] = [uR[i - 1].TA, uR[i].TA, uR[i + 1].TA];
-    if (a != null && b != null && c != null && Math.abs(b - (a + c) / 2) > u.ruidoSaltoTa) saltos++;
+    if (![a, b, c].every(Number.isFinite)) continue;
+    trios++;
+    if (Math.abs(b - (a + c) / 2) > u.ruidoSaltoTa) saltos++;
   }
-  cubre('ruido-TA', uR);
+  if (cubre('ruido-TA', uR) && trios < u.ruidoSaltos) { noEval.add('ruido-TA'); sinColumnas.set('ruido-TA', `menos de ${u.ruidoSaltos} tríos seguidos de TA en ${u.ruidoVentanaH} h`); }
   if (saltos >= u.ruidoSaltos) fallas.push(falla('ruido-TA', 'visita', 'datos', 'la temperatura del aire salta (ruido)', 'revisar el termohigrómetro y su cable', 'sensor de repuesto', [`${saltos} saltos de más de ${u.ruidoSaltoTa} °C en ${u.ruidoVentanaH} h`]));
   // el cierre del balance que cae de golpe (ayer contra la mediana de los días anteriores)
   const completos = porDia(filas, { completos: true }).filter((d) => d.dia < diaLocal(ahoraMs));
@@ -347,7 +373,8 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
     if (est.p != null && est.p > u.estacionLluviaMm && p === 0 && hay(ayerD.filas, 'P'))
       fallas.push(falla('pluviometro', 'visita', 'datos', 'la torre no registró lluvia y la estación sí', 'destapar y revisar el pluviómetro', null, [`estación ${r1(est.p)} mm, torre 0 mm el ${ayerD.dia}`]));
   }
-  const escenas = satelite.map((s) => { const d = completos.find((x) => x.dia === s.dia); if (!d) return null; const le = d.filas.reduce((a, f) => a + (f.LE ?? 0) * 1800, 0); return { dia: s.dia, torre: le / 2.45e6, sat: s.et }; }).filter((x) => x && x.sat > 0.5).slice(-u.sateliteEscenas);
+  const escenas = satelite.map((s) => { const d = completos.find((x) => x.dia === s.dia); if (!d) return null; const val = d.filas.filter((f) => Number.isFinite(f.LE)); if (val.length < 44) return null;   // I4: un LE faltante nunca cuenta como cero
+    const le = val.reduce((a, f) => a + f.LE * 1800, 0) * 48 / val.length; return { dia: s.dia, torre: le / 2.45e6, sat: s.et }; }).filter((x) => x && x.sat > 0.5).slice(-u.sateliteEscenas);
   if (escenas.length === u.sateliteEscenas && escenas.every((x) => x.torre / x.sat < u.sateliteRango[0] || x.torre / x.sat > u.sateliteRango[1]))
     fallas.push(falla('incoherente-satelite', 'visita', 'datos', 'la ET de la torre no coincide con la del satélite', 'revisar el analizador y el sónico (y la huella de la torre)', null, escenas.map((x) => `${x.dia}: torre ${r1(x.torre)} mm, satélite ${r1(x.sat)} mm`)));
 
@@ -359,13 +386,13 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
     if (!cubre('pluviometro', ayerD.filas) || est.p == null) noEval.add('pluviometro');
   }
   if (escenas.length < u.sateliteEscenas) noEval.add('incoherente-satelite');
-  const evaluadas = CODIGOS.filter((c) => !noEval.has(c));
+  const evaluadas = CODIGOS.filter((c) => !noEval.has(c) && !subsumidas.has(c));
   // una falla sin sus columnas NO se informa como abierta ni como cerrada: queda como estaba, y el resumen lo dice
   // una falla DETECTADA (con lo que sí vino) queda abierta; las demás sin sus columnas: ni se abren ni se cierran, y se dicen
   const abiertasAhora = new Set(fallas.map((f) => f.codigo));
   // revisión n3 v3 de Codex (#38): TODO lo que no se pudo evaluar sale con su motivo (columnas, datos insuficientes, sin base,
   // sin datos externos), no sólo lo de columnas faltantes: así el resumen nunca da tranquilidad sobre lo que no miró
-  return { fallas, evaluadas, noEvaluadas: CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c)).map((codigo) => ({ codigo, motivo: sinColumnas.get(codigo) || MOTIVO_NO_EVAL[codigo] || 'datos insuficientes en la ventana' })) };
+  return { fallas, evaluadas, incluidas: [...subsumidas], noEvaluadas: CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c) && !subsumidas.has(c)).map((codigo) => ({ codigo, motivo: sinColumnas.get(codigo) || MOTIVO_NO_EVAL[codigo] || 'datos insuficientes en la ventana' })) };
 }
 
 const conSol = (filas, ahoraMs, u) => porDia(ultimas(filas, 72, ahoraMs)).some((d) => { const dia = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dia.length >= 12 && med(dia.map((f) => f.SW_IN)) > u.diaSoleadoSw; });
@@ -377,16 +404,21 @@ const conSol = (filas, ahoraMs, u) => porDia(ultimas(filas, 72, ahoraMs)).some((
 export function proyeccionBateria(filas, u = UMBRALES_FALLAS) {
   const fin = filas.length ? filas[filas.length - 1].ms : 0;
   const minimos = [];
+  let msUltimoMinimo = null;                      // cuándo fue el mínimo de la última ventana (para I3)
   for (let k = 4; k >= 0; k--) {
-    const v = filas.filter((f) => f.ms > fin - (k + 1) * DIA && f.ms <= fin - k * DIA && f.V_BAT != null).map((f) => f.V_BAT);
-    if (v.length >= 12) minimos.push(Math.min(...v));
+    const fs = filas.filter((f) => f.ms > fin - (k + 1) * DIA && f.ms <= fin - k * DIA && Number.isFinite(f.V_BAT));
+    if (fs.length >= 12) {
+      const m = Math.min(...fs.map((f) => f.V_BAT));
+      minimos.push(m);
+      if (k === 0) msUltimoMinimo = fs.filter((f) => f.V_BAT === m).pop().ms;
+    }
   }
-  if (minimos.length < 3) return { dias: null, minimos };
+  if (minimos.length < 3) return { dias: null, minimos, msUltimoMinimo };
   const ult3 = minimos.slice(-4);
   const m = pendiente(ult3);
   const bajando = ult3.every((x, i) => !i || x < ult3[i - 1]);
-  if (m > u.bateriaPendienteVdia || !bajando) return { dias: null, minimos };
-  return { dias: Math.max(0, (minimos[minimos.length - 1] - u.bateriaCorteV) / -m), minimos };
+  if (m > u.bateriaPendienteVdia || !bajando) return { dias: null, minimos, msUltimoMinimo };
+  return { dias: Math.max(0, (minimos[minimos.length - 1] - u.bateriaCorteV) / -m), minimos, msUltimoMinimo };
 }
 
 export const CODIGOS = Object.freeze(['callada', 'perdida-datos', 'analizador-ciego', 'lente-sucia', 'banderas-analizador', 'deriva-co2', 'deriva-h2o', 'sonico-ciego', 'sonico-descartes',
