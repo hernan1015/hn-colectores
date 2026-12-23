@@ -1,0 +1,57 @@
+# HN AGRO · colector de la Red Telemétrica de Humedad y Temperatura del Suelo (SAOCOM, ©CONAE). Ver conae-sondas/LEEME.md.
+# Datos PÚBLICOS de la CONAE: siempre se cita «CONAE».
+# PARA INSTALARLO (el token de pc-nanci no tiene el permiso «workflow»; lo hace el maker): copiar este archivo a
+# .github/workflows/conae-sondas.yml y poner la variable del repo CONAE_SONDAS_ON = 'si'. Nada se programa en ninguna PC.
+# Cada hora (minuto 37, lejos de la ronda de estaciones a los :11 y del robot a los :26/:56): la tabla de la CONAE (UN pedido) a
+# R2 privado; desde las 06 ART, una vez por día, la serie de los sensores activos (de a uno, 3 s entre pedidos, como mucho 30
+# pedidos por corrida). Ante 403/429 se corta en el acto; ante 5xx o timeout, al segundo seguido. 3 corridas cortadas seguidas
+# → no se pide más (cada 6 h, un pedido de prueba). Después, el parseo de la última hora a la base (sólo con su llave).
+# Apagado: CONAE_SONDAS_ON distinta de 'si'. El registro es PÚBLICO: sólo cantidades (nunca sitios ni coordenadas).
+name: colector-conae-sondas
+on:
+  schedule:
+    - cron: '37 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: colector-conae-sondas
+  cancel-in-progress: false
+jobs:
+  ronda:
+    if: ${{ vars.CONAE_SONDAS_ON == 'si' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            conae-sondas
+            estaciones-privadas
+            sipan-alto-valle/lib
+            estaciones-parseo
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Tests (sin red)
+        run: node --test conae-sondas/test/conae.test.mjs
+      - name: Tabla (y la serie del día, si toca)
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: node conae-sondas/colector.mjs
+      - name: Dependencias del parseo
+        if: ${{ vars.ESTACIONES_PARSEO_ON == 'si' }}
+        run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
+      - name: Parseo de la CONAE (R2 → base; sólo con la llave del parseo y la 0178 aplicada)
+        if: ${{ vars.ESTACIONES_PARSEO_ON == 'si' && vars.CONAE_PARSEO_ON == 'si' }}
+        env:
+          PARSEO_R2_ACCESS_KEY_ID: ${{ secrets.PARSEO_R2_ACCESS_KEY_ID }}
+          PARSEO_R2_SECRET_ACCESS_KEY: ${{ secrets.PARSEO_R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          PARSEO_PG_URL: ${{ secrets.SIPAN_PG_URL }}
+        run: node estaciones-parseo/parsear.mjs --horas 8 --fuentes conae || echo "parseo con error"
