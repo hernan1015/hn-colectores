@@ -52,7 +52,7 @@ export function radarDeAyer(lineas, ahoraMs) {
 }
 
 /** El mail del resumen. `lecturas` como en robot.vuelta; `estado` = el estado DESPUÉS de la vuelta. */
-export function armarResumen({ lecturas, estado, ahoraMs, claves = {} }) {
+export function armarResumen({ lecturas, estado, ahoraMs, claves = {}, inmediatos = true }) {
   const p = [];
   const g = granizoDeAyer(lecturas.granizo && lecturas.granizo.barridos, ahoraMs);
   const r = radarDeAyer(lecturas.radar && lecturas.radar.lineas, ahoraMs);
@@ -79,11 +79,21 @@ export function armarResumen({ lecturas, estado, ahoraMs, claves = {} }) {
   const solos = cerrados.filter((h) => h.arreglado && !h.avisado).length;
   const origen = cerrados.filter((h) => h.causa === 'origen').length + abiertos.filter(([, i]) => i.causa === 'origen').length;
   const total = cerrados.length + abiertos.length;
+  // [fix/robot-trabada] lo URGENTE (no se soltó la cancelación, el relanzamiento no se pudo verificar, quedó en cola…) va
+  // ARRIBA del resumen: con los inmediatos apagados, éste es el único aviso
+  const urgentes = [...abiertos.filter(([, i]) => i.urgente).map(([k, i]) => `${i.nombre || k} (abierto): ${i.urgente}`),
+    ...cerrados.filter((h) => h.urgente).map((h) => `${h.nombre || h.clave} (ya cerrado): ${h.urgente}`)];
+  if (urgentes.length) p.unshift(`‼ URGENTE (${urgentes.length}):`, ...urgentes.map((u) => '· ' + u), '');
+  if (estado.avisoMemoria) p.push('', `El robot perdió su memoria (${estado.avisoMemoria.origen}) el ${fmtAR(Date.parse(estado.avisoMemoria.cuando))} y la reconstruyó.`);
+  const hizo = (xs) => xs.map((a) => TEXTO_ACCION[a] || a).join(', ');
   p.push('', `INCIDENTES (24 h): ${total} corte(s) · ${solos} arreglado(s) solo(s) · ${origen} de origen · ${abiertos.length} abierto(s)`);
-  for (const h of cerrados) p.push(`· ${h.nombre || h.clave}: ${fmtAR(Date.parse(h.desde))} → ${fmtAR(Date.parse(h.hasta))} · ${h.causa || '¿?'}${h.acciones && h.acciones.length ? ' · el robot: ' + h.acciones.map((a) => TEXTO_ACCION[a] || a).join(', ') : ''}`);
-  for (const [k, i] of abiertos) p.push(`· ABIERTO ${i.nombre || k}: desde ${fmtAR(Date.parse(i.desde))} · ${i.causa || '¿?'}${i.queHacer ? ' · hacer: ' + i.queHacer : ''}`);
-  p.push('', `Resumen del ${fmtAR(ahoraMs)} ART · robot-avisos (hn-colectores). Mail inmediato sólo con más de 2 h sin dato en el radar, el archivo de granizo, una red entera o una estación clave.`);
-  const asunto = `HN AGRO · resumen del ${dm} · granizo ${g ? g.buenos + '/' + TURNOS : '¿?'} · ${ev ? ev.porRed.map((x) => `${x.nombre} ${x.n24 ?? '¿?'}`).join(' · ') : 'estaciones ¿?'}` +
+  for (const h of cerrados) p.push(`· ${h.nombre || h.clave}: ${fmtAR(Date.parse(h.desde))} → ${fmtAR(Date.parse(h.hasta))} · ${h.causa || '¿?'}${h.acciones && h.acciones.length ? ' · el robot: ' + hizo(h.acciones) : ''}${h.fallaron && h.fallaron.length ? ' · NO pudo: ' + hizo(h.fallaron) : ''} · ${h.arreglado ? 'arreglado' : 'NO arreglado por el robot'}`);
+  for (const [k, i] of abiertos) {
+    const ok = (i.acciones || []).filter((a) => a.ok).map((a) => a.tipo), no = (i.acciones || []).filter((a) => !a.ok).map((a) => a.tipo);
+    p.push(`· ABIERTO ${i.nombre || k}: desde ${fmtAR(Date.parse(i.desde))} · ${i.causa || '¿?'}${ok.length ? ' · el robot: ' + hizo(ok) : ''}${no.length ? ' · NO pudo: ' + hizo(no) : ''}${i.urgente ? ' · ‼ URGENTE: ' + i.urgente : ''}${i.queHacer ? ' · hacer: ' + i.queHacer : ''}`);
+  }
+  p.push('', `Resumen del ${fmtAR(ahoraMs)} ART · robot-avisos (hn-colectores). ${inmediatos ? 'Mail inmediato sólo con más de 2 h sin dato en el radar, el archivo de granizo, una red entera o una estación clave.' : 'Sin mails inmediatos (decisión del 22/12): éste es el único aviso del día; ROBOT_INMEDIATOS=si los vuelve a prender.'}`);
+  const asunto = `${urgentes.length ? '‼ URGENTE · ' : ''}HN AGRO · resumen del ${dm} · granizo ${g ? g.buenos + '/' + TURNOS : '¿?'} · ${ev ? ev.porRed.map((x) => `${x.nombre} ${x.n24 ?? '¿?'}`).join(' · ') : 'estaciones ¿?'}` +
     ` · ${total} corte(s)${calladasTot.length ? ` · ${calladasTot.length} callada(s)` : ''}`;
   return { asunto: asunto.slice(0, 200), cuerpo: p.join('\n'), conteos: { granizo: g ? g.buenos : null, incidentes: total, solos, origen, abiertos: abiertos.length, calladas: calladasTot.length } };
 }

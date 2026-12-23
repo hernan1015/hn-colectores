@@ -281,6 +281,11 @@ export function verificarArreglo(v, hechos, { ahoraMs, trabadaMin = TRABADA.trab
     return { ok: false, motivo: `no hay ninguna corrida de ${v.workflow} después del relanzamiento` };
   }
   if (EN_COLA.has(seg.status)) return { ok: false, motivo: `la corrida nueva de ${v.workflow} sigue EN COLA (queued/pending), no arrancó` };
+  // [n3 v4 · 2] el intento: el SEGUIDO (v.intento) tiene que ser el que se ve; un re-run (otro intento) no verifica la acción del
+  // robot, y sin intento conocido no se puede atribuir → indeterminado
+  const seguido = v.run != null ? v.intento : seg.intento;
+  if (seguido == null || seg.intento == null) return { ok: null, motivo: `no se conoce el intento de la corrida de ${v.workflow} que se sigue` };
+  if (String(seguido) !== String(seg.intento)) return { ok: null, motivo: `la corrida de ${v.workflow} que se sigue se volvió a correr (intento ${seg.intento}, se seguía el ${seguido}): no es el arreglo del robot` };
   // [n3 v3 · 3] terminada: sólo con success verifica algo
   if (seg.status === 'completed' && seg.conclusion !== 'success')
     return { ok: false, motivo: `la corrida nueva de ${v.workflow} terminó con ${seg.conclusion || 'sin conclusión'}` };
@@ -288,8 +293,8 @@ export function verificarArreglo(v, hechos, { ahoraMs, trabadaMin = TRABADA.trab
   // [n3 · 1] sin poder leer la señal: INDETERMINADO (ni ok ni verificado); la vuelta siguiente reintenta.
   if (hechos.latidoMs === undefined || hechos.ultimaRondaMs === undefined) return { ok: null, motivo: 'la señal de vida de la ronda no se pudo leer (R2)' };
   // [n3 v3 · 1 y 2] la señal: de ESA corrida y de su intento, y ESTRICTAMENTE posterior a la decisión (sin tolerancia)
-  const run = String(seg.id), intento = seg.intento != null ? String(seg.intento) : null;
-  const deEsa = (r, n) => r != null && String(r) === run && (intento == null || (n != null && String(n) === intento));
+  const run = String(seg.id), intento = String(seguido);
+  const deEsa = (r, n) => r != null && String(r) === run && n != null && String(n) === intento;
   const propia = (hechos.latidoMs != null && deEsa(hechos.latidoRun, hechos.latidoIntento) && hechos.latidoMs > desde)
     || (hechos.ultimaRondaMs != null && deEsa(hechos.marcaRun, hechos.marcaIntento) && hechos.ultimaRondaMs > desde);
   if (propia) return { ok: true, motivo: `la corrida nueva de ${v.workflow} ${seg.status === 'completed' ? 'terminó bien' : 'corre'} y dio señal de vida propia después del relanzamiento` };

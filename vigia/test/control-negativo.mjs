@@ -22,6 +22,9 @@ const FALLAS = [
   ['sin reintento con rebase', 'lib/estado-git.mjs', "if (git([...QUIEN, 'pull', '-q', '--rebase', remoto, rama], dir, true) == null) {", 'if (true) {'],
   ['push fallido cuenta como guardado', 'lib/estado-git.mjs', "return git(['push', '-q', remoto, 'HEAD:refs/heads/' + rama], dir, true) != null ? efectivos : false;", 'return efectivos;'],
   ['pisa lo que guardó otra corrida', 'lib/estado-git.mjs', 'const m = new Map(ultimo);', 'const m = new Map(base || []);'],
+  ['el Date en toUTCString (GMT, la zona obsoleta)', 'lib/correo.mjs', "'Date: ' + fechaRfc5322(fecha),", "'Date: ' + fecha.toUTCString(),"],
+  ['el Date en 12 h', 'lib/correo.mjs', '${p2(d.getUTCHours())}:', '${p2(d.getUTCHours() % 12)}:'],
+  ['el Date sin pasar a la hora argentina', 'lib/correo.mjs', 'new Date(fecha.getTime() - 3 * 3600e3)', 'new Date(fecha.getTime())'],
   ['repite lo que ya avisó otra corrida', 'lib/estado-git.mjs', 'const efectivos = nuevos(avisar, ultimo, ahoraMs);', 'const efectivos = avisar;'],
 ];
 function correrTests(dir) {

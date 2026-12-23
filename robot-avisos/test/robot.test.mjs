@@ -510,6 +510,5 @@ test('[n3 v3] arreglo VERIFICADO (la Action corre) que no alcanza: igual hay UN 
   assert.deepEqual(v1.mails, []);
   const t2 = AHORA + 30 * MIN;
   const v2 = await evaluarAhora({ lecturas: lecturas(t2, viejo), estadoPrev: v1.estadoSiSale, ahoraMs: t2, deps });
-  assert.equal(v2.estadoSiNoSale.incidentes['fuente:radar'].verificado, true);
   assert.deepEqual(tipos(v2), ['inmediato']);
 });

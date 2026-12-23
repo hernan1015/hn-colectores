@@ -154,6 +154,8 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
         i.intentos++;
         i.acciones.push(...hizo.map((a) => ({ ...a, cuando: iso })));
         const rel = hizo.find((a) => a.tipo === 'relanzar' && a.ok);
+        // [n3 v4 · 1] el resultado de una verificación anterior no acredita a este relanzamiento
+        if (rel) { i.verificado = null; i.indeterminadas = 0; }
         if (rel) i.verificar = { workflow: fuente.workflow, desde: iso, run: rel.run ?? null, intento: rel.intento ?? null, trabada: (d.acciones.find((a) => a.tipo === 'cancelar') || {}).run ?? null, marca: !!fuente.marcaRonda };
         const can = hizo.find((a) => a.tipo === 'cancelar' && !a.ok);
         if (can) i.urgente = can.error === 'freno'
@@ -196,7 +198,8 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     }
     const arreglado = p.verificado === true || verifCierre === true
       || (!p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar' && a.tipo !== 'relanzar'));
-    const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo) };
+    const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo),
+      ...(p.urgente ? { urgente: String(p.urgente).slice(0, 200) } : {}), ...((p.acciones || []).some((a) => !a.ok) ? { fallaron: (p.acciones || []).filter((a) => !a.ok).map((a) => a.tipo) } : {}) };
     historial.push(h);
     if (p.avisado) pendientes[clave] = { nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa };
     eventos.push({ clave, evento: 'cierra', causa: p.causa, acciones: [], arreglado });

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const COPIAR = ['robot-avisos', 'vigia-estaciones', 'estaciones-privadas', 'granizo-archivo', 'vigia', 'lib', 'estaciones-parseo', 'sipan-alto-valle'];
 const T = 'robot-avisos/test/robot.test.mjs', T2 = 'robot-avisos/test/trabada.test.mjs', T3 = 'estaciones-privadas/latido.test.mjs';
-const LA = 'estaciones-privadas/latido.mjs', RO = 'estaciones-privadas/ronda.mjs';
+const LA = 'estaciones-privadas/latido.mjs', RO = 'estaciones-privadas/ronda.mjs', RA = 'robot-avisos/robot-avisos.mjs';
 const RB = 'robot-avisos/lib/robot.mjs', D = 'robot-avisos/lib/diagnostico.mjs', F = 'robot-avisos/lib/fuentes.mjs', RS = 'robot-avisos/lib/resumen.mjs';
 const S = 'robot-avisos/lib/sondas.mjs', M = 'robot-avisos/robot-avisos.mjs', ME = 'robot-avisos/lib/memoria.mjs';
 
@@ -118,12 +118,27 @@ const MUTANTES = [
   ['verificar · la marca previa al relanzamiento (tolerancia)', D, 'hechos.ultimaRondaMs > desde)', 'hechos.ultimaRondaMs >= desde - 2 * MIN)'],
   ['verificar · la cola cuenta como corriendo', D, 'if (EN_COLA.has(seg.status)) return', 'if (false) return'],
   ['verificar · acredita a cualquier viva (el dc14b69)', D, 'const seg = v.run != null ? cs.find((c) => String(c.id) === String(v.run))', 'const seg = v.run != null ? (cs.find((c) => c.status === \'in_progress\' && c.id !== v.trabada) || cs.find((c) => String(c.id) === String(v.run)))'],
-  ['verificar · no mira el intento', D, '&& (intento == null || (n != null && String(n) === intento))', ''],
-  ['verificar · intento sin anotar vale', D, '(n != null && String(n) === intento)', '(n == null || String(n) === intento)'],
   ['verificar · terminada con failure verifica (el dc14b69)', D, "if (seg.status === 'completed' && seg.conclusion !== 'success')", 'if (false)'],
   ['verificar · sin id: cualquier corrida, aunque sea anterior', D, 'c.id !== v.trabada && c.creada >= desde)', 'c.id !== v.trabada)'],
-  ['latido · la colgada no frena la siguiente (pisa)', LA, 'if (colgadaDesde != null && t - colgadaDesde < cadaMs) return false;', ''],
-  ['latido · la colgada frena para siempre', LA, 'if (colgadaDesde != null && t - colgadaDesde < cadaMs) return false;', 'if (colgadaDesde != null) return false;'],
+  ['latido · la colgada no frena la siguiente (pisa)', LA, '    if (colgadaDesde != null) return false;', ''],
+  ['latido · la colgada se suelta a los cadaMs (el 49d07cf: dos en vuelo)', LA, '    if (colgadaDesde != null) return false;', '    if (colgadaDesde != null && t - colgadaDesde < cadaMs) return false;'],
+  ['latido · no vuelve a latir cuando la colgada termina', LA, 'if (colgadaDesde === t) colgadaDesde = null;', ''],
+  // [n3 v4] el verificado anterior no acredita al relanzamiento nuevo; el intento SEGUIDO se compara
+  ['v4 · el verificado anterior queda (el 49d07cf)', RB, 'if (rel) { i.verificado = null; i.indeterminadas = 0; }', ''],
+  ['v4 · no compara el intento seguido', D, 'if (String(seguido) !== String(seg.intento)) return', 'if (false) return'],
+  ['v4 · sigue el intento que se ve (el 49d07cf)', D, 'const seguido = v.run != null ? v.intento : seg.intento;', 'const seguido = seg.intento;'],
+  ['v4 · sin intento conocido verifica', D, 'if (seguido == null || seg.intento == null) return', 'if (false) return'],
+  ['v4 · señal sin intento anotado vale', D, 'String(r) === run && n != null && String(n) === intento;', 'String(r) === run && (n == null || String(n) === intento);'],
+  // decisión del maker (22/12): sin inmediatos salvo ROBOT_INMEDIATOS=si; lo URGENTE al resumen de las 9
+  ['inmediatos · salen aunque estén apagados', RA, 'if (inm && inmediatos) mails.push', 'if (inm) mails.push'],
+  ['inmediatos · nunca salen (ni con si)', RA, 'if (inm && inmediatos) mails.push', 'if (false) mails.push'],
+  ['inmediatos · el filtro de mandar no filtra', RA, "ev.mails = ev.mails.filter((m) => m.tipo !== 'inmediato');", ''],
+  ['inmediatos · el filtro saca también el resumen', RA, "ev.mails = ev.mails.filter((m) => m.tipo !== 'inmediato');", 'ev.mails = [];'],
+  ['inmediatos · cualquier valor los prende', RA, "env.ROBOT_INMEDIATOS === 'si'", '!!env.ROBOT_INMEDIATOS'],
+  ['resumen · sin lo URGENTE arriba', RS, "if (urgentes.length) p.unshift(", 'if (false) p.unshift('],
+  ['resumen · el asunto sin URGENTE', RS, "${urgentes.length ? '‼ URGENTE · ' : ''}HN AGRO", 'HN AGRO'],
+  ['resumen · sin lo que NO pudo', RS, "${no.length ? ' · NO pudo: ' + hizo(no) : ''}", ''],
+  ['resumen · el pie promete inmediatos', RS, '${inmediatos ? ', '${true ? '],
   ['verificar · sin señal propia da ok', D, 'return { ok: false, motivo: `la corrida nueva de ${v.workflow} está viva pero no dio señal de vida propia', 'return { ok: true, motivo: `la corrida nueva de ${v.workflow} está viva pero no dio señal de vida propia'],
   ['indeterminado · no reintenta (no espera)', RB, 'if (verif && verif.ok === null && i.verificar && !i.urgente) i.esperando = true;', ''],
   ['indeterminado · nunca avisa', RB, 'if (i.indeterminadas >= MAX_INDETERMINADAS) {', 'if (false) {'],

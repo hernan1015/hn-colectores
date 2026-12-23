@@ -6,7 +6,7 @@
 // Con el código de main (antes del arreglo) estos tests FALLAN: ver «control negativo» en el PR.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluarAhora } from '../robot-avisos.mjs';
+import { evaluarAhora, filtrarInmediatos } from '../robot-avisos.mjs';
 import { diagnosticar, verificarArreglo, cancelarTrabada, contextoArreglos } from '../lib/diagnostico.mjs';
 import { POR_ID, configTrabada, TRABADA } from '../lib/fuentes.mjs';
 import { H, MIN, lecturas, actionsFalso, almacenFalso, sondasFalsas, marcaRonda, latidoDe } from './escenario.mjs';
@@ -16,7 +16,7 @@ const T0 = Date.parse('2026-12-22T23:30:00Z');                 // 20:30 ART, la 
 const RUN = 51143393545;                                         // la corrida colgada (arrancó 19:01:32Z)
 const WF = 'estaciones-privadas.yml';
 const REDES7 = ['siga', 'ina', 'sanluis', 'eeaoc', 'bcp', 'entrerios', 'mendoza'];
-const colgada = () => ({ id: RUN, status: 'in_progress', conclusion: null, event: 'workflow_dispatch', creada: Date.parse('2026-12-22T19:01:32Z'), actualizada: T0 });
+const colgada = () => ({ id: RUN, intento: 1, status: 'in_progress', conclusion: null, event: 'workflow_dispatch', creada: Date.parse('2026-12-22T19:01:32Z'), actualizada: T0 });
 const enHueco = (t, ult = Date.parse('2026-12-22T21:11:00Z')) => lecturas(t, Object.fromEntries(REDES7.map((r) => [r, { ultimoDato: ult }])));
 const ultimaMarca = Date.parse('2026-12-22T21:11:00Z');         // > 2 h antes de T0
 const sanas = sondasFalsas();                                     // sin sonda: se mira sólo lo nuestro
@@ -91,16 +91,16 @@ test('el relanzamiento queda EN COLA (queued): no cuenta como arreglo; la vuelta
 });
 
 test('el relanzamiento en cola detrás de la VIVA (la colgada no soltó): verificar lo da por NO arreglado', () => {
-  const r = verificarArreglo({ workflow: WF, desde: new Date(T0).toISOString(), trabada: RUN, marca: true },
-    { corridas: [{ id: 9, status: 'queued', creada: T0 }, colgada()], ultimaRondaMs: ultimaMarca }, { ahoraMs: T0 + 30 * MIN });
+  const r = verificarArreglo({ workflow: WF, intento: 1, desde: new Date(T0).toISOString(), trabada: RUN, marca: true },
+    { corridas: [{ id: 9, intento: 1, status: 'queued', creada: T0 }, colgada()], ultimaRondaMs: ultimaMarca }, { ahoraMs: T0 + 30 * MIN });
   assert.equal(r.ok, false);
   assert.match(r.motivo, /SIGUE VIVA/);
-  const r2 = verificarArreglo({ workflow: WF, desde: new Date(T0).toISOString(), trabada: RUN, marca: true },
-    { corridas: [{ id: 9, status: 'in_progress', creada: T0 }, { ...colgada(), status: 'completed', conclusion: 'cancelled' }], ultimaRondaMs: ultimaMarca, marcaRun: String(RUN), latidoMs: null }, { ahoraMs: T0 + 30 * MIN });
+  const r2 = verificarArreglo({ workflow: WF, intento: 1, desde: new Date(T0).toISOString(), trabada: RUN, marca: true },
+    { corridas: [{ id: 9, intento: 1, status: 'in_progress', creada: T0 }, { ...colgada(), status: 'completed', conclusion: 'cancelled' }], ultimaRondaMs: ultimaMarca, marcaRun: String(RUN), marcaIntento: '1', latidoMs: null }, { ahoraMs: T0 + 30 * MIN });
   assert.equal(r2.ok, false, 'corre pero no dio señal de vida');
   assert.match(r2.motivo, /no dio señal de vida/);
-  const r3 = verificarArreglo({ workflow: WF, desde: new Date(T0).toISOString(), trabada: RUN, marca: true },
-    { corridas: [{ id: 9, status: 'in_progress', creada: T0 }], ultimaRondaMs: ultimaMarca, latidoMs: T0 + 25 * MIN, latidoRun: '9' }, { ahoraMs: T0 + 30 * MIN });
+  const r3 = verificarArreglo({ workflow: WF, intento: 1, desde: new Date(T0).toISOString(), trabada: RUN, marca: true },
+    { corridas: [{ id: 9, intento: 1, status: 'in_progress', creada: T0 }], ultimaRondaMs: ultimaMarca, latidoMs: T0 + 25 * MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN });
   assert.equal(r3.ok, true, 'con latido fresco, aunque la marca de la hora sea vieja');
 });
 
@@ -110,9 +110,9 @@ test('una cadena viva que SÍ deja marcas NO se cancela (aunque lleve 4,5 h y ha
   assert.equal(llam(act, 'cancelar', 'forzar').length, 0);
   assert.equal(act.runs[WF][0].status, 'in_progress');
   // con latido: justo en el umbral (70 min) no; a los 71, sí
-  const d = diagnosticar(POR_ID.siga, { corridas: [colgada()], ultimaRondaMs: T0 - 3 * H, latidoMs: T0 - 70 * MIN, latidoRun: String(RUN), origen: null }, { nuestroMs: T0 - 3 * H, ahoraMs: T0 });
+  const d = diagnosticar(POR_ID.siga, { corridas: [colgada()], ultimaRondaMs: T0 - 3 * H, latidoMs: T0 - 70 * MIN, latidoRun: String(RUN), latidoIntento: '1', origen: null }, { nuestroMs: T0 - 3 * H, ahoraMs: T0 });
   assert.ok(!d.acciones.some((a) => a.tipo === 'cancelar'));
-  const d2 = diagnosticar(POR_ID.siga, { corridas: [colgada()], ultimaRondaMs: T0 - 3 * H, latidoMs: T0 - 71 * MIN, latidoRun: String(RUN), origen: null }, { nuestroMs: T0 - 3 * H, ahoraMs: T0 });
+  const d2 = diagnosticar(POR_ID.siga, { corridas: [colgada()], ultimaRondaMs: T0 - 3 * H, latidoMs: T0 - 71 * MIN, latidoRun: String(RUN), latidoIntento: '1', origen: null }, { nuestroMs: T0 - 3 * H, ahoraMs: T0 });
   assert.ok(d2.acciones.some((a) => a.tipo === 'cancelar' && a.run === RUN));
   // sin latido (la ronda vieja): la marca, con 135 min (contempla la hora salteada)
   const d3 = diagnosticar(POR_ID.siga, { corridas: [colgada()], ultimaRondaMs: T0 - 135 * MIN, latidoMs: null, origen: null }, { nuestroMs: T0 - 3 * H, ahoraMs: T0 });
@@ -278,17 +278,17 @@ test('n3 · 1: R2 ilegible al verificar → INDETERMINADO (ni ok ni verificado),
 });
 
 test('n3 · 3: la señal tiene que ser POSTERIOR al relanzamiento y DE LA CORRIDA NUEVA; la marca de la cancelada no acredita', () => {
-  const v = { workflow: WF, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
-  const cs = [{ id: 9, status: 'in_progress', creada: T0 }, { ...colgada(), status: 'completed', conclusion: 'cancelled' }];
+  const v = { workflow: WF, intento: 1, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
+  const cs = [{ id: 9, intento: 1, status: 'in_progress', creada: T0 }, { ...colgada(), status: 'completed', conclusion: 'cancelled' }];
   // marca fresca (20 min) pero de la corrida cancelada, y previa al relanzamiento
-  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 20 * MIN, marcaRun: String(RUN), latidoMs: T0 - 15 * MIN, latidoRun: String(RUN) }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 20 * MIN, marcaRun: String(RUN), marcaIntento: '1', latidoMs: T0 - 15 * MIN, latidoRun: String(RUN), latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
   // latido de la nueva pero de ANTES del relanzamiento: tampoco
-  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 20 * MIN, marcaRun: String(RUN), latidoMs: T0 - 10 * MIN, latidoRun: '9' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 20 * MIN, marcaRun: String(RUN), marcaIntento: '1', latidoMs: T0 - 10 * MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
   // señal POSTERIOR al relanzamiento pero de OTRA corrida (la cancelada, que late al morir, o una ajena): no acredita
-  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 20 * MIN, marcaRun: String(RUN), latidoMs: T0 + 5 * MIN, latidoRun: String(RUN) }, { ahoraMs: T0 + 30 * MIN }).ok, false);
-  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 + 3 * MIN, marcaRun: '51146209062', latidoMs: null }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 20 * MIN, marcaRun: String(RUN), marcaIntento: '1', latidoMs: T0 + 5 * MIN, latidoRun: String(RUN), latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 + 3 * MIN, marcaRun: '51146209062', marcaIntento: '1', latidoMs: null }, { ahoraMs: T0 + 30 * MIN }).ok, false);
   // marca de la nueva después del relanzamiento: sí
-  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 + 2 * MIN, marcaRun: '9', latidoMs: null }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 + 2 * MIN, marcaRun: '9', marcaIntento: '1', latidoMs: null }, { ahoraMs: T0 + 30 * MIN }).ok, true);
 });
 
 test('n3 · 3: un relanzamiento visto corriendo NO es arreglo por sí solo: si el dato vuelve sin señal de la nueva, no es «arreglado solo»', async () => {
@@ -316,45 +316,116 @@ test('n3 · 4: una escritura del latido que no termina nunca no frena la ronda (
 
 // ── [n3 v3 de Codex sobre dc14b69]
 test('n3 v3 · 1: se sigue A, A late y termina, arranca B → el latido de A NO acredita a B', () => {
-  const v = { workflow: WF, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
-  const cs = [{ id: 10, status: 'in_progress', creada: T0 + 20 * MIN }, { id: 9, status: 'completed', conclusion: 'cancelled', creada: T0 }];
-  const r = verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 + MIN, marcaRun: '9', latidoMs: T0 + 15 * MIN, latidoRun: '9' }, { ahoraMs: T0 + 30 * MIN });
+  const v = { workflow: WF, intento: 1, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
+  const cs = [{ id: 10, intento: 1, status: 'in_progress', creada: T0 + 20 * MIN }, { id: 9, intento: 1, status: 'completed', conclusion: 'cancelled', creada: T0 }];
+  const r = verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 + MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 + 15 * MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN });
   assert.equal(r.ok, false);
   // y sin id seguido: se verifica la primera nueva (B), no cualquier viva con la señal de otra
-  const r2 = verificarArreglo({ ...v, run: null }, { corridas: [{ id: 10, status: 'in_progress', creada: T0 + 20 * MIN }], ultimaRondaMs: T0 + MIN, marcaRun: '9', latidoMs: T0 + 15 * MIN, latidoRun: '9' }, { ahoraMs: T0 + 30 * MIN });
+  const r2 = verificarArreglo({ ...v, run: null }, { corridas: [{ id: 10, intento: 1, status: 'in_progress', creada: T0 + 20 * MIN }], ultimaRondaMs: T0 + MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 + 15 * MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN });
   assert.equal(r2.ok, false);
   // sin id seguido y la única viva es ANTERIOR a la decisión: no se la toma como «la nueva»
-  assert.equal(verificarArreglo({ ...v, run: null }, { corridas: [{ id: 8, status: 'in_progress', creada: T0 - 40 * MIN }], ultimaRondaMs: T0 + MIN, marcaRun: '8', latidoMs: T0 + 15 * MIN, latidoRun: '8' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  assert.equal(verificarArreglo({ ...v, run: null }, { corridas: [{ id: 8, intento: 1, status: 'in_progress', creada: T0 - 40 * MIN }], ultimaRondaMs: T0 + MIN, marcaRun: '8', marcaIntento: '1', latidoMs: T0 + 15 * MIN, latidoRun: '8', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
   // la seguida (A) terminó BIEN con señal propia posterior: eso verifica A (no se mira a B)
-  const r3 = verificarArreglo(v, { corridas: [{ id: 10, status: 'in_progress', creada: T0 + 20 * MIN }, { id: 9, status: 'completed', conclusion: 'success', creada: T0 }], ultimaRondaMs: T0 + MIN, marcaRun: '9', latidoMs: T0 + 15 * MIN, latidoRun: '9' }, { ahoraMs: T0 + 30 * MIN });
+  const r3 = verificarArreglo(v, { corridas: [{ id: 10, intento: 1, status: 'in_progress', creada: T0 + 20 * MIN }, { id: 9, intento: 1, status: 'completed', conclusion: 'success', creada: T0 }], ultimaRondaMs: T0 + MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 + 15 * MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN });
   assert.equal(r3.ok, true);
   assert.match(r3.motivo, /terminó bien/);
 });
 
 test('n3 v3 · 2: la señal tiene que ser ESTRICTAMENTE posterior a la decisión y del MISMO intento', () => {
-  const v = { workflow: WF, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
-  const cs = [{ id: 9, status: 'in_progress', creada: T0 - 20 * MIN, intento: 1 }];
-  // la que ya estaba viva y se decidió seguir: su latido de 1 min ANTES de la decisión no la acredita
-  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 - MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
-  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false, 'igual a la decisión tampoco');
-  // re-run (intento 2) con la señal del intento 1, aunque sea posterior: no
-  const cs2 = [{ id: 9, status: 'in_progress', creada: T0 - 20 * MIN, intento: 2 }];
-  assert.equal(verificarArreglo(v, { corridas: cs2, ultimaRondaMs: T0 + MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
-  // marca de la misma corrida e intento 1 min ANTES de la decisión, sin latido: no
-  assert.equal(verificarArreglo(v, { corridas: cs, ultimaRondaMs: T0 - MIN, marcaRun: '9', marcaIntento: '1', latidoMs: null }, { ahoraMs: T0 + 30 * MIN }).ok, false);
-  // señal posterior del mismo run pero SIN intento anotado, con la corrida en el intento 2: no
-  assert.equal(verificarArreglo(v, { corridas: cs2, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: null }, { ahoraMs: T0 + 30 * MIN }).ok, false);
-  // la del intento 2, posterior: sí (por latido y por marca)
-  assert.equal(verificarArreglo(v, { corridas: cs2, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', marcaIntento: '1', latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: '2' }, { ahoraMs: T0 + 30 * MIN }).ok, true);
-  assert.equal(verificarArreglo(v, { corridas: cs2, ultimaRondaMs: T0 + MIN, marcaRun: '9', marcaIntento: '2', latidoMs: null }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+  const v = { workflow: WF, intento: 1, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
+  const cs = [{ id: 9, intento: 1, status: 'in_progress', creada: T0 - 20 * MIN }];
+  const h = (x) => ({ corridas: cs, ultimaRondaMs: T0 - 19 * MIN, marcaRun: '9', marcaIntento: '1', latidoMs: null, ...x });
+  const ok = (x, cs0 = cs, v0 = v) => verificarArreglo(v0, { ...h(x), corridas: cs0 }, { ahoraMs: T0 + 30 * MIN }).ok;
+  // la que ya estaba viva y se decidió seguir: su latido de 1 min ANTES de la decisión no la acredita, ni el de la decisión misma
+  assert.equal(ok({ latidoMs: T0 - MIN, latidoRun: '9', latidoIntento: '1' }), false);
+  assert.equal(ok({ latidoMs: T0, latidoRun: '9', latidoIntento: '1' }), false, 'igual a la decisión tampoco');
+  // marca de la misma corrida e intento 1 min ANTES de la decisión: no
+  assert.equal(ok({ ultimaRondaMs: T0 - MIN }), false);
+  // señal posterior del mismo run pero de OTRO intento, o sin intento anotado: no
+  assert.equal(ok({ latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: '2' }), false);
+  assert.equal(ok({ latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: null }), false);
+  // la del intento seguido, posterior: sí (por latido y por marca)
+  assert.equal(ok({ latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: '1' }), true);
+  assert.equal(ok({ ultimaRondaMs: T0 + MIN }), true);
+});
+
+test('n3 v4 · 2: un RE-RUN (intento 2) exitoso no verifica la acción sobre el intento 1; sin intento conocido, indeterminado', () => {
+  const v = { workflow: WF, intento: 1, desde: new Date(T0).toISOString(), run: 9, trabada: RUN, marca: true };
+  const rerun = [{ id: 9, intento: 2, status: 'in_progress', creada: T0 - 20 * MIN }];
+  const senal2 = { ultimaRondaMs: T0 + MIN, marcaRun: '9', marcaIntento: '2', latidoMs: T0 + 5 * MIN, latidoRun: '9', latidoIntento: '2' };
+  assert.notEqual(verificarArreglo(v, { corridas: rerun, ...senal2 }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+  const corta = { workflow: 'parseo.yml', intento: 1, desde: new Date(T0).toISOString(), run: 77, trabada: null, marca: false };
+  assert.notEqual(verificarArreglo(corta, { corridas: [{ id: 77, intento: 2, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+  // sin intento conocido (el seguido o el visto): indeterminado
+  assert.equal(verificarArreglo({ ...corta, intento: null }, { corridas: [{ id: 77, intento: 1, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, null);
+  assert.equal(verificarArreglo(corta, { corridas: [{ id: 77, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, null);
+  assert.equal(verificarArreglo({ ...corta, intento: null }, { corridas: [{ id: 77, intento: null, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, null, 'ninguno de los dos');
+  assert.equal(verificarArreglo(corta, { corridas: [{ id: 77, intento: 1, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+});
+
+test('n3 v4 · 1: una verificación ANTERIOR no acredita un relanzamiento nuevo: si al cerrar no se puede verificar, no es «arreglado solo»', async () => {
+  const act = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, ahora: T0 });
+  const alm = almacenFalso(marcaRonda(ultimaMarca, RUN));
+  const v1 = await evaluarAhora({ lecturas: enHueco(T0), estadoPrev: null, ahoraMs: T0, deps: { sondear: sanas, actions: act, almacen: alm } });
+  const nueva = act.runs[WF].find((c) => c.status === 'in_progress' && c.id !== RUN);
+  // la nueva late: la vuelta siguiente la VERIFICA
+  for (const [k, c] of Object.entries(latidoDe(T0 + 10 * MIN, nueva.id))) await alm.escribir(k, c);
+  const t2 = T0 + 30 * MIN;
+  const v2 = await evaluarAhora({ lecturas: enHueco(t2), estadoPrev: v1.estadoSiSale, ahoraMs: t2, deps: { sondear: sanas, actions: act, almacen: alm } });
+  assert.equal(inc(v2).verificado, true);
+  // más tarde la cadena se cae y el robot relanza OTRA vez: el «verificado» anterior se borra
+  nueva.status = 'completed'; nueva.conclusion = 'failure';
+  const t3 = T0 + 3 * H;
+  const v3 = await evaluarAhora({ lecturas: enHueco(t3), estadoPrev: v2.estadoSiSale, ahoraMs: t3, deps: { sondear: sanas, actions: act, almacen: alm } });
+  assert.ok(inc(v3).verificar, 'hay un relanzamiento nuevo por verificar');
+  assert.notEqual(inc(v3).verificado, true);
+  // vuelve el dato con R2 ilegible: el relanzamiento nuevo no se pudo verificar → NO «arreglado solo»
+  const roto = { ...alm, listar: async () => { throw new Error('r2'); }, leer: async () => { throw new Error('r2'); } };
+  const t4 = t3 + 30 * MIN;
+  const v4 = await evaluarAhora({ lecturas: lecturas(t4), estadoPrev: v3.estadoSiSale, ahoraMs: t4, deps: { sondear: sanas, actions: act, almacen: roto } });
+  assert.equal(v4.estadoSiNoSale.historial.find((x) => x.clave === 'fuente:siga').arreglado, false);
 });
 
 test('n3 v3 · 3: una Action corta que terminó con failure NO verifica (y no cuenta como arreglo)', () => {
-  const v = { workflow: 'parseo.yml', desde: new Date(T0).toISOString(), run: 77, trabada: null, marca: false };
-  const r = verificarArreglo(v, { corridas: [{ id: 77, status: 'completed', conclusion: 'failure', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN });
+  const v = { workflow: 'parseo.yml', intento: 1, desde: new Date(T0).toISOString(), run: 77, trabada: null, marca: false };
+  const r = verificarArreglo(v, { corridas: [{ id: 77, intento: 1, status: 'completed', conclusion: 'failure', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN });
   assert.equal(r.ok, false);
   assert.match(r.motivo, /failure/);
-  assert.equal(verificarArreglo(v, { corridas: [{ id: 77, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, true);
+  assert.equal(verificarArreglo(v, { corridas: [{ id: 77, intento: 1, status: 'completed', conclusion: 'success', creada: T0 + MIN }] }, { ahoraMs: T0 + 30 * MIN }).ok, true);
   // la cadena (con marca) terminada con failure, aunque haya dejado señal propia: tampoco
-  assert.equal(verificarArreglo({ ...v, workflow: WF, marca: true }, { corridas: [{ id: 77, status: 'completed', conclusion: 'failure', creada: T0 + MIN }], ultimaRondaMs: T0 + 2 * MIN, marcaRun: '77', latidoMs: T0 + 3 * MIN, latidoRun: '77' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+  assert.equal(verificarArreglo({ ...v, workflow: WF, marca: true }, { corridas: [{ id: 77, intento: 1, status: 'completed', conclusion: 'failure', creada: T0 + MIN }], ultimaRondaMs: T0 + 2 * MIN, marcaRun: '77', marcaIntento: '1', latidoMs: T0 + 3 * MIN, latidoRun: '77', latidoIntento: '1' }, { ahoraMs: T0 + 30 * MIN }).ok, false);
+});
+
+// ── decisión del maker (22/12): sin inmediatos; lo URGENTE va al resumen de las 9
+test('inmediatos APAGADOS: lo URGENTE (no se soltó la cancelación) no sale como inmediato; con ROBOT_INMEDIATOS=si, sí', async () => {
+  const correrUna = async (inmediatos) => {
+    const b = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, cancela: 'no', ahora: T0 });
+    return evaluarAhora({ lecturas: enHueco(T0), estadoPrev: null, ahoraMs: T0, inmediatos, deps: { sondear: sanas, actions: b, almacen: almacenFalso(marcaRonda(ultimaMarca)) } });
+  };
+  const apagado = await correrUna(false);
+  assert.ok(inc(apagado).urgente, 'es URGENTE');
+  assert.deepEqual(apagado.mails.map((m) => m.tipo), []);
+  const prendido = await correrUna(true);                       // control negativo: con «si» el inmediato sale
+  assert.deepEqual(prendido.mails.map((m) => m.tipo), ['inmediato']);
+  assert.match(prendido.mails[0].asunto, /URGENTE/);
+  // y el filtro de mandar (el de main): sin «si» saca los inmediatos, con «si» los deja; el resumen pasa siempre
+  const ev = () => ({ mails: [{ tipo: 'inmediato' }, { tipo: 'resumen' }] });
+  assert.deepEqual(filtrarInmediatos(ev(), {}).mails.map((m) => m.tipo), ['resumen']);
+  assert.deepEqual(filtrarInmediatos(ev(), { ROBOT_INMEDIATOS: 'no' }).mails.map((m) => m.tipo), ['resumen']);
+  assert.deepEqual(filtrarInmediatos(ev(), { ROBOT_INMEDIATOS: 'si' }).mails.map((m) => m.tipo), ['inmediato', 'resumen']);
+});
+
+test('inmediatos APAGADOS: el resumen de las 9 lista lo URGENTE arriba y qué hizo el robot y qué NO pudo', async () => {
+  const b = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, cancela: 'no', ahora: T0 });
+  const deps = { sondear: sanas, actions: b, almacen: almacenFalso(marcaRonda(ultimaMarca)) };
+  const v1 = await evaluarAhora({ lecturas: enHueco(T0), estadoPrev: null, ahoraMs: T0, inmediatos: false, deps });
+  const t9 = Date.parse('2026-12-23T12:10:00Z');                 // 09:10 ART
+  const v2 = await evaluarAhora({ lecturas: enHueco(t9), estadoPrev: v1.estadoSiSale, ahoraMs: t9, inmediatos: false, deps });
+  assert.deepEqual(v2.mails.map((m) => m.tipo), ['resumen'], 'un solo aviso: el resumen');
+  const r = v2.mails[0];
+  assert.match(r.asunto, /^‼ URGENTE · /);
+  assert.match(r.cuerpo, /^‼ URGENTE \(\d+\):/);
+  assert.match(r.cuerpo, /no pude cancelar/i);
+  assert.match(r.cuerpo, /NO pudo: cancelé la vuelta trabada/);
+  assert.match(r.cuerpo, /Sin mails inmediatos/);
 });

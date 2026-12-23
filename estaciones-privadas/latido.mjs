@@ -25,8 +25,9 @@ export function latidor(escribir, { cadaMs = LATIDO_CADA_MS, reloj = Date.now, c
   return async (fase, forzar = false) => {
     const t = reloj();
     if (!forzar && t - ult < cadaMs) return false;
-    // [n3 v3] una escritura que pasó el tope sigue en vuelo: no se manda otra (la tardía pisaría a la nueva) hasta cadaMs
-    if (colgadaDesde != null && t - colgadaDesde < cadaMs) return false;
+    // [n3 v3/v4] una escritura que pasó el tope sigue en vuelo: no se manda otra hasta que termine (nunca dos en vuelo: la
+    // tardía no puede pisar a una más nueva). Si R2 cuelga para siempre, la ronda —que escribe en el mismo R2— también.
+    if (colgadaDesde != null) return false;
     ult = t;
     let reloj10;
     const tope = new Promise((r) => { reloj10 = setTimeout(() => r(false), topeMs); if (reloj10.unref) reloj10.unref(); });

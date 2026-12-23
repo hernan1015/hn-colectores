@@ -196,3 +196,14 @@ test('estado: lee activos y recientes, marca avisado (upsert por clave) y rearma
 test('sin las variables de Supabase, el modo real no arranca (no avisa a ciegas)', () => {
   assert.throws(() => crearEstadoSupabase({ url: '', clave: '' }), /faltan/);
 });
+
+test('correo: el Date es RFC 5322, en 24 h y con huso numérico (-0300): 20:26 ART no puede leerse como 08:26', async () => {
+  const { armarMensaje, fechaRfc5322 } = await import('../lib/correo.mjs');
+  assert.equal(fechaRfc5322(new Date('2026-12-22T23:26:00Z')), 'Tue, 22 Dec 2026 20:26:00 -0300');
+  assert.equal(fechaRfc5322(new Date('2026-12-23T02:05:09Z')), 'Tue, 22 Dec 2026 23:05:09 -0300', 'cruce de día');
+  assert.equal(fechaRfc5322(new Date('2027-01-01T12:00:00Z')), 'Fri, 01 Jan 2027 09:00:00 -0300');
+  const m = armarMensaje({ de: 'a@b.c', para: ['d@e.f'], asunto: 'x', cuerpo: 'y', fecha: new Date('2026-12-22T23:26:00Z'), id: 'z' });
+  const date = m.split('\r\n').find((l) => l.startsWith('Date: '));
+  assert.match(date, /^Date: (Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} [+-]\d{4}$/);
+  assert.equal(Date.parse(date.slice(6)), Date.parse('2026-12-22T23:26:00Z'), 'el instante es el mismo');
+});

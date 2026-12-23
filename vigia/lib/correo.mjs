@@ -10,9 +10,17 @@ const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
 /** encabezado con acentos (RFC 2047) */
 const enc = (s) => (/^[\x20-\x7e]*$/.test(s) ? s : '=?UTF-8?B?' + b64(s) + '?=');
 
+const DIAS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MESES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** Date (RFC 5322 §3.3) en hora argentina, 24 h y huso numérico: «Tue, 22 Dec 2026 20:26:00 -0300». Argentina no tiene
+ *  horario de verano: el huso es fijo. (Antes, toUTCString: «… 23:26:00 GMT», válido pero con la zona obsoleta.) */
+export function fechaRfc5322(fecha) {
+  const d = new Date(fecha.getTime() - 3 * 3600e3), p2 = (n) => String(n).padStart(2, '0');
+  return `${DIAS[d.getUTCDay()]}, ${p2(d.getUTCDate())} ${MESES[d.getUTCMonth()]} ${d.getUTCFullYear()} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())} -0300`;
+}
+
 export function armarMensaje({ de, para, asunto, cuerpo, fecha = new Date(), id = Date.now().toString(36) }) {
   const lineas = String(cuerpo).replace(/\r?\n/g, '\r\n').split('\r\n').map((l) => (l.startsWith('.') ? '.' + l : l));
-  return ['From: SATCHI vigía <' + de + '>', 'To: ' + para.join(', '), 'Subject: ' + enc(asunto), 'Date: ' + fecha.toUTCString(),
+  return ['From: SATCHI vigía <' + de + '>', 'To: ' + para.join(', '), 'Subject: ' + enc(asunto), 'Date: ' + fechaRfc5322(fecha),
     'Message-ID: <vigia-' + id + '@hnagroapp.com>', 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',
     b64(lineas.join('\r\n')).replace(/.{76}/g, '$&\r\n')].join('\r\n');
 }

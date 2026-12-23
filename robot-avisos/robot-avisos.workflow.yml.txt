@@ -24,7 +24,8 @@
 # ROBOT_TRABADA_MIN (70) — sin latido todavía, sin marca _rondas/ en más de ROBOT_TRABADA_MARCA_MIN (135) — se cancela (cancel; a los ROBOT_CANCEL_ESPERA_MIN (3), force-cancel; tope ROBOT_CANCEL_MAX_DIA (3) por día) y recién
 # después se relanza; la vuelta siguiente verifica que la nueva corra y deje marca. Usa el MISMO `actions: write` de abajo.
 # Variables: ROBOT_AVISOS_ON = 'no' lo apaga (también la cadena). ROBOT_ORIGEN_AL_RESUMEN = 'si' manda los incidentes de
-# ORIGEN sólo al resumen (plan §6.1). VIGIA_ESTACIONES_CLAVE, la de siempre.
+# ORIGEN sólo al resumen (plan §6.1). ROBOT_INMEDIATOS = 'si' vuelve a prender los mails inmediatos (decisión del maker 22/12:
+# apagados; un solo aviso por día, el resumen de las 9, con lo urgente arriba); va en evaluar y en mandar. VIGIA_ESTACIONES_CLAVE, la de siempre.
 # Minutos: ~30 por corrida (casi todo espera; el repo es público). El registro es PÚBLICO: sólo cantidades y claves de fuente.
 name: robot-avisos
 on:
@@ -86,6 +87,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VIGIA_ESTACIONES_CLAVE: ${{ vars.VIGIA_ESTACIONES_CLAVE }}
           ROBOT_ORIGEN_AL_RESUMEN: ${{ vars.ROBOT_ORIGEN_AL_RESUMEN }}
+          ROBOT_INMEDIATOS: ${{ vars.ROBOT_INMEDIATOS }}
           ROBOT_TRABADA_MIN: ${{ vars.ROBOT_TRABADA_MIN }}              # [fix/robot-trabada] vacías = 70 / 3 / 3
           ROBOT_TRABADA_MARCA_MIN: ${{ vars.ROBOT_TRABADA_MARCA_MIN }}
           ROBOT_CANCEL_ESPERA_MIN: ${{ vars.ROBOT_CANCEL_ESPERA_MIN }}
@@ -102,6 +104,7 @@ jobs:
           SATCHI_SMTP_PASS: ${{ secrets.SATCHI_SMTP_PASS }}
           SATCHI_SMTP_FROM: ${{ secrets.SATCHI_SMTP_FROM }}
           SATCHI_VIGIA_DESTINO: ${{ secrets.SATCHI_VIGIA_DESTINO }}
+          ROBOT_INMEDIATOS: ${{ vars.ROBOT_INMEDIATOS }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -119,6 +122,7 @@ jobs:
           SATCHI_SMTP_PASS: ${{ secrets.SATCHI_SMTP_PASS }}
           SATCHI_SMTP_FROM: ${{ secrets.SATCHI_SMTP_FROM }}
           SATCHI_VIGIA_DESTINO: ${{ secrets.SATCHI_VIGIA_DESTINO }}
+          ROBOT_INMEDIATOS: ${{ vars.ROBOT_INMEDIATOS }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

@@ -58,11 +58,11 @@ export function actionsFalso({ corridas = {}, paso = 'Rondas', falla = false, ca
     llamadas, runs,
     async corridas(w) {
       llamadas.push(['corridas', w]);
-      const l = (runs[w] || []).map((c) => ({ ...c }));
-      if (efimera && efimera.workflow === w) { l.unshift({ ...efimera }); (runs[w] = runs[w] || []).unshift({ ...efimera, status: 'completed', conclusion: 'failure' }); efimera = null; }
+      const l = (runs[w] || []).map((c) => ({ intento: 1, ...c }));
+      if (efimera && efimera.workflow === w) { l.unshift({ intento: 1, ...efimera }); (runs[w] = runs[w] || []).unshift({ ...efimera, status: 'completed', conclusion: 'failure' }); efimera = null; }
       return l;
     },
-    async corrida(id) { llamadas.push(['corrida', id]); const c = buscar(id); return c ? { ...c } : null; },
+    async corrida(id) { llamadas.push(['corrida', id]); const c = buscar(id); return c ? { intento: 1, ...c } : null; },
     async pasoFallido(id) { llamadas.push(['paso', id]); return paso; },
     async relanzar(w, inputs) {
       llamadas.push(['relanzar', w, inputs]);
