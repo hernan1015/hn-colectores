@@ -501,3 +501,36 @@ test('n3 v5 · 2: el cliente de Actions trae el intento (run_attempt) en la list
   assert.equal((await cli.corrida(5)).workflow, 'estaciones-privadas.yml');
   assert.equal((await cli.corridas('estaciones-privadas.yml'))[0].intento, 2);
 });
+
+// ── [n3 v6 de Codex sobre f2b7085]
+test('n3 v6: cancelar + relanzar + parseo ok: si el relanzamiento no se verificó, el parseo NO lo vuelve «arreglado»', async () => {
+  const dia = new Date(T0 - 3 * H).toISOString().slice(0, 10);
+  const alm = almacenFalso({ ...marcaRonda(ultimaMarca, RUN), [`estaciones-internas/siga/${dia}/2311.json`]: '{}' });   // R2 al día → parseo
+  const act = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, ahora: T0 });
+  const deps = { sondear: sanas, actions: act, almacen: alm };
+  const v1 = await evaluarAhora({ lecturas: enHueco(T0), estadoPrev: null, ahoraMs: T0, inmediatos: false, deps });
+  const tipos = inc(v1).acciones.filter((a) => a.ok).map((a) => a.tipo);
+  for (const t of ['cancelar', 'relanzar', 'parseo']) assert.ok(tipos.includes(t), t);
+  // vuelve el dato y R2 no se puede leer: la verificación queda indeterminada → no «arreglado»
+  const roto = { ...alm, listar: async () => { throw new Error('r2'); }, leer: async () => { throw new Error('r2'); } };
+  const t2 = T0 + 30 * MIN;
+  const v2 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: v1.estadoSiSale, ahoraMs: t2, inmediatos: false, deps: { ...deps, almacen: roto } });
+  assert.equal(v2.estadoSiNoSale.historial.find((h) => h.clave === 'fuente:siga').arreglado, false);
+  // y con la verificación FALLIDA (la nueva sin señal propia), tampoco
+  const v3 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: v1.estadoSiSale, ahoraMs: t2, inmediatos: false, deps });
+  assert.equal(v3.estadoSiNoSale.historial.find((h) => h.clave === 'fuente:siga').arreglado, false);
+});
+
+test('n3 v6: pasado el tope de urgencias pendientes no se descartan en silencio: el resumen dice cuántas se omitieron', async () => {
+  const { MAX_URGENCIAS } = await import('../lib/robot.mjs');
+  const viejas = Array.from({ length: MAX_URGENCIAS + 3 }, (_, k) => ({ cuando: new Date(T0 - (100 - k) * MIN).toISOString(), nombre: 'x', motivo: 'm' + k }));
+  const b = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, ahora: T0 });
+  const v = await evaluarAhora({ lecturas: enHueco(T0), estadoPrev: { v: 2, incidentes: {}, historial: [], resumenes: {}, urgencias: viejas }, ahoraMs: T0, inmediatos: false, deps: { sondear: sanas, actions: b, almacen: almacenFalso(marcaRonda(ultimaMarca)) } });
+  assert.equal(v.estadoSiNoSale.urgencias.length, MAX_URGENCIAS);
+  assert.equal(v.estadoSiNoSale.urgenciasOmitidas, 3);
+  const t9 = Date.parse('2026-12-23T12:10:00Z');
+  const v9 = await evaluarAhora({ lecturas: lecturas(t9), estadoPrev: v.estadoSiNoSale, ahoraMs: t9, inmediatos: false, deps: { sondear: sanas, actions: b, almacen: almacenFalso() } });
+  const r = v9.mails.find((m) => m.tipo === 'resumen');
+  assert.match(r.cuerpo, /· 3 urgencia\(s\) anterior\(es\) omitida\(s\)/);
+  assert.equal(v9.estadoSiSale.urgenciasOmitidas, undefined, 'el resumen que salió las da por contadas');
+});

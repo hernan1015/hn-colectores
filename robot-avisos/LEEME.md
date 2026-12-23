@@ -7,6 +7,8 @@ El 20/12 llegaron 11 mails de SATCHI y el 21/12, 7, más unos 8 de estaciones, u
 **Decisión del maker del 22/12: los inmediatos están APAGADOS.** Queda un solo aviso por día, el resumen de las 9.
 - Sólo `ROBOT_INMEDIATOS=si` los vuelve a prender, también los URGENTE: la cancelación que no se suelta, la verificación fallida y las 3 vueltas sin poder verificar.
 - Cada urgencia queda como **evento con fecha** (`urgencias`) hasta que la lleva el resumen de las 9. Una verificación exitosa posterior no la borra; sólo la borra el resumen que salió.
+- La memoria guarda hasta 50 urgencias pendientes (`MAX_URGENCIAS`); las de más no se descartan en silencio: el resumen dice cuántas se omitieron.
+- Si hubo relanzamiento, el incidente cuenta como «arreglado» sólo con su verificación; una acción secundaria, como el parseo, no alcanza.
 - La variable va en `evaluar` y en `mandar`.
 - Con los inmediatos apagados, el resumen lleva **arriba** lo URGENTE de las últimas 24 h (el asunto empieza con «‼ URGENTE ·»). Después, por incidente, qué hizo el robot, qué NO pudo y si quedó arreglado.
 - El aviso del FRENO del robot sigue como siempre.
@@ -156,9 +158,9 @@ El granizo (SATCHI da sólo el último scan), WeatherLink, Weathercloud, Mendoza
 - `sql/robot-avisos_PROPUESTA.sql`: suma `robot_avisos` a la política de `registro_procesos`. **Sin aplicar.**
 - Tests:
   - `test/robot.test.mjs`: 37, sin red; lo corre el workflow;
-  - `test/trabada.test.mjs`: 31, la cadena trabada (n3 v5: urgencias como eventos, cancelar sólo el mismo intento, sin id el intento 1; n3 v4: el re-run y el verificado anterior; los inmediatos apagados y el resumen con lo URGENTE; n3 de Codex incluido: latido de otra corrida, verificación indeterminada, señal de la misma corrida e intento, sin tolerancia, failure, el caso del 22/12, la cadena sana que se saltea una hora y la trabada de verdad), sin red;
+  - `test/trabada.test.mjs`: 33, la cadena trabada (n3 v6: con relanzamiento cuenta sólo su verificación, tope de urgencias contado; n3 v5: urgencias como eventos, cancelar sólo el mismo intento, sin id el intento 1; n3 v4: el re-run y el verificado anterior; los inmediatos apagados y el resumen con lo URGENTE; n3 de Codex incluido: latido de otra corrida, verificación indeterminada, señal de la misma corrida e intento, sin tolerancia, failure, el caso del 22/12, la cadena sana que se saltea una hora y la trabada de verdad), sin red;
   - `estaciones-privadas/latido.test.mjs`: 7, el latido (con su corrida, su tope de 10 s y nunca dos escrituras en vuelo) y la hora «hecha»;
-  - `test/control-negativo.mjs`: 127 mutantes (76 de la cadena trabada y del latido), cada uno tiene que dar rojo.
+  - `test/control-negativo.mjs`: 129 mutantes (78 de la cadena trabada y del latido), cada uno tiene que dar rojo.
 
 ## Secretos y variables
 

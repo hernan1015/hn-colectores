@@ -86,7 +86,8 @@ export function armarResumen({ lecturas, estado, ahoraMs, claves = {}, inmediato
   const ev0 = estado.urgencias || [];
   const urgentes = [...ev0.map((u) => `${fmtAR(Date.parse(u.cuando))} · ${u.nombre}: ${u.motivo}`),
     ...abiertos.filter(([, i]) => i.urgente && !ev0.some((u) => u.motivo === String(i.urgente).slice(0, 200))).map(([k, i]) => `${i.nombre || k} (abierto): ${i.urgente}`)];
-  if (urgentes.length) p.unshift(`‼ URGENTE (${urgentes.length}):`, ...urgentes.map((u) => '· ' + u), '');
+  const omitidas = estado.urgenciasOmitidas || 0;
+  if (urgentes.length || omitidas) p.unshift(`‼ URGENTE (${urgentes.length + omitidas}):`, ...(omitidas ? [`· ${omitidas} urgencia(s) anterior(es) omitida(s) (pasaron el tope de la memoria)`] : []), ...urgentes.map((u) => '· ' + u), '');
   if (estado.avisoMemoria) p.push('', `El robot perdió su memoria (${estado.avisoMemoria.origen}) el ${fmtAR(Date.parse(estado.avisoMemoria.cuando))} y la reconstruyó.`);
   const hizo = (xs) => xs.map((a) => TEXTO_ACCION[a] || a).join(', ');
   p.push('', `INCIDENTES (24 h): ${total} corte(s) · ${solos} arreglado(s) solo(s) · ${origen} de origen · ${abiertos.length} abierto(s)`);
@@ -96,7 +97,7 @@ export function armarResumen({ lecturas, estado, ahoraMs, claves = {}, inmediato
     p.push(`· ABIERTO ${i.nombre || k}: desde ${fmtAR(Date.parse(i.desde))} · ${i.causa || '¿?'}${ok.length ? ' · el robot: ' + hizo(ok) : ''}${no.length ? ' · NO pudo: ' + hizo(no) : ''}${i.urgente ? ' · ‼ URGENTE: ' + i.urgente : ''}${i.queHacer ? ' · hacer: ' + i.queHacer : ''}`);
   }
   p.push('', `Resumen del ${fmtAR(ahoraMs)} ART · robot-avisos (hn-colectores). ${inmediatos ? 'Mail inmediato sólo con más de 2 h sin dato en el radar, el archivo de granizo, una red entera o una estación clave.' : 'Sin mails inmediatos (decisión del 22/12): éste es el único aviso del día; ROBOT_INMEDIATOS=si los vuelve a prender.'}`);
-  const asunto = `${urgentes.length ? '‼ URGENTE · ' : ''}HN AGRO · resumen del ${dm} · granizo ${g ? g.buenos + '/' + TURNOS : '¿?'} · ${ev ? ev.porRed.map((x) => `${x.nombre} ${x.n24 ?? '¿?'}`).join(' · ') : 'estaciones ¿?'}` +
+  const asunto = `${urgentes.length || omitidas ? '‼ URGENTE · ' : ''}HN AGRO · resumen del ${dm} · granizo ${g ? g.buenos + '/' + TURNOS : '¿?'} · ${ev ? ev.porRed.map((x) => `${x.nombre} ${x.n24 ?? '¿?'}`).join(' · ') : 'estaciones ¿?'}` +
     ` · ${total} corte(s)${calladasTot.length ? ` · ${calladasTot.length} callada(s)` : ''}`;
   return { asunto: asunto.slice(0, 200), cuerpo: p.join('\n'), conteos: { granizo: g ? g.buenos : null, incidentes: total, solos, origen, abiertos: abiertos.length, calladas: calladasTot.length } };
 }

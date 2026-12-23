@@ -16,7 +16,8 @@ import { juntarHechos, diagnosticar, ejecutar, TEXTO_ACCION, contextoArreglos, v
 import { leerNombre } from '../../granizo-archivo/lib/barrido.mjs';
 
 export const MAX_INTENTOS = 2;
-export const MAX_INDETERMINADAS = 3;   // [n3 · 1] vueltas seguidas sin poder verificar un relanzamiento → aviso
+export const MAX_INDETERMINADAS = 3;
+export const MAX_URGENCIAS = 50;      // [n3 v6] urgencias pendientes del resumen (las de más se cuentan)   // [n3 · 1] vueltas seguidas sin poder verificar un relanzamiento → aviso
 export const REDIAG_H = 2;
 export const HISTORIAL_DIAS = 3;
 const POR_CLAVE = Object.fromEntries(FUENTES.map((f) => ['fuente:' + f.id, f]));
@@ -205,8 +206,10 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
       const f = POR_CLAVE[clave];
       if (f) verifCierre = verificarArreglo(p.verificar, await juntarHechos(f, { ahoraMs, actions: deps.actions, almacen: deps.almacen, cache: ctx.lecturas }), { ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin }).ok;
     }
+    // [n3 v6] si hubo relanzamiento, cuenta SÓLO su verificación: una acción secundaria (p. ej. el parseo) no alcanza
+    const huboRelanzar = (p.acciones || []).some((a) => a.tipo === 'relanzar' && a.ok);
     const arreglado = p.verificado === true || verifCierre === true
-      || (!p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar' && a.tipo !== 'relanzar'));
+      || (!huboRelanzar && !p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar' && a.tipo !== 'relanzar'));
     const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo),
       ...(p.urgente ? { urgente: String(p.urgente).slice(0, 200) } : {}), ...((p.acciones || []).some((a) => !a.ok) ? { fallaron: (p.acciones || []).filter((a) => !a.ok).map((a) => a.tipo) } : {}) };
     historial.push(h);
@@ -217,7 +220,10 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   const limite = ahoraMs - HISTORIAL_DIAS * 24 * H;
   const hist = historial.filter((h) => Date.parse(h.hasta) >= limite);
   const estado = { v: 2, incidentes: inc, historial: hist, resumenes: prev.resumenes || {}, pendientes };
-  if (urgencias.length) estado.urgencias = urgencias.slice(-50);
+  if (urgencias.length) estado.urgencias = urgencias.slice(-MAX_URGENCIAS);
+  // [n3 v6] pasado el tope no se descarta en silencio: el resumen dice cuántas se omitieron
+  const omitidas = (prev.urgenciasOmitidas || 0) + Math.max(0, urgencias.length - MAX_URGENCIAS);
+  if (omitidas) estado.urgenciasOmitidas = omitidas;
   if (prev.avisoMemoria) estado.avisoMemoria = prev.avisoMemoria;
   if (prev.freno) estado.freno = prev.freno;          // el freno de la cadena (lo maneja `cadena`): la vuelta no lo toca
   if (Object.keys(ctx.cancelaciones).length) estado.cancelaciones = ctx.cancelaciones;   // [fix/robot-trabada] el freno de cancelaciones
@@ -240,6 +246,7 @@ export function aplicarEfecto(estado, efecto = {}, iso) {
   if (efecto.urgenciasHasta && e.urgencias) {   // [n3 v5 · 1] las que llevó el resumen
     e.urgencias = e.urgencias.filter((u) => u.cuando > efecto.urgenciasHasta);
     if (!e.urgencias.length) delete e.urgencias;
+    delete e.urgenciasOmitidas;
   }
   return e;
 }
