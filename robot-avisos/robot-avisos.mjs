@@ -98,13 +98,29 @@ export const lineaTorresNoEvaluadas = (motivo) => `TORRES DE FLUJO: no evaluadas
  * corre (apagada, sin credenciales o con error), la vuelta sigue sin ellas, pero con el MOTIVO, que va al resumen y al registro.
  * `cargar` es inyectable para los tests. → { torres, motivo }
  */
+/**
+ * La memoria que se le pasa a la ronda de torres (revisión n3 v7 de Codex): sus bases y abiertas, MÁS todo incidente de torre
+ * que el robot tenga abierto (clave torre:<id>:<código>). Así, aunque la memoria de la ronda se haya perdido o atrasado, la
+ * ronda sabe qué está abierto y le aplica su histéresis y su predicado de recuperación.
+ */
+export function memoriaDeTorres(estado) {
+  const m = (estado && estado.torres) || {};
+  const abiertas = Object.fromEntries(Object.entries(m.abiertas || {}).map(([t, cs]) => [t, [...cs]]));
+  for (const k of Object.keys((estado && estado.incidentes) || {})) {
+    const x = /^torre:([^:]+):(.+)$/.exec(k);
+    if (!x) continue;
+    abiertas[x[1]] = [...new Set([...(abiertas[x[1]] || []), x[2]])];
+  }
+  return { ...m, abiertas };
+}
+
 export async function rondaDeTorres({ env, memoria, ahoraMs, cargar = null }) {
   if (env.TORRES_ON !== 'si') return { torres: null, motivo: 'TORRES_ON apagado' };
   try {
     const m = cargar ? await cargar() : { ronda: (await import('../torre-vivo/robot-torres.mjs')).ronda, almacenDeEntorno: (await import('../torre-vivo/lib/almacen.mjs')).almacenDeEntorno };
     const alm = m.almacenDeEntorno(env);
     if (!alm) return { torres: null, motivo: 'faltan las credenciales TORRES_R2_*' };
-    return { torres: await m.ronda({ almacen: alm, env, ahoraMs, memoria: (memoria && memoria.estado && memoria.estado.torres) || {} }), motivo: null };
+    return { torres: await m.ronda({ almacen: alm, env, ahoraMs, memoria: memoriaDeTorres(memoria && memoria.estado) }), motivo: null };
   } catch (e) {
     return { torres: null, motivo: 'error en la ronda: ' + String((e && (e.codigo || e.code)) || 'error').slice(0, 30) };
   }

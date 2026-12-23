@@ -137,4 +137,8 @@ Revisión n3 de Codex (#38):
 - **Recuperación** (sexta vuelta): la batería urgente no se da por resuelta con una carga transitoria si la tensión no
   se recupera; cierre-cae no se resuelve si el último día completo fue lluvioso (queda «no evaluada»); y el paso de
   «pérdida de datos» a «callada» (o al revés) no resuelve el estado anterior (tests «#38 v6»).
+- **Cierre sólo con recuperación** (séptima vuelta): un incidente de torre se resuelve sólo si da verdadero su predicado
+  explícito de recuperación (tabla `RECUPERACION` de torre-vivo); «no se detecta» no alcanza. Una batería estabilizada baja
+  no se resuelve. La ronda de torres recibe como abiertos los incidentes de torre que el robot tiene abiertos
+  (`memoriaDeTorres`), aunque su propia memoria se haya perdido (tests «#38 v7»).
 - El workflow instalado en main (`.github/workflows/robot-avisos.yml`) todavía no tiene las variables `TORRES_*`: hay que pasarle lo de `robot-avisos.workflow.yml.txt` (el token de pc-nanci no tiene permiso `workflow`).

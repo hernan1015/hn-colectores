@@ -90,11 +90,15 @@ const MUTANTES = [
   ['torres v4 · sónico ciego con 1 válida', 'torre-vivo/lib/fallas.mjs', "'sonico-ciego': { cols: ['DESCARTES_SONIC_FRAC'], min: 3,", "'sonico-ciego': { cols: ['DESCARTES_SONIC_FRAC'], min: 1,"],
   ['torres v4 · gabinete-agua con 1 válida', 'torre-vivo/lib/fallas.mjs', "'gabinete-agua': { cols: ['RH_GABINETE'], min: 3,", "'gabinete-agua': { cols: ['RH_GABINETE'], min: 1,"],
   // revisión n3 v5 de Codex (#38, I1): el escalamiento no cierra el código menor presente
-  ['torres v5 · el menor no se mira al escalar (else if)', 'torre-vivo/lib/fallas.mjs', "const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor) || abiertas.has(f.codigo)) fallas.push(f); else subsumidas.add(f.codigo); };", "const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor)) fallas.push(f); };"],
+  ['torres v5 · el menor no se mira al escalar (else if) y se da por recuperado', 'torre-vivo/lib/fallas.mjs', "const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor) || abiertas.has(f.codigo)) fallas.push(f); else subsumidas.add(f.codigo); };", "const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor)) fallas.push(f); };", [['torre-vivo/lib/fallas.mjs', "  'sonico-descartes': (x) =>", "  'sonico-descartes': () => true, 'x-sonico-descartes': (x) =>"]]],
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
   // revisión n3 v6 de Codex (#38): la batería no se resuelve sin recuperación; cierre-cae no se resuelve tras un día lluvioso
-  ['torres v6 · la carga sola resuelve la batería', 'torre-vivo/lib/fallas.mjs', "const tensionRecupera = !abiertas.has('bateria') ||", 'const tensionRecupera = true ||'],
+  ['torres v6 · la carga sola resuelve la batería y sin tensión de vuelta', 'torre-vivo/lib/fallas.mjs', "const tensionRecupera = !abiertas.has('bateria') ||", 'const tensionRecupera = true ||', [['torre-vivo/lib/fallas.mjs', "  'bateria': bateriaSana,", "  'bateria': () => true,"]]],
   ['torres v6 · cierre-cae se resuelve tras un día lluvioso', 'torre-vivo/lib/fallas.mjs', "noEval.add('cierre-cae'); sinColumnas.set('cierre-cae', 'el último día completo fue lluvioso o sin cierre medible: no hay evidencia');", ''],
+  // revisión n3 v7 de Codex (#38): la batería estabilizada baja no se resuelve; la ronda conoce los incidentes abiertos del robot
+  ['torres v7 · «no se detecta» alcanza para cerrar', 'torre-vivo/lib/fallas.mjs', 'if (r === true) recuperadas.add(c);', 'recuperadas.add(c);'],
+  ['torres v7 · la batería se resuelve sin recuperación', 'torre-vivo/lib/fallas.mjs', "  'bateria': bateriaSana,", "  'bateria': () => true,"],
+  ['torres v7 · la ronda no recibe los incidentes del robot', 'robot-avisos/robot-avisos.mjs', "    abiertas[x[1]] = [...new Set([...(abiertas[x[1]] || []), x[2]])];", ''],
 ];
 
 const base = process.env.ROBOT_TMP || os.tmpdir();
@@ -111,12 +115,18 @@ fs.rmSync(limpia, { recursive: true, force: true });
 if (rojaBase) { console.log('la copia SIN tocar dio rojo: no se puede medir'); process.exit(1); }
 console.log('copia sin tocar: verde');
 let muertos = 0, vivos = 0;
-for (const [nombre, rel, buscar, poner] of MUTANTES) {
+// (v7) un mutante puede romper varios lugares (5.º elemento: [[archivo, buscar, poner], ...]): con dos capas que protegen
+// lo mismo (la detección y el predicado de RECUPERACION de torre-vivo), romper una sola no cambia lo que resuelve el robot
+for (const [nombre, rel, buscar, poner, mas = []] of MUTANTES) {
   const d = copia();
-  const f = path.join(d, rel);
-  const txt = fs.readFileSync(f, 'utf8');
-  if (!txt.includes(buscar)) { console.log('  ✖ el mutante no aplica (¿cambió el código?):', nombre); vivos++; fs.rmSync(d, { recursive: true, force: true }); continue; }
-  fs.writeFileSync(f, txt.replace(buscar, poner));
+  let falta = false;
+  for (const [r, b, q] of [[rel, buscar, poner], ...mas]) {
+    const f = path.join(d, r);
+    const txt = fs.readFileSync(f, 'utf8');
+    if (!txt.includes(b)) { falta = true; break; }
+    fs.writeFileSync(f, txt.replace(b, () => q));
+  }
+  if (falta) { console.log('  ✖ el mutante no aplica (¿cambió el código?):', nombre); vivos++; fs.rmSync(d, { recursive: true, force: true }); continue; }
   if (correr(d)) { muertos++; console.log('  ✔ muerto:', nombre); } else { vivos++; console.log('  ✖ VIVO:', nombre); }
   fs.rmSync(d, { recursive: true, force: true });
 }

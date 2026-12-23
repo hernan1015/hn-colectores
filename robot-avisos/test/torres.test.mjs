@@ -2,7 +2,7 @@
 // Correr: node --test robot-avisos/test/torres.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluarAhora, registrar, rondaDeTorres, claveDeAlias, clavePrivada } from '../robot-avisos.mjs';
+import { evaluarAhora, registrar, rondaDeTorres, claveDeAlias, clavePrivada, memoriaDeTorres } from '../robot-avisos.mjs';
 import { clavesPublicas } from '../../vigia-estaciones/vigia-estaciones.mjs';
 import { externosDeTorres, lineasResumen } from '../../torre-vivo/lib/avisos.mjs';
 import { CODIGOS } from '../../torre-vivo/lib/fallas.mjs';
@@ -218,13 +218,14 @@ test('#38 v6 batería urgente abierta y una carga transitoria con 11,9 V: el rob
   const { serieSana } = await import('../../torre-vivo/test/ayuda.mjs');
   const t = AHORA_RESUMEN, DIA = 24 * H, desde = t - 30 * 60e3 - 6 * DIA, fin = t - 30 * 60e3;
   const base = { ...lineaDeBase(serieSana(3, desde)), cargaMax: 6 };
-  const serie = (vFinal) => serieSana(6, desde, (f, x) => { f.V_BAT = x > fin - H ? vFinal : 11.9 + 0.1 * (fin - H - x) / DIA; f.I_CARGA = x > fin - H ? 6 : 0; });
-  const evalua = (vFinal) => evaluarTorre({ filas: serie(vFinal), ahoraMs: t, base, red: { co2Mediodia: 402 }, latido: null, abiertas: ['bateria'] });
+  // (v7: el control con la tensión de vuelta un día entero; la recuperación pide también el mínimo de 24 h)
+  const serie = (vFinal, horas = 1) => serieSana(6, desde, (f, x) => { f.V_BAT = x > fin - horas * H ? vFinal : 11.9 + 0.1 * (fin - H - x) / DIA; f.I_CARGA = x > fin - horas * H ? 6 : 0; });
+  const evalua = (vFinal, horas) => evaluarTorre({ filas: serie(vFinal, horas), ahoraMs: t, base, red: { co2Mediodia: 402 }, latido: null, abiertas: ['bateria'] });
   const v = await conEvaluacion('bateria', 'urgente', evalua(11.92), t);
   assert.ok(abierto(v, 'bateria'), 'la batería sigue abierta');
   const resuelve = (x) => x.mails.some((m) => (m.efecto?.resueltos || []).some((k) => k.endsWith(':bateria')));
   assert.ok(!resuelve(v), 'sin «resuelto»');
-  const v2 = await conEvaluacion('bateria', 'urgente', evalua(12.5), t);
+  const v2 = await conEvaluacion('bateria', 'urgente', evalua(12.5, 25), t);
   assert.ok(!abierto(v2, 'bateria'));
   assert.ok(resuelve(v2), 'control: «resuelto»');
 });
@@ -243,4 +244,35 @@ test('#38 v6 cierre-cae abierta y el último día completo fue lluvioso: el robo
   assert.match(lineasResumen([{ torre: 'torre-a', ...r }]).join('\n'), /cierre-cae[^\n]*lluvioso|lluvioso[^\n]*cierre/i);
   const v2 = await conEvaluacion('cierre-cae', 'visita', evalua(false), t);
   assert.ok(!abierto(v2, 'cierre-cae'));
+});
+
+// ───────── revisión n3 v7 de Codex ─────────
+test('#38 v7 batería urgente abierta y estabilizada BAJA (mínimos 12,2 → 12,1 → 11,9 → 11,9 V, sin carga, última 11,9 V): el robot NO la resuelve ni manda «resuelto» · control: con la tensión de vuelta un día entero, sí (con a587b44 se resolvía porque dejaba de proyectarse)', async () => {
+  const { evaluarTorre, lineaDeBase } = await import('../../torre-vivo/lib/fallas.mjs');
+  const { serieSana } = await import('../../torre-vivo/test/ayuda.mjs');
+  const t = AHORA_RESUMEN, DIA = 24 * H, desde = t - 30 * 60e3 - 6 * DIA, fin = t - 30 * 60e3;
+  const base = { ...lineaDeBase(serieSana(3, desde)), cargaMax: 6 };
+  const minimo = (x) => [11.9, 11.9, 12.1, 12.2, 12.3, 12.4][Math.min(Math.floor((fin - x) / DIA), 5)];
+  const evalua = (vuelve) => evaluarTorre({ filas: serieSana(6, desde, (f, x) => { f.V_BAT = vuelve && x > fin - 25 * H ? 12.6 : minimo(x); f.I_CARGA = vuelve && x > fin - 25 * H ? 6 : 0; }),
+    ahoraMs: t, base, red: { co2Mediodia: 402 }, latido: null, abiertas: ['bateria'] });
+  const r = evalua(false);
+  assert.ok(!r.fallas.some((f) => f.codigo === 'bateria'), 'no se detecta: 11,9 V y sin proyección');
+  const v = await conEvaluacion('bateria', 'urgente', r, t);
+  const resuelve = (x) => x.mails.some((m) => (m.efecto?.resueltos || []).some((k) => k.endsWith(':bateria')));
+  assert.ok(abierto(v, 'bateria'), 'sigue abierta');
+  assert.ok(!resuelve(v));
+  assert.match(lineasResumen([{ torre: 'torre-a', ...r }]).join('\n'), /sin recuperación demostrada/);
+  const v2 = await conEvaluacion('bateria', 'urgente', evalua(true), t);
+  assert.ok(!abierto(v2, 'bateria'));
+  assert.ok(resuelve(v2));
+});
+
+test('#38 v7 la ronda de torres recibe como abiertos los incidentes de torre que el robot tiene abiertos, aunque su propia memoria no los tenga · control: sin incidentes, sólo los suyos', async () => {
+  const estado = { incidentes: { 'torre:torre-a:bateria': {}, 'estacion:x:caida': {} }, torres: { bases: { 'torre-a': { x: 1 } }, abiertas: { 'torre-a': ['lente-sucia'] } } };
+  assert.deepEqual(memoriaDeTorres(estado).abiertas, { 'torre-a': ['lente-sucia', 'bateria'] });
+  assert.deepEqual(memoriaDeTorres(estado).bases, { 'torre-a': { x: 1 } });
+  let recibida = null;
+  await rondaDeTorres({ env: { TORRES_ON: 'si' }, memoria: { estado }, ahoraMs: AHORA, cargar: async () => ({ almacenDeEntorno: () => ({}), ronda: async ({ memoria }) => { recibida = memoria; return { externos: { abiertas: [], evaluadas: [] }, lineas: [], memoria }; } }) });
+  assert.deepEqual(recibida.abiertas['torre-a'].sort(), ['bateria', 'lente-sucia']);
+  assert.deepEqual(memoriaDeTorres({ torres: { abiertas: { 'torre-a': ['lente-sucia'] } } }).abiertas, { 'torre-a': ['lente-sucia'] });
 });
