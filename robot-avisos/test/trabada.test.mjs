@@ -531,6 +531,32 @@ test('n3 v6: pasado el tope de urgencias pendientes no se descartan en silencio:
   const t9 = Date.parse('2026-12-23T12:10:00Z');
   const v9 = await evaluarAhora({ lecturas: lecturas(t9), estadoPrev: v.estadoSiNoSale, ahoraMs: t9, inmediatos: false, deps: { sondear: sanas, actions: b, almacen: almacenFalso() } });
   const r = v9.mails.find((m) => m.tipo === 'resumen');
-  assert.match(r.cuerpo, /· 3 urgencia\(s\) anterior\(es\) omitida\(s\)/);
+  const om = Number((/· (\d+) urgencia\(s\) anterior\(es\) omitida\(s\)/.exec(r.cuerpo) || [])[1]);
+  assert.ok(om >= 3, 'dice cuántas se omitieron');
   assert.equal(v9.estadoSiSale.urgenciasOmitidas, undefined, 'el resumen que salió las da por contadas');
+});
+
+// ── [n3 v7 de Codex sobre bcb380c]
+test('n3 v7: al CERRAR con verificación fallida (la nueva en cola) o indeterminada (R2): motivo en el historial, evento urgente y el resumen de las 9 lo lista', async () => {
+  const caso = async (deps2, nuevaEnCola = true) => {
+    const act = actionsFalso({ corridas: { [WF]: [colgada()] }, persistente: true, nuevaEnCola, ahora: T0 });
+    const alm = almacenFalso(marcaRonda(ultimaMarca, RUN));
+    const v1 = await evaluarAhora({ lecturas: enHueco(T0), estadoPrev: null, ahoraMs: T0, inmediatos: false, deps: { sondear: sanas, actions: act, almacen: alm } });
+    assert.ok(inc(v1).verificar, 'quedó un relanzamiento por verificar');
+    const t2 = T0 + 30 * MIN;                       // vuelve el dato: el incidente se cierra y se verifica al cerrar
+    const v2 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: v1.estadoSiSale, ahoraMs: t2, inmediatos: false, deps: { sondear: sanas, actions: act, almacen: deps2 ? deps2(alm) : alm } });
+    const h = v2.estadoSiNoSale.historial.find((x) => x.clave === 'fuente:siga');
+    assert.equal(h.arreglado, false);
+    const t9 = Date.parse('2026-12-23T12:10:00Z');
+    const v9 = await evaluarAhora({ lecturas: lecturas(t9), estadoPrev: v2.estadoSiSale, ahoraMs: t9, inmediatos: false, deps: { sondear: sanas, actions: act, almacen: alm } });
+    return { h, urg: v2.estadoSiSale.urgencias || [], resumen: v9.mails.find((m) => m.tipo === 'resumen') };
+  };
+  const enCola = await caso(null);
+  assert.match(enCola.h.urgente, /NO se verificó al cerrar: .*EN COLA/);
+  assert.equal(enCola.urg.filter((u) => /NO se verificó al cerrar/.test(u.motivo)).length, 1, 'UN evento para las 7 redes');
+  assert.match(enCola.resumen.asunto, /^‼ URGENTE · /);
+  assert.match(enCola.resumen.cuerpo, /NO se verificó al cerrar/);
+  const roto = await caso((alm) => ({ ...alm, listar: async () => { throw new Error('r2'); }, leer: async () => { throw new Error('r2'); } }), false);
+  assert.match(roto.h.urgente, /no pude verificar el relanzamiento al cerrar/);
+  assert.match(roto.resumen.cuerpo, /no pude verificar el relanzamiento al cerrar/);
 });

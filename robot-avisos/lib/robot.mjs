@@ -201,17 +201,26 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     if (!posibles.has(clave)) { inc[clave] = p; continue; }        // esta vuelta no la pudo mirar: queda como estaba
     // [fix/robot-trabada] un relanzamiento que quedó EN COLA no es un arreglo, ni una cancelación sola. [n3 · 3] Tampoco un
     // relanzamiento visto corriendo: cuenta sólo VERIFICADO (si quedó pendiente, se verifica ahora, al cerrar). Lo URGENTE no.
-    let verifCierre = null;
-    if (p.verificar && !p.urgente && deps.actions) {
+    let verifCierre = null, urgenteCierre = null;
+    if (p.verificar && !p.urgente) {
       const f = POR_CLAVE[clave];
-      if (f) verifCierre = verificarArreglo(p.verificar, await juntarHechos(f, { ahoraMs, actions: deps.actions, almacen: deps.almacen, cache: ctx.lecturas }), { ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin }).ok;
+      const vc = f && deps.actions ? verificarArreglo(p.verificar, await juntarHechos(f, { ahoraMs, actions: deps.actions, almacen: deps.almacen, cache: ctx.lecturas }), { ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin })
+        : { ok: null, motivo: 'no hay acceso a Actions para verificarlo' };
+      verifCierre = vc.ok;
+      // [n3 v7] al cerrar con verificación NO ok (falló o indeterminada): el motivo queda en el historial y como EVENTO urgente
+      // (con los inmediatos apagados, el resumen de las 9 es el único aviso)
+      if (vc.ok !== true) {
+        urgenteCierre = (vc.ok === false ? 'el relanzamiento NO se verificó al cerrar: ' : 'no pude verificar el relanzamiento al cerrar: ') + vc.motivo;
+        const motivo = String(urgenteCierre).slice(0, 200), ya = urgencias.find((u) => u.cuando === iso && u.motivo === motivo);
+        if (ya) ya.nombre = ya.nombre + ', ' + (p.nombre || clave); else urgencias.push({ cuando: iso, nombre: p.nombre || clave, motivo });
+      }
     }
     // [n3 v6] si hubo relanzamiento, cuenta SÓLO su verificación: una acción secundaria (p. ej. el parseo) no alcanza
     const huboRelanzar = (p.acciones || []).some((a) => a.tipo === 'relanzar' && a.ok);
     const arreglado = p.verificado === true || verifCierre === true
       || (!huboRelanzar && !p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar' && a.tipo !== 'relanzar'));
     const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo),
-      ...(p.urgente ? { urgente: String(p.urgente).slice(0, 200) } : {}), ...((p.acciones || []).some((a) => !a.ok) ? { fallaron: (p.acciones || []).filter((a) => !a.ok).map((a) => a.tipo) } : {}) };
+      ...(p.urgente || urgenteCierre ? { urgente: String(p.urgente || urgenteCierre).slice(0, 200) } : {}), ...((p.acciones || []).some((a) => !a.ok) ? { fallaron: (p.acciones || []).filter((a) => !a.ok).map((a) => a.tipo) } : {}) };
     historial.push(h);
     if (p.avisado) pendientes[clave] = { nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa };
     eventos.push({ clave, evento: 'cierra', causa: p.causa, acciones: [], arreglado });
