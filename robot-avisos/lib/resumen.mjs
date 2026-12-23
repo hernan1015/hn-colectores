@@ -85,7 +85,8 @@ export function armarResumen({ lecturas, estado, ahoraMs, claves = {}, inmediato
   // de antes de los eventos
   const ev0 = estado.urgencias || [];
   const urgentes = [...ev0.map((u) => `${fmtAR(Date.parse(u.cuando))} · ${u.nombre}: ${u.motivo}`),
-    ...abiertos.filter(([, i]) => i.urgente && !ev0.some((u) => u.motivo === String(i.urgente).slice(0, 200))).map(([k, i]) => `${i.nombre || k} (abierto): ${i.urgente}`)];
+    ...abiertos.filter(([, i]) => i.urgente && !ev0.some((u) => u.motivo === String(i.urgente).slice(0, 200))).map(([k, i]) => `${i.nombre || k} (abierto): ${i.urgente}`),
+    ...cerrados.filter((h) => h.urgente && !ev0.some((u) => u.motivo === h.urgente)).map((h) => `${h.nombre || h.clave} (cerrado ${fmtAR(Date.parse(h.hasta))}): ${h.urgente}`)];   // [n3 v8 · c]
   const omitidas = estado.urgenciasOmitidas || 0;
   if (urgentes.length || omitidas) p.unshift(`‼ URGENTE (${urgentes.length + omitidas}):`, ...(omitidas ? [`· ${omitidas} urgencia(s) anterior(es) omitida(s) (pasaron el tope de la memoria)`] : []), ...urgentes.map((u) => '· ' + u), '');
   if (estado.avisoMemoria) p.push('', `El robot perdió su memoria (${estado.avisoMemoria.origen}) el ${fmtAR(Date.parse(estado.avisoMemoria.cuando))} y la reconstruyó.`);

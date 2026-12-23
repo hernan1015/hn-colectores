@@ -404,6 +404,7 @@ test('inmediatos APAGADOS: lo URGENTE (no se soltó la cancelación) no sale com
   };
   const apagado = await correrUna(false);
   assert.ok(inc(apagado).urgente, 'es URGENTE');
+  assert.ok(apagado.estadoSiSale.urgencias.some((u) => /no pude cancelar/.test(u.motivo)), 'la cancelación fallida queda como EVENTO');
   assert.deepEqual(apagado.mails.map((m) => m.tipo), []);
   const prendido = await correrUna(true);                       // control negativo: con «si» el inmediato sale
   assert.deepEqual(prendido.mails.map((m) => m.tipo), ['inmediato']);
@@ -480,7 +481,10 @@ test('n3 v5 · 1: una urgencia queda como EVENTO hasta el resumen de las 9, aunq
   const nueva = act.runs[WF].find((c) => c.status === 'in_progress' && c.id !== RUN);
   for (const [k, c] of Object.entries(latidoDe(t2 + 10 * MIN, nueva.id))) await alm.escribir(k, c);
   let prev = v2.estadoSiSale;
-  for (const t of [T0 + 3 * H, T0 + 3.5 * H]) { const v = await evaluarAhora({ lecturas: enHueco(t), estadoPrev: prev, ahoraMs: t, inmediatos: false, deps }); prev = v.estadoSiSale; }
+  for (const t of [T0 + 3 * H, T0 + 3.5 * H]) {
+    for (const [k, c] of Object.entries(latidoDe(t + 5 * MIN, nueva.id))) await alm.escribir(k, c);   // la nueva late (también tras el 2.º relanzamiento)
+    const v = await evaluarAhora({ lecturas: enHueco(t), estadoPrev: prev, ahoraMs: t, inmediatos: false, deps }); prev = v.estadoSiSale;
+  }
   assert.ok(prev.urgencias && prev.urgencias.length >= 1, 'el evento sigue');
   // el resumen de las 9 la lista y, al salir, la borra
   const t9 = Date.parse('2026-12-23T12:10:00Z');
@@ -559,4 +563,64 @@ test('n3 v7: al CERRAR con verificación fallida (la nueva en cola) o indetermin
   const roto = await caso((alm) => ({ ...alm, listar: async () => { throw new Error('r2'); }, leer: async () => { throw new Error('r2'); } }), false);
   assert.match(roto.h.urgente, /no pude verificar el relanzamiento al cerrar/);
   assert.match(roto.resumen.cuerpo, /no pude verificar el relanzamiento al cerrar/);
+});
+
+// ── [n3 v8 de Codex sobre ef11cef] la regla única del cierre, en TABLA
+test('n3 v8 · TABLA: urgencia previa × verificación (ok/false/indeterminada) × cierre antes/después del resumen → toda no-ok llega al resumen y nada no verificado es «arreglado»', async () => {
+  const desde = T0, NUEVA = 9;
+  const vieja = 'urgencia VIEJA de un relanzamiento anterior';
+  for (const previa of [false, true]) for (const res of ['ok', 'false', 'null']) for (const cuando of ['antes', 'despues']) {
+    const nom = `previa=${previa} verif=${res} cierre=${cuando}`;
+    const corre = { id: NUEVA, intento: 1, status: res === 'false' ? 'queued' : 'in_progress', creada: desde + MIN };
+    const act = actionsFalso({ corridas: { [WF]: [corre, { ...colgada(), status: 'completed', conclusion: 'cancelled' }] }, persistente: true, ahora: desde });
+    const sano = almacenFalso({ ...marcaRonda(desde + MIN, NUEVA), ...latidoDe(desde + 5 * MIN, NUEVA) });
+    const alm = res === 'null' ? { ...sano, listar: async () => { throw new Error('r2'); }, leer: async () => { throw new Error('r2'); } } : sano;
+    const p = { desde: new Date(T0 - 3 * H).toISOString(), nombre: 'SIGA', causa: 'nuestra', hallazgos: [], queHacer: null, intentos: 1, avisado: null, esperando: true, ultimoDiag: new Date(desde).toISOString(),
+      acciones: [{ tipo: 'cancelar', ok: true, run: RUN }, { tipo: 'relanzar', ok: true, run: NUEVA }, { tipo: 'parseo', ok: true }],
+      verificar: { workflow: WF, desde: new Date(desde).toISOString(), run: NUEVA, intento: 1, trabada: RUN, marca: true },
+      ...(previa ? { urgente: vieja, verificado: true } : {}) };   // previa: también un «verificado» viejo (estado de antes)
+    // «después del resumen»: el de hoy ya salió y consumió los eventos; «antes»: los eventos siguen pendientes
+    const dia1 = '2026-12-23', tCierre = cuando === 'antes' ? Date.parse('2026-12-23T02:00:00Z') : Date.parse('2026-12-23T13:00:00Z');
+    const prev = { v: 2, incidentes: { 'fuente:siga': p }, historial: [], resumenes: cuando === 'despues' ? { [dia1]: '2026-12-23T12:10:00Z' } : {},
+      ...(previa && cuando === 'antes' ? { urgencias: [{ cuando: new Date(desde - H).toISOString(), nombre: 'SIGA', motivo: vieja }] } : {}) };
+    const deps = { sondear: sanas, actions: act, almacen: alm };
+    const vc = await evaluarAhora({ lecturas: lecturas(tCierre), estadoPrev: prev, ahoraMs: tCierre, inmediatos: false, deps });
+    const h = vc.estadoSiNoSale.historial.find((x) => x.clave === 'fuente:siga');
+    assert.ok(h, nom + ': se cerró');
+    assert.equal(h.arreglado, res === 'ok', nom + ': arreglado sólo si se verificó');
+    const t9 = Date.parse(cuando === 'antes' ? '2026-12-23T12:10:00Z' : '2026-12-24T12:10:00Z');
+    const v9 = await evaluarAhora({ lecturas: lecturas(t9), estadoPrev: vc.estadoSiSale, ahoraMs: t9, inmediatos: false, deps: { sondear: sanas, actions: act, almacen: sano } });
+    const r = v9.mails.find((m) => m.tipo === 'resumen');
+    assert.ok(r, nom + ': salió el resumen');
+    if (res === 'ok') assert.doesNotMatch(r.cuerpo, /al cerrar/, nom);
+    else {
+      assert.match(r.cuerpo, res === 'false' ? /NO se verificó al cerrar/ : /no pude verificar el relanzamiento al cerrar/, nom + ': la no-ok llega al resumen');
+      assert.match(r.asunto, /^‼ URGENTE · /, nom);
+    }
+  }
+});
+
+test('n3 v8 · c: el resumen lista lo URGENTE de los cerrados en 24 h aunque no haya evento (p. ej. memoria de antes)', async () => {
+  const { armarResumen } = await import('../lib/resumen.mjs');
+  const t9 = Date.parse('2026-12-23T12:10:00Z');
+  const r = armarResumen({ lecturas: lecturas(t9), estado: { incidentes: {}, historial: [{ clave: 'fuente:siga', nombre: 'SIGA', desde: new Date(t9 - 10 * H).toISOString(), hasta: new Date(t9 - 5 * H).toISOString(), causa: 'nuestra', arreglado: false, urgente: 'quedó en cola al cerrar' }] }, ahoraMs: t9, inmediatos: false });
+  assert.match(r.cuerpo, /‼ URGENTE \(1\):\n· SIGA \(cerrado [^)]*\): quedó en cola al cerrar/);
+  assert.match(r.asunto, /^‼ URGENTE · /);
+});
+
+test('n3 v5/v8: el EVENTO de una urgencia vieja llega al resumen aunque el incidente se haya cerrado VERIFICADO (sin urgente)', async () => {
+  const NUEVA = 9, desde = T0;
+  const act = actionsFalso({ corridas: { [WF]: [{ id: NUEVA, intento: 1, status: 'in_progress', creada: desde + MIN }] }, persistente: true, ahora: desde });
+  const alm = almacenFalso({ ...marcaRonda(desde + MIN, NUEVA), ...latidoDe(desde + 5 * MIN, NUEVA) });
+  const p = { desde: new Date(T0 - 3 * H).toISOString(), nombre: 'SIGA', causa: 'nuestra', hallazgos: [], intentos: 2, acciones: [{ tipo: 'relanzar', ok: true, run: NUEVA }],
+    verificar: { workflow: WF, desde: new Date(desde).toISOString(), run: NUEVA, intento: 1, trabada: null, marca: true } };
+  const prev = { v: 2, incidentes: { 'fuente:siga': p }, historial: [], resumenes: {}, urgencias: [{ cuando: new Date(T0 - H).toISOString(), nombre: 'SIGA', motivo: 'la VIEJA: no dio señal' }] };
+  const t1 = Date.parse('2026-12-23T02:00:00Z');
+  const v1 = await evaluarAhora({ lecturas: lecturas(t1), estadoPrev: prev, ahoraMs: t1, inmediatos: false, deps: { sondear: sanas, actions: act, almacen: alm } });
+  const h = v1.estadoSiNoSale.historial.find((x) => x.clave === 'fuente:siga');
+  assert.equal(h.arreglado, true);
+  assert.equal(h.urgente, undefined);
+  const t9 = Date.parse('2026-12-23T12:10:00Z');
+  const v9 = await evaluarAhora({ lecturas: lecturas(t9), estadoPrev: v1.estadoSiSale, ahoraMs: t9, inmediatos: false, deps: { sondear: sanas, actions: act, almacen: alm } });
+  assert.match(v9.mails.find((m) => m.tipo === 'resumen').cuerpo, /la VIEJA: no dio señal/);
 });

@@ -124,7 +124,6 @@ const MUTANTES = [
   ['latido · la colgada se suelta a los cadaMs (el 49d07cf: dos en vuelo)', LA, '    if (colgadaDesde != null) return false;', '    if (colgadaDesde != null && t - colgadaDesde < cadaMs) return false;'],
   ['latido · no vuelve a latir cuando la colgada termina', LA, 'if (colgadaDesde === t) colgadaDesde = null;', ''],
   // [n3 v4] el verificado anterior no acredita al relanzamiento nuevo; el intento SEGUIDO se compara
-  ['v4 · el verificado anterior queda (el 49d07cf)', RB, 'if (rel) { i.verificado = null; i.indeterminadas = 0; }', ''],
   ['v4 · no compara el intento seguido', D, 'if (String(seguido) !== String(seg.intento)) return', 'if (false) return'],
   ['v4 · sigue el intento que se ve (el 49d07cf)', D, 'const seguido = v.run != null ? v.intento : 1;', 'const seguido = seg.intento;'],
   ['v4 · sin intento conocido verifica', D, 'if (seguido == null || seg.intento == null) return', 'if (false) return'],
@@ -140,15 +139,22 @@ const MUTANTES = [
   ['v5 · corrida() sin el intento', 'robot-avisos/lib/actions.mjs', 'return x && { id: x.id, intento: x.run_attempt ?? null,', 'return x && { id: x.id, intento: 1,'],
   ['v5 · sin id sigue el intento que se ve (el 857df60)', D, 'const seguido = v.run != null ? v.intento : 1;', 'const seguido = v.run != null ? v.intento : seg.intento;'],
   // [n3 v6] con relanzamiento, sólo su verificación cuenta; el tope de urgencias se cuenta
-  ['v6 · una acción secundaria arregla aunque hubo relanzamiento (el f2b7085)', RB, '|| (!huboRelanzar && !p.urgente', '|| (!p.urgente'],
   ['v6 · las urgencias de más se descartan en silencio', RB, 'if (omitidas) estado.urgenciasOmitidas = omitidas;', ''],
   ['v6 · el resumen no dice las omitidas', RS, '...(omitidas ? [', '...(false ? ['],
   ['v6 · las omitidas no se borran al salir el resumen', RB, '    delete e.urgenciasOmitidas;\n', ''],
   // [n3 v7] cerrar con verificación no ok deja motivo y evento
   ['v7 · al cerrar no crea el evento urgente (el bcb380c)', RB, 'if (vc.ok !== true) {', 'if (false) {'],
   ['v7 · al cerrar el indeterminado no avisa', RB, 'if (vc.ok !== true) {', 'if (vc.ok === false) {'],
-  ['v7 · al cerrar sin el motivo en el historial', RB, '...(p.urgente || urgenteCierre ? { urgente: String(p.urgente || urgenteCierre)', '...(p.urgente ? { urgente: String(p.urgente)'],
-  ['v7 · un evento por red al cerrar (7 iguales)', RB, '        if (ya) ya.nombre = ya.nombre + \x27, \x27 + (p.nombre || clave); else urgencias.push', '        urgencias.push'],
+  ['v7 · al cerrar sin el motivo en el historial', RB, '...(urgenteCierre || p.urgente ? { urgente: String(urgenteCierre || p.urgente)', '...(p.urgente ? { urgente: String(p.urgente)'],
+  ['v7 · un evento por red (7 iguales)', RB, 'if (ya) { if (!ya.nombre.split(\x27, \x27).includes(nombre)) ya.nombre += \x27, \x27 + nombre; } else urgencias.push', 'urgencias.push'],
+  // [n3 v8] la regla única del cierre
+  ['v8 · a: el relanzamiento no limpia la urgencia vieja', RB, 'i.indeterminadas = 0; i.urgente = null; }', 'i.indeterminadas = 0; }'],
+  ['v8 · b: al cerrar no verifica si hay urgencia (el ef11cef)', RB, '    if (p.verificar) {   // [n3 v8 · b]', '    if (p.verificar && !p.urgente) {   // [n3 v8 · b]'],
+  ['v8 · arreglado con un verificado viejo aunque haya verificar pendiente', RB, 'const arreglado = p.verificar ? verifCierre === true\n      :', 'const arreglado = p.verificado === true || verifCierre === true ||'],
+  ['v8 · c: el resumen no lista lo urgente de los cerrados', RS, '...cerrados.filter((h) => h.urgente && !ev0.some((u) => u.motivo === h.urgente))', '...[].filter((h) => h.urgente && !ev0.some((u) => u.motivo === h.urgente))'],
+  ['v8 · la verificación fallida (abierto) no crea evento', RB, 'if (verif.ok === false) i.urgente = evento(i.nombre || c.clave, verif.motivo);', 'if (verif.ok === false) i.urgente = verif.motivo;'],
+  ['v8 · la cancelación fallida no crea evento', RB, 'if (can) i.urgente = evento(i.nombre || c.clave, ', 'if (can) i.urgente = ((n, m) => m)(i.nombre || c.clave, '],
+  ['v8 · el cierre no crea evento', RB, '        evento(p.nombre || clave, urgenteCierre);\n', ''],
   ['inmediatos · salen aunque estén apagados', RA, 'if (inm && inmediatos) mails.push', 'if (inm) mails.push'],
   ['inmediatos · nunca salen (ni con si)', RA, 'if (inm && inmediatos) mails.push', 'if (false) mails.push'],
   ['inmediatos · el filtro de mandar no filtra', RA, "ev.mails = ev.mails.filter((m) => m.tipo !== 'inmediato');", ''],

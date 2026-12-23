@@ -134,14 +134,19 @@ test('arreglo que no alcanza: UN mail en la vuelta siguiente, con lo que hizo, y
   assert.match(v2.mails[0].cuerpo, /relancé la Action/);
   assert.match(v2.mails[0].cuerpo, /Relleno: el sitio guarda 3-6 h/);
   const v3 = await evaluarAhora({ lecturas: lecturas(t3, viejo), estadoPrev: v2.estadoSiSale, ahoraMs: t3, deps });
+  // [n3 v8] el 2.º relanzamiento empieza limpio: si TAMBIÉN falla es una urgencia nueva → a lo sumo UN aviso URGENTE más
   assert.deepEqual(v3.mails, []);
-  // el re-diagnóstico cada 2 h sigue, pero los arreglos tienen tope (MAX_INTENTOS) y no hay mail nuevo
+  // el re-diagnóstico cada 2 h sigue, pero los arreglos tienen tope (MAX_INTENTOS). [n3 v8] El 2.º relanzamiento empieza
+  // limpio: cuando se verifica que TAMBIÉN falló es una urgencia nueva → UN aviso URGENTE, y después nada más
   let prev = v3.estadoSiSale;
+  const despues = [];
   for (const t of [AHORA + 3 * H, AHORA + 6 * H, AHORA + 9 * H]) {
     const v = await evaluarAhora({ lecturas: lecturas(t, viejo), estadoPrev: prev, ahoraMs: t, deps });
-    assert.deepEqual(v.mails, []);
+    despues.push(...v.mails);
     prev = v.estadoSiSale;
   }
+  assert.equal(despues.length, 1);
+  assert.match(despues[0].asunto, /URGENTE/);
   assert.equal(act.llamadas.filter((l) => l[0] === 'relanzar').length, 2, 'tope de intentos');
 });
 

@@ -123,6 +123,11 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   // [n3 v5 · 1] cada urgencia es un EVENTO con fecha; queda hasta que el resumen de las 9 la lleve (aplicarEfecto la borra). Una
   // verificación exitosa posterior no la borra.
   const urgencias = [...(prev.urgencias || [])];
+  const evento = (nombre, motivo) => {
+    const m = String(motivo).slice(0, 200), ya = urgencias.find((u) => u.cuando === iso && u.motivo === m);
+    if (ya) { if (!ya.nombre.split(', ').includes(nombre)) ya.nombre += ', ' + nombre; } else urgencias.push({ cuando: iso, nombre, motivo: m });
+    return motivo;
+  };
 
   for (const c of abiertas) {
     const p = prev.incidentes[c.clave];
@@ -139,11 +144,11 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
       if (p && p.verificar) {
         verif = verificarArreglo(p.verificar, hechos, { ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin });
         if (verif.ok !== null) { i.verificar = null; i.verificado = verif.ok; i.indeterminadas = 0; }
-        if (verif.ok === false) i.urgente = verif.motivo;
+        if (verif.ok === false) i.urgente = evento(i.nombre || c.clave, verif.motivo);
         else if (verif.ok) i.urgente = null;
         else {   // [n3 · 1] indeterminado: sigue abierto y se reintenta; tras MAX_INDETERMINADAS vueltas, aviso
           i.indeterminadas = (p.indeterminadas || 0) + 1;
-          if (i.indeterminadas >= MAX_INDETERMINADAS) { i.urgente = `no pude verificar el relanzamiento en ${i.indeterminadas} vueltas (${verif.motivo})`; i.verificar = null; }
+          if (i.indeterminadas >= MAX_INDETERMINADAS) { i.urgente = evento(i.nombre || c.clave, `no pude verificar el relanzamiento en ${i.indeterminadas} vueltas (${verif.motivo})`); i.verificar = null; }
         }
       }
       const d = c.tipo === 'fuente' ? diagnosticar(fuente, hechos, { nuestroMs: c.nuestroMs, ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin })
@@ -159,15 +164,15 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
         i.acciones.push(...hizo.map((a) => ({ ...a, cuando: iso })));
         const rel = hizo.find((a) => a.tipo === 'relanzar' && a.ok);
         // [n3 v4 · 1] el resultado de una verificación anterior no acredita a este relanzamiento
-        if (rel) { i.verificado = null; i.indeterminadas = 0; }
+        if (rel) { i.verificado = null; i.indeterminadas = 0; i.urgente = null; }   // [n3 v8 · a] empieza limpio
         if (rel) i.verificar = { workflow: fuente.workflow, desde: iso, run: rel.run ?? null, intento: rel.intento ?? null, trabada: (d.acciones.find((a) => a.tipo === 'cancelar') || {}).run ?? null, marca: !!fuente.marcaRonda };
         const can = hizo.find((a) => a.tipo === 'cancelar' && !a.ok);
-        if (can) i.urgente = can.error === 'freno'
+        if (can) i.urgente = evento(i.nombre || c.clave, can.error === 'freno'
           ? `freno: ya cancelé ${ctx.cfg.maxDia} corrida(s) de ${fuente.workflow} en 24 h; no cancelo más y la cadena sigue trabada`
           : can.error === 'otro-workflow' ? `la corrida a cancelar no es de ${fuente.workflow}: no la toqué`
             : can.error === 'otro-intento' ? `la corrida trabada de ${fuente.workflow} se volvió a correr (otro intento): no la toqué y no relancé`
             : can.error === 'sin-intento' ? `no sé qué intento de la corrida de ${fuente.workflow} corre: no la cancelé ni relancé`
-            : `no pude cancelar la corrida trabada de ${fuente.workflow} (${can.error}${can.forzada ? ', ni con force-cancel' : ''}); no relancé para no dejarla en cola detrás`;
+            : `no pude cancelar la corrida trabada de ${fuente.workflow} (${can.error}${can.forzada ? ', ni con force-cancel' : ''}); no relancé para no dejarla en cola detrás`);
       } else if (d.acciones.length && !deps.actions) i.hallazgos.push('El robot no tiene permiso de Actions para arreglarlo.');
       if (i.urgente && !i.hallazgos.some((h) => h.includes(i.urgente))) i.hallazgos.push(`URGENTE: ${i.urgente}.`);
     } else if (!p) {
@@ -182,10 +187,6 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     // ¿mail ahora? Nunca dos veces; no mientras se espera la verificación de un arreglo; la lectura recién en la 2.ª vuelta.
     // Lo URGENTE (el relanzamiento no arrancó, no se pudo cancelar, el freno de cancelaciones) sale aunque ya se haya avisado,
     // una vez por motivo.
-    if (i.urgente && i.urgente !== (p && p.urgente)) {   // la misma urgencia de varias redes en la vuelta: UN evento con todas
-      const motivo = String(i.urgente).slice(0, 200), ya = urgencias.find((u) => u.cuando === iso && u.motivo === motivo);
-      if (ya) ya.nombre = ya.nombre + ', ' + (i.nombre || c.clave); else urgencias.push({ cuando: iso, nombre: i.nombre || c.clave, motivo });
-    }
     const silencioOrigen = origenAlResumen && i.causa === 'origen';
     if (i.urgente) i.titulo = 'URGENTE · ' + i.titulo;
     const urgenteNuevo = !!i.urgente && i.urgenteAvisado !== i.urgente;
@@ -202,7 +203,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     // [fix/robot-trabada] un relanzamiento que quedó EN COLA no es un arreglo, ni una cancelación sola. [n3 · 3] Tampoco un
     // relanzamiento visto corriendo: cuenta sólo VERIFICADO (si quedó pendiente, se verifica ahora, al cerrar). Lo URGENTE no.
     let verifCierre = null, urgenteCierre = null;
-    if (p.verificar && !p.urgente) {
+    if (p.verificar) {   // [n3 v8 · b] SIEMPRE, sin mirar urgente
       const f = POR_CLAVE[clave];
       const vc = f && deps.actions ? verificarArreglo(p.verificar, await juntarHechos(f, { ahoraMs, actions: deps.actions, almacen: deps.almacen, cache: ctx.lecturas }), { ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin })
         : { ok: null, motivo: 'no hay acceso a Actions para verificarlo' };
@@ -211,16 +212,16 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
       // (con los inmediatos apagados, el resumen de las 9 es el único aviso)
       if (vc.ok !== true) {
         urgenteCierre = (vc.ok === false ? 'el relanzamiento NO se verificó al cerrar: ' : 'no pude verificar el relanzamiento al cerrar: ') + vc.motivo;
-        const motivo = String(urgenteCierre).slice(0, 200), ya = urgencias.find((u) => u.cuando === iso && u.motivo === motivo);
-        if (ya) ya.nombre = ya.nombre + ', ' + (p.nombre || clave); else urgencias.push({ cuando: iso, nombre: p.nombre || clave, motivo });
+        evento(p.nombre || clave, urgenteCierre);
       }
     }
     // [n3 v6] si hubo relanzamiento, cuenta SÓLO su verificación: una acción secundaria (p. ej. el parseo) no alcanza
     const huboRelanzar = (p.acciones || []).some((a) => a.tipo === 'relanzar' && a.ok);
-    const arreglado = p.verificado === true || verifCierre === true
-      || (!huboRelanzar && !p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar' && a.tipo !== 'relanzar'));
+    // [n3 v8] con verificación pendiente, «arreglado» es SÓLO lo que dio al cerrar
+    const arreglado = p.verificar ? verifCierre === true
+      : p.verificado === true || (!huboRelanzar && !p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar' && a.tipo !== 'relanzar'));
     const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo),
-      ...(p.urgente || urgenteCierre ? { urgente: String(p.urgente || urgenteCierre).slice(0, 200) } : {}), ...((p.acciones || []).some((a) => !a.ok) ? { fallaron: (p.acciones || []).filter((a) => !a.ok).map((a) => a.tipo) } : {}) };
+      ...(urgenteCierre || p.urgente ? { urgente: String(urgenteCierre || p.urgente).slice(0, 200) } : {}), ...((p.acciones || []).some((a) => !a.ok) ? { fallaron: (p.acciones || []).filter((a) => !a.ok).map((a) => a.tipo) } : {}) };
     historial.push(h);
     if (p.avisado) pendientes[clave] = { nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa };
     eventos.push({ clave, evento: 'cierra', causa: p.causa, acciones: [], arreglado });
