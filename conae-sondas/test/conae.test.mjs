@@ -445,3 +445,39 @@ test('⑦ si ningún pedido de la serie anda, se guarda igual qué falta', async
   assert.equal(s.faltan.length, 4);
   assert.equal(s.sensores.length, 0);
 });
+
+// ── ⑧ tercera vuelta de Codex (n3 v3) ──
+test('⑧ un CSV con encabezado válido y CERO filas es «sin_filas»: el sensor queda en faltan con su motivo', async () => {
+  const CAB = SERIE.split(/\r?\n/)[0] + '\n';
+  assert.equal(leerSerieCsv(CAB, LEIDO).formato, 'sin_filas');
+  const al = almacenCarpeta(temporal());
+  const F = fetchGuion((n) => (n === 5 ? [200, CAB] : [200, SERIE]));   // el ÚLTIMO pendiente llega sin filas
+  await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO });
+  const s = await leerSerieDia(al);
+  assert.equal(s.completa, false);
+  assert.equal(s.faltan.length, 1);
+  assert.equal(s.faltan[0].motivo, 'sin_filas');
+  assert.equal(s.sensores.length, 3);
+  // los otros motivos también quedan anotados
+  const al2 = almacenCarpeta(temporal());
+  await correr({ almacen: al2, fetchFn: fetchGuion((n) => (n === 2 ? [200, MANTENIMIENTO] : n === 3 ? [404, 'no'] : [200, SERIE])).fn,
+    dormir: sinPausa().fn, ahora: LEIDO });
+  assert.deepEqual((await leerSerieDia(al2)).faltan.map((x) => x.motivo).sort(), ['formato_cambiado', 'http 404']);
+});
+
+test('⑧ una tabla con rows: [] no es «ok»: la corrida es «tabla_vacia» y el estado previo queda', async () => {
+  assert.equal(leerTabla('{"rows":[]}', LEIDO).formato, 'tabla_vacia');
+  const al = almacenCarpeta(temporal());
+  await correr({ almacen: al, fetchFn: fetchFalso().fn, dormir: sinPausa().fn, ahora: NOCHE });
+  const antes = JSON.parse((await al.leer(PREF + '_estado.json')).toString());
+  const vacia = async (url) => new Response(url === URL_TABLA ? '{"rows":[]}' : SERIE, { status: 200 });
+  const r = await correr({ almacen: al, fetchFn: vacia, dormir: sinPausa().fn, ahora: LEIDO });
+  assert.equal(r.tabla, 'tabla_vacia');
+  assert.equal(r.serie, undefined);
+  const e = JSON.parse((await al.leer(PREF + '_estado.json')).toString());
+  assert.equal(e.tabla.error, 'tabla_vacia');
+  assert.equal(e.tabla.ultima_ok, antes.tabla.ultima_ok);              // no se borra lo que ya sabíamos
+  assert.deepEqual(e.tabla.por_estado, antes.tabla.por_estado);
+  assert.equal(e.tabla.sensores, antes.tabla.sensores);
+  assert.equal((await al.listar(PREF)).filter((k) => /\d{4}\.json$/.test(k)).length, 1);   // no se escribe una ronda vacía
+});

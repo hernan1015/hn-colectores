@@ -118,6 +118,8 @@ export function leerTabla(cuerpo, leidoMs) {
   if (!filas || (filas.length && !['rid', 'site_name', 'depth', 'status', 'fecha_iso'].every((k) => k in filas[0]))) {
     return { sensores: [], formato: 'formato_cambiado' };
   }
+  // una tabla sin filas no es «ok»: la red tiene 256 sensores; vacía = falla de la fuente (revisión n3 v3)
+  if (!filas.length) return { sensores: [], formato: 'tabla_vacia' };
   const sensores = filas.map((f) => sensorDeFila(f, leidoMs)).filter(Boolean);
   return { sensores, formato: 'ok' };
 }
@@ -146,5 +148,7 @@ export function leerSerieCsv(texto, leidoMs) {
     lecturas.push({ instante: Number.isFinite(q.instante) ? new Date(q.instante).toISOString() : null,
       temp_suelo_c: q.temp_suelo_c, hum_vol: q.hum_vol, ce: q.ce, marcas: q.marcas, crudo: q.crudo, util: q.util });
   }
+  // encabezado válido y CERO filas de datos: no es una serie recibida (revisión n3 v3)
+  if (!lecturas.length) return { lecturas, formato: 'sin_filas' };
   return { lecturas, formato: 'ok' };
 }

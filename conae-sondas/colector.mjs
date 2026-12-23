@@ -187,15 +187,18 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
     const out = [], faltan = [];
     let filas = 0, imposibles = 0, utiles = 0, fallidos = 0, formatoInvalido = 0, recortada = false, pedidosSerie = 0, cortada = false;
     for (const s of lista) {
-      if (cortada || recortada || (pruebaSerie && pedidosSerie >= 1)) { faltan.push(s); continue; }
+      const pendiente = (motivo) => faltan.push({ rid: s.rid, sitio: s.sitio, prof_cm: s.prof_cm, motivo });
+      if (cortada) { pendiente('corte'); continue; }
+      if (recortada) { pendiente('tope'); continue; }
+      if (pruebaSerie && pedidosSerie >= 1) { pendiente('prueba_marca'); continue; }
       const x = await P.pedir(urlSerie(s.sitio, s.prof_cm, desde, hasta));
-      if (x.tope) { recortada = true; faltan.push(s); continue; }
+      if (x.tope) { recortada = true; pendiente('tope'); continue; }
       pedidosSerie++;
-      if (x.corte) { cortada = true; faltan.push(s); continue; }
-      if (!x.cuerpo || x.status !== 200) { fallidos++; faltan.push(s); continue; }
+      if (x.corte) { cortada = true; pendiente('corte'); continue; }
+      if (!x.cuerpo || x.status !== 200) { fallidos++; pendiente(x.error || 'http ' + x.status); continue; }
       const l = leerSerieCsv(x.cuerpo, ahora);
       // un 200 con otra forma (página de mantenimiento, vacía) NO es una serie recibida: sigue pendiente
-      if (l.formato !== 'ok') { formatoInvalido++; faltan.push(s); continue; }
+      if (l.formato !== 'ok') { formatoInvalido++; pendiente(l.formato); continue; }
       filas += l.lecturas.length;
       imposibles += l.lecturas.filter((y) => y.marcas.some((m) => /_imposible$/.test(m))).length;
       utiles += l.lecturas.filter((y) => y.util).length;
