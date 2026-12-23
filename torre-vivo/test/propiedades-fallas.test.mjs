@@ -1,29 +1,44 @@
-// PROPIEDADES de la evaluación de fallas y del QC (revisión n3 v5/v6 de Codex). Series al azar con semilla FIJA
-// (huecos, NaN, nulos, filas de sólo lluvia, lluvia, escalamientos, batería que cae y cargas transitorias, cortes de
-// comunicación y de latido, reloj corrido, RH saturada, satélite con LE faltante) y, en cada ronda, los invariantes:
-//   I1  ningún código abierto se cierra sin evidencia POSITIVA de ausencia en esa ronda;
-//   I2  nada se evalúa con una ventana continua con huecos, y el QC no usa de contexto una fila que no es la media hora
-//       inmediatamente anterior (y sí la de sólo lluvia);
-//   I3  la batería urgente no se cierra sin recuperación: carga posterior a la caída Y tensión que se recupera;
-//   I4  la comparación con el satélite nunca usa un día con LE faltante.
-// Los ORÁCULOS son independientes de lib/fallas.mjs y lib/qc.mjs: trabajan por fuerza bruta sobre «casilleros» de media
-// hora (un Map sello → fila) y sólo comparten con producción los umbrales (que son la especificación). El QC se
-// comprueba a través de la ronda (robot-torres.mjs, con su lectura y su filtrado), no directo sobre las filas.
-// Al final se exige que cada rama se haya ejercitado (contadores `vistos`).
+// PROPIEDADES de la evaluación de fallas y del QC (revisión n3 v5-v7 de Codex). Series al azar con semilla FIJA (huecos,
+// NaN, nulos, filas de sólo lluvia, lluvia, escalamientos, batería que cae / se estabiliza baja / se recupera de golpe,
+// cargas transitorias, cortes de comunicación, latido viejo o ILEGIBLE, reloj corrido, RH saturada, ruido por segmentos,
+// cierres del balance, estación vecina y satélite).
+//
+// LA PROPIEDAD (v7): NUNCA se cierra un incidente abierto si el ORÁCULO DE RECUPERACIÓN da falso.
+// El oráculo es propio e ingenuo: está escrito desde la ficha técnica (tabla FICHA, con los números escritos a mano, no
+// importados), por fuerza bruta sobre «casilleros» de media hora (un Map sello → fila). No importa COBERTURA ni
+// RECUPERACION, ni repite la proyección de la batería (la recuperación de la batería es «la tensión volvió», no «dejó de
+// proyectar»). Un test aparte comprueba que la FICHA coincide con los umbrales del código (si alguien los cambia, se ve).
+// El QC se comprueba a través de la ronda (robot-torres.mjs, con su lectura y su filtrado), no directo sobre las filas.
+// Al final se exige que cada rama se haya ejercitado: cierres y retenciones de cada familia (contadores `vistos`).
 // Correr: node --test torre-vivo/test/propiedades-fallas.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluarTorre, lineaDeBase, CODIGOS, COBERTURA, UMBRALES_FALLAS as U } from '../lib/fallas.mjs';
-import { UMBRALES_QC as UQ } from '../lib/qc.mjs';
+import { evaluarTorre, lineaDeBase, CODIGOS, UMBRALES_FALLAS } from '../lib/fallas.mjs';
+import { UMBRALES_QC } from '../lib/qc.mjs';
 import { escribirResumen, nombreResumen, leerNombre, claveDe } from '../lib/formato.mjs';
 import { ronda } from '../robot-torres.mjs';
 import { serieSana, carpeta, entorno } from './ayuda.mjs';
 
 const H = 3600e3, DIA = 24 * H, MEDIA = 1800e3;
 const T0 = Date.UTC(2018, 11, 1, 3, 0);
-const CASOS = 2000, CASOS_QC = 150, SEMILLA = 20261223;
+const CASOS = 2500, CASOS_QC = 150, SEMILLA = 20261224;
 const BASE = { ...lineaDeBase(serieSana(3, T0)), cargaMax: 6 };
+const RED_CO2 = 402;
 const MEDICIONES = ['FC', 'LE', 'H', 'USTAR', 'WS', 'TA', 'RH', 'CO2', 'H2O'];   // la definición de «fila con medición»
+
+// La ficha técnica de la torre (TORRE-EN-VIVO.md §5 y §7): qué tiene que verse para dar por arreglada cada falla.
+const FICHA = {
+  latidoVivoH: 1, senalCiegoPct: 50, diagIrgaUrgente: 0.5, senalSuciaPct: 85, diagIrgaVisita: 0.1, derivaCo2Ppm: 8, derivaH2oPct: 15,
+  sonicoUrgente: 0.5, sonicoVisita: 0.1, inclinacionDeg: 2, wsMinInclinacion: 1.5, bateriaCierreV: 12.4, bateriaCierreMinV: 12.0,
+  cargaRelativaMin: 0.3, diaSoleadoSw: 250, gabineteAguaRh: 85, gabineteHumedoRh: 60, gabineteCalorC: 50, relojUrgenteS: 60, relojVisitaS: 5,
+  clavadaFilas: 8, ruidoSaltoTa: 3, ruidoSaltos: 6, ruidoVentanaH: 12, estacionTaC: 3, sateliteRango: [0.5, 2],
+};
+const FICHA_QC = { cierre: [0.6, 1.2], senalMinPct: 80, rango: { FC: [-50, 50], LE: [-100, 800], H: [-200, 700], USTAR: [0, 3] } };
+
+test('la FICHA del oráculo coincide con los umbrales del código', () => {
+  for (const [k, v] of Object.entries(FICHA)) assert.deepEqual(UMBRALES_FALLAS[k], v, k);
+  assert.deepEqual(UMBRALES_QC.cierre, FICHA_QC.cierre); assert.equal(UMBRALES_QC.senalMinPct, FICHA_QC.senalMinPct); assert.deepEqual(UMBRALES_QC.rango, FICHA_QC.rango);
+});
 
 function azar(semilla) {                          // mulberry32: reproducible
   let a = semilla >>> 0;
@@ -33,34 +48,106 @@ const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 const mediana = (xs) => { const v = xs.filter(fin).sort((a, b) => a - b); if (!v.length) return null; const m = Math.floor(v.length / 2); return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
 const diaDe = (ms) => new Date(ms - 1 - 3 * H).toISOString().slice(0, 10);           // el día local de la media hora que TERMINA en ms
 const horaDe = (ms) => new Date(ms - 3 * H).getUTCHours();
+const tetens = (ta, rh, pa) => 1000 * (0.6108 * Math.exp(17.27 * ta / (ta + 237.3)) * rh / 100) / pa;
 
-// ── oráculo: casilleros de media hora, por fuerza bruta ──
-function casilleros(filas) {
-  const m = new Map(); for (const f of filas) m.set(f.ms, f);
-  const en = (desde, hasta) => filas.filter((f) => f.ms > desde && f.ms <= hasta);           // (desde, hasta]
-  const llueve = (ms) => en(ms - 3 * H, ms).some((f) => (f.P || 0) > 0);
-  // ¿hay n casilleros SEGUIDOS terminando en `hasta`, todos con `col` finita? (sin restar sellos: preguntando uno por uno)
-  const seguidos = (hasta, n, col) => { for (let k = 0; k < n; k++) { const f = m.get(hasta - k * MEDIA); if (!f || !fin(f[col])) return false; } return true; };
-  return { m, en, llueve, seguidos };
+// ── el oráculo de recuperación: fuerza bruta, desde la ficha ──
+function oraculo(c) {
+  const { filas, ahoraMs, latido } = c, F = FICHA;
+  const m = new Map(filas.map((f) => [f.ms, f]));
+  const en = (h) => filas.filter((f) => f.ms > ahoraMs - h * H && f.ms <= ahoraMs);
+  const llovioAntes = (ms) => filas.some((f) => f.ms > ms - 3 * H && f.ms <= ms && (f.P || 0) > 0);
+  const secas = (h) => en(h).filter((f) => !llovioAntes(f.ms));
+  const medDe = (fs, col) => mediana(fs.map((f) => f[col]));
+  const ult = filas[filas.length - 1];
+  const latMs = latido && latido.recibido ? Date.parse(latido.recibido) : null;
+  const dias = new Map(); for (const f of filas) { const d = diaDe(f.ms); if (!dias.has(d)) dias.set(d, []); dias.get(d).push(f); }
+  const hoy = new Date(ahoraMs - 3 * H).toISOString().slice(0, 10);
+  const completos = [...dias.entries()].filter(([d, fs]) => d < hoy && fs.filter((f) => MEDICIONES.some((x) => fin(f[x]))).length >= 44).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  const ultimoDia = completos[completos.length - 1];
+  const R = {};
+  R.comunicacion = !(latido && latido.error) && en(1).some((f) => MEDICIONES.some((x) => fin(f[x]))) && (latido == null || (latMs != null && ahoraMs - latMs <= F.latidoVivoH * H));
+  const u2 = en(2), seco3 = !llovioAntes(ahoraMs);
+  R['analizador-ciego'] = u2.length >= 3 && seco3 && medDe(u2, 'SIGNAL_IRGA') >= F.senalCiegoPct && medDe(u2, 'DIAG_IRGA_FRAC') != null && medDe(u2, 'DIAG_IRGA_FRAC') <= F.diagIrgaUrgente;
+  R['lente-sucia'] = secas(24).length >= 12 && medDe(secas(24), 'SIGNAL_IRGA') >= F.senalSuciaPct;
+  R['banderas-analizador'] = secas(6).length >= 8 && medDe(secas(6), 'DIAG_IRGA_FRAC') != null && medDe(secas(6), 'DIAG_IRGA_FRAC') <= F.diagIrgaVisita;
+  const co2 = medDe(en(48).filter((f) => horaDe(f.ms) >= 12 && horaDe(f.ms) <= 17), 'CO2');
+  R['deriva-co2'] = co2 != null && (Math.abs(co2 - BASE.co2Mediodia) <= F.derivaCo2Ppm || Math.abs(co2 - RED_CO2) <= F.derivaCo2Ppm);
+  const conH2o = en(24).filter((f) => [f.H2O, f.TA, f.RH, f.PA].every(fin));
+  R['deriva-h2o'] = conH2o.length >= 24 && Math.abs(mediana(conH2o.map((f) => (f.H2O - tetens(f.TA, f.RH, f.PA)) / tetens(f.TA, f.RH, f.PA)))) * 100 <= F.derivaH2oPct;
+  R['sonico-ciego'] = u2.length >= 3 && seco3 && medDe(u2, 'DESCARTES_SONIC_FRAC') != null && medDe(u2, 'DESCARTES_SONIC_FRAC') <= F.sonicoUrgente;
+  R['sonico-descartes'] = secas(6).length >= 8 && medDe(secas(6), 'DESCARTES_SONIC_FRAC') != null && medDe(secas(6), 'DESCARTES_SONIC_FRAC') <= F.sonicoVisita;
+  const ang = en(6).filter((f) => fin(f.W_MEAN) && fin(f.WS) && f.WS >= F.wsMinInclinacion).map((f) => Math.atan2(f.W_MEAN, f.WS) * 180 / Math.PI);
+  R['torre-inclinada'] = ang.length >= 4 && Math.abs(mediana(ang) - BASE.inclinacionDeg) <= F.inclinacionDeg;
+  // batería: la tensión VOLVIÓ (la última y el mínimo de un día entero); nada de proyecciones
+  const v24 = en(24).map((f) => f.V_BAT).filter(fin);
+  R.bateria = fin(ult.V_BAT) && ult.V_BAT >= F.bateriaCierreV && v24.length >= 12 && v24.every((v) => v >= F.bateriaCierreMinV);
+  const sol = [...dias.entries()].filter(([d]) => d >= diaDe(ahoraMs - 72 * H)).map(([, fs]) => fs.filter((f) => f.ms > ahoraMs - 72 * H && f.ms <= ahoraMs))
+    .filter((fs) => { const s = fs.filter((f) => (f.SW_IN || 0) > 50); return s.length >= 12 && mediana(s.map((f) => f.SW_IN)) > F.diaSoleadoSw; });
+  R['carga-solar'] = sol.length > 0 && Math.max(...sol[sol.length - 1].map((f) => (fin(f.I_CARGA) ? f.I_CARGA : 0))) >= F.cargaRelativaMin * BASE.cargaMax;
+  R['gabinete-agua'] = u2.length >= 3 && medDe(u2, 'RH_GABINETE') != null && medDe(u2, 'RH_GABINETE') <= F.gabineteAguaRh;
+  R['gabinete-humedo'] = en(24).length >= 24 && medDe(en(24), 'RH_GABINETE') != null && medDe(en(24), 'RH_GABINETE') <= F.gabineteHumedoRh;
+  const tg = en(24).map((f) => f.T_GABINETE).filter(fin);
+  R['gabinete-calor'] = tg.length >= 24 && tg.every((t) => t <= F.gabineteCalorC);
+  const d = latido && fin(latido.deriva_s) && latMs != null && ahoraMs - latMs < 6 * H ? latido.deriva_s : ult.DERIVA_RELOJ_S;
+  R.reloj = fin(d) && Math.abs(d) <= F.relojUrgenteS;
+  R['reloj-deriva'] = fin(d) && Math.abs(d) <= F.relojVisitaS;
+  for (const v of ['WS', 'CO2', 'H2O', 'H', 'LE', 'FC', 'USTAR', 'TA', 'RH', 'PA']) {
+    const ok = []; for (let k = 0; k < F.clavadaFilas; k++) ok.push(m.get(ult.ms - k * MEDIA));
+    R['clavada-' + v] = ok.every((f) => f && fin(f[v])) && ult.ms - (F.clavadaFilas - 1) * MEDIA > ahoraMs - (F.clavadaFilas / 2 + 1) * H
+      && ok.some((f) => f[v] !== ok[0][v]) && (v !== 'RH' || ok.every((f) => f.RH < 99.5));
+  }
+  // ruido: 6 tríos SEGUIDOS sin salto en las últimas 12 h (preguntando casillero por casillero)
+  let limpio = false;
+  for (const f of en(F.ruidoVentanaH)) {
+    let ok = true;
+    for (let k = 0; k < F.ruidoSaltos + 2 && ok; k++) { const g = m.get(f.ms - k * MEDIA); if (!g || !fin(g.TA) || g.ms <= ahoraMs - F.ruidoVentanaH * H) ok = false; }
+    for (let k = 1; k <= F.ruidoSaltos && ok; k++) { const a = m.get(f.ms - (k + 1) * MEDIA).TA, b = m.get(f.ms - k * MEDIA).TA, cc = m.get(f.ms - (k - 1) * MEDIA).TA; if (Math.abs(b - (a + cc) / 2) > F.ruidoSaltoTa) ok = false; }
+    if (ok) limpio = true;
+  }
+  R['ruido-TA'] = limpio;
+  // cierre: el último día completo seco y los dos últimos días secos con el cierre en la banda normal
+  const cierre = (fs) => { const c = fs.filter((f) => [f.H, f.LE, f.NETRAD, f.G].every(fin)); if (c.length < fs.length * 0.8) return null; const s = (k) => c.reduce((a, f) => a + f[k], 0); return (s('H') + s('LE')) / (s('NETRAD') - s('G')); };
+  const secos = completos.filter(([, fs]) => fs.reduce((a, f) => a + (f.P || 0), 0) < 1);
+  R['cierre-cae'] = secos.length >= 2 && ultimoDia && secos[secos.length - 1][0] === ultimoDia[0] && secos.slice(-2).every(([, fs]) => { const x = cierre(fs); return x != null && x >= FICHA_QC.cierre[0] && x <= FICHA_QC.cierre[1]; });
+  const est = ultimoDia && c.estaciones.find((e) => e.dia === ultimoDia[0]);
+  R['incoherente-ta'] = !!(est && fin(est.ta) && Math.abs(mediana(ultimoDia[1].map((f) => f.TA)) - est.ta) <= F.estacionTaC);
+  R.pluviometro = !!(ultimoDia && ultimoDia[1].some((f) => fin(f.P) && f.P > 0));
+  const s = [...c.satelite].reverse().find((x) => { const fs = dias.get(x.dia); return fs && fs.length >= 44 && x.dia < hoy && fs.filter((f) => fin(f.LE)).length >= 44 && x.et > 0.5; });
+  if (s) { const fs = dias.get(s.dia).filter((f) => fin(f.LE)); const et = fs.reduce((a, f) => a + f.LE * 1800, 0) * 48 / fs.length / 2.45e6; R['incoherente-satelite'] = et / s.et >= FICHA.sateliteRango[0] && et / s.et <= FICHA.sateliteRango[1]; }
+  else R['incoherente-satelite'] = false;
+  return (codigo) => {
+    if (codigo === 'callada' || codigo === 'perdida-datos') return R.comunicacion;
+    if (codigo === 'bateria' || codigo === 'bateria-baja') return R.bateria;
+    if (!(codigo in R)) throw new Error('el oráculo no conoce ' + codigo);
+    return R[codigo];
+  };
 }
+const familia = (c) => (c === 'callada' || c === 'perdida-datos' ? 'comunicacion' : c.startsWith('clavada-') ? 'clavada' : c.startsWith('bateria') ? 'bateria' : c.startsWith('reloj') ? 'reloj'
+  : c.startsWith('gabinete') ? 'gabinete' : c.startsWith('sonico') || c === 'torre-inclinada' ? 'sonico' : ['analizador-ciego', 'lente-sucia', 'banderas-analizador', 'deriva-co2', 'deriva-h2o'].includes(c) ? 'analizador' : c);
 
 function caso(rnd) {
   const dias = 3 + Math.floor(rnd() * 7);
   const finS = T0 + dias * DIA;
-  const pHueco = rnd() < 0.5 ? rnd() * 0.15 : 0, pNulo = rnd() * 0.25, pLluvia = rnd() < 0.4 ? rnd() * 0.04 : 0;
-  const esc = { sonico: rnd() < 0.25, gabinete: rnd() < 0.25, lente: rnd() < 0.25, banderas: rnd() < 0.25, bateria: rnd() < 0.45, cargaFinal: rnd() < 0.4,
-    cortePanel: rnd() < 0.5, rhSat: rnd() < 0.15, lluviaAyer: rnd() < 0.25, soloP: rnd() < 0.3, clavar: rnd() < 0.15 };
-  const caida = 0.05 + rnd() * 0.3, finV = 11.8 + rnd() * 0.9, corte = finS - rnd() * 30 * H, vFinal = rnd() < 0.5 ? finV + 0.02 : 12.5;
+  const pHueco = rnd() < 0.5 ? rnd() * 0.12 : 0, pNulo = rnd() * 0.2, pLluvia = rnd() < 0.4 ? rnd() * 0.04 : 0;
+  const esc = { sonico: rnd() < 0.2, gabinete: rnd() < 0.2, lente: rnd() < 0.2, banderas: rnd() < 0.2, rhSat: rnd() < 0.12, lluviaAyer: rnd() < 0.25, soloP: rnd() < 0.3, clavar: rnd() < 0.12,
+    ruido: rnd() < 0.2, cierreMalo: rnd() < 0.15, calor: rnd() < 0.1 };
+  const bat = rnd() < 0.55 ? ['cae', 'estable', 'recupera', 'recien'][Math.floor(rnd() * 4)] : null;
+  const caida = 0.05 + rnd() * 0.3, finV = 11.8 + rnd() * 0.5;
   const filas = serieSana(dias, T0, (f, t) => {
     if (esc.sonico && t > finS - 6 * H) f.DESCARTES_SONIC_FRAC = t > finS - 2 * H && rnd() < 0.8 ? 0.9 : 0.3;
     if (esc.gabinete && t > finS - 24 * H) f.RH_GABINETE = t > finS - 2 * H && rnd() < 0.8 ? 95 : 70;
     if (esc.lente && t > finS - 24 * H) f.SIGNAL_IRGA = t > finS - 2 * H && rnd() < 0.8 ? 30 : 70;
     if (esc.banderas && t > finS - 6 * H) f.DIAG_IRGA_FRAC = t > finS - 2 * H && rnd() < 0.8 ? 0.8 : 0.3;
-    if (esc.bateria) f.V_BAT = finV + caida * (finS - t) / DIA;
-    if (esc.cortePanel && t >= corte) f.I_CARGA = 0;
-    if (esc.bateria && esc.cargaFinal && t > finS - H) { f.I_CARGA = 6; f.V_BAT = vFinal; }
+    if (esc.calor && t > finS - 24 * H && rnd() < 0.2) f.T_GABINETE = 55;
+    if (bat === 'cae') f.V_BAT = finV + caida * (finS - t) / DIA;
+    if (bat === 'estable') f.V_BAT = Math.max(finV, finV + caida * (finS - 2 * DIA - t) / DIA);
+    if (bat === 'recupera') f.V_BAT = t > finS - 26 * H ? 12.6 : finV + caida * (finS - t) / DIA;
+    if (bat === 'recien') f.V_BAT = t > finS - (1 + rnd() * 2) * H ? 12.6 : finV + caida * (finS - t) / DIA;
+    if (bat && bat !== 'recupera') f.I_CARGA = t > finS - 2 * H && rnd() < 0.5 ? 6 : 0;
     if (esc.rhSat && t > finS - 5 * H) f.RH = 100;
     if (esc.clavar && t > finS - 5 * H) f.CO2 = 401.5;
+    if (esc.ruido && t > finS - 12 * H && rnd() < 0.7) f.TA += Math.round(t / MEDIA) % 2 ? 5 : -5;
+    if (esc.cierreMalo && t > finS - 2 * DIA) f.LE = (f.LE || 0) * 0.3;
     if (esc.lluviaAyer && t > finS - DIA && t <= finS - DIA + 3 * H) f.P = 1;
     if (rnd() < pLluvia) f.P = rnd() * 4;
     for (const c of ['DESCARTES_SONIC_FRAC', 'RH_GABINETE', 'SIGNAL_IRGA', 'DIAG_IRGA_FRAC', 'V_BAT', 'I_CARGA', 'T_GABINETE', 'TA', 'CO2', 'LE', 'WS', 'W_MEAN', 'H2O', 'RH', 'H', 'NETRAD', 'G', 'DERIVA_RELOJ_S'])
@@ -68,131 +155,40 @@ function caso(rnd) {
   }).filter(() => rnd() >= pHueco).map((f) => (esc.soloP && rnd() < 0.02 ? { ms: f.ms, TIMESTAMP_START: f.TIMESTAMP_START, TIMESTAMP_END: f.TIMESTAMP_END, P: rnd() < 0.5 ? 2 : 0 } : f));
   if (filas.length < 2) return null;
   const ultimo = filas[filas.length - 1].ms;
-  const calla = rnd() < 0.25;
+  const calla = rnd() < 0.2;
   const ahoraMs = ultimo + (calla ? (2.5 + rnd() * 30) * H : 5 * 60e3);
-  const tipoLatido = rnd();
-  const latido = tipoLatido < 0.15 ? null : { recibido: new Date(ahoraMs - (tipoLatido < 0.65 ? 10 * 60e3 : (1.5 + rnd() * 10) * H)).toISOString(), deriva_s: [0, 0, 10, 100][Math.floor(rnd() * 4)] };
-  const abiertas = CODIGOS.filter(() => rnd() < 0.35);
-  const satelite = rnd() < 0.5 ? [1, 2, 3, 4].map((k) => ({ dia: diaDe(ultimo - k * DIA), et: 0.6 + rnd() * 6 })) : [];
-  const estaciones = rnd() < 0.5 ? [{ dia: diaDe(ultimo - DIA), ta: 15 + rnd() * 15, p: rnd() < 0.3 ? 10 : 0 }] : [];
-  return { filas, abiertas, ahoraMs, latido, satelite, estaciones };
+  const tl = rnd();
+  const latido = tl < 0.12 ? null : tl < 0.25 ? { error: 'no se pudo leer latido.json' }
+    : { recibido: new Date(ahoraMs - (tl < 0.7 ? 10 * 60e3 : (1.5 + rnd() * 10) * H)).toISOString(), deriva_s: [0, 0, 3, 10, 100, NaN][Math.floor(rnd() * 6)] };
+  const abiertas = CODIGOS.filter(() => rnd() < 0.4);
+  const satelite = rnd() < 0.5 ? [1, 2, 3, 4].map((k) => ({ dia: diaDe(ultimo - k * DIA), et: 0.6 + rnd() * 8 })) : [];
+  const estaciones = rnd() < 0.6 ? [1, 2].map((k) => ({ dia: diaDe(ultimo - k * DIA), ta: 17 + rnd() * 10, p: rnd() < 0.3 ? 10 : 0 })) : [];
+  return { filas, abiertas, ahoraMs, latido, satelite, estaciones, bat };
 }
 
-// La evidencia POSITIVA de ausencia que exige cada código para poder cerrarse (oráculo independiente). → null si alcanza.
-function evidencia(codigo, c, K) {
-  const { filas, ahoraMs, latido } = c;
-  const latidoMs = latido ? Date.parse(latido.recibido) : null;
-  const ventana = (h) => K.en(ahoraMs - h * H, ahoraMs);
-  const secas = (h) => ventana(h).filter((f) => !K.llueve(f.ms));
-  const cuenta = (fs, col) => fs.filter((f) => fin(f[col])).length;
-  const cob = COBERTURA[codigo];
-  if (cob) {
-    const fs = { '2 h': ventana(2), '6 h': ventana(6), '24 h': ventana(24), '6 h secas': secas(6), '24 h secas': secas(24), 'los mediodías de 48 h': ventana(48).filter((f) => { const h = horaDe(f.ms); return h >= 12 && h <= 17; }),
-      'el último día de sol': ventana(72), 'la ventana de ruido': ventana(12), 'el día de ayer': ventana(72) }[cob.donde];
-    for (const col of cob.cols) if (cuenta(fs, col) < cob.min) return `${codigo}: ${col} con ${cuenta(fs, col)} válidas (< ${cob.min}) en ${cob.donde}`;
-  }
-  if (codigo === 'callada' || codigo === 'perdida-datos') {
-    const midio = ventana(U.calladaH).some((f) => MEDICIONES.some((x) => fin(f[x])));
-    if (!midio) return `${codigo}: sin mediciones en ${U.calladaH} h`;
-    if (latido && !(ahoraMs - latidoMs <= U.latidoVivoH * H)) return `${codigo}: sin latido vivo`;
-  }
-  if (codigo.startsWith('clavada-')) {
-    const col = codigo.slice(8), ult = filas[filas.length - 1];
-    if (!K.seguidos(ult.ms, U.clavadaFilas, col)) return `${codigo}: no hay ${U.clavadaFilas} casilleros seguidos con ${col}`;
-    if (ult.ms - (U.clavadaFilas - 1) * MEDIA <= ahoraMs - (U.clavadaFilas / 2 + 1) * H) return `${codigo}: la ventana es vieja`;
-    if (col === 'RH' && K.m.get(ult.ms - (U.clavadaFilas - 1) * MEDIA).RH >= 99.5) return `${codigo}: RH saturada`;
-  }
-  if (codigo === 'ruido-TA') {
-    let hay = false;
-    for (const f of ventana(U.ruidoVentanaH)) if (f.ms - (U.ruidoSaltos + 1) * MEDIA > ahoraMs - U.ruidoVentanaH * H && K.seguidos(f.ms, U.ruidoSaltos + 2, 'TA')) hay = true;
-    if (!hay) return 'ruido-TA: no hay un segmento de 8 TA seguidas';
-  }
-  if (codigo === 'bateria') {
-    const ult = filas[filas.length - 1];
-    if (!fin(ult.V_BAT) || ult.V_BAT < U.bateriaUrgenteV) return 'bateria: el último dato no está o está bajo';
-    // la proyección, a mano: mínimos de las 5 ventanas de 24 h que terminan en la última fila, recta por cuadrados mínimos
-    const mins = [];
-    let cuandoMin = null;
-    for (let k = 4; k >= 0; k--) {
-      const fs = filas.filter((f) => f.ms > ult.ms - (k + 1) * DIA && f.ms <= ult.ms - k * DIA && fin(f.V_BAT));
-      if (fs.length < 12) continue;
-      let mn = Infinity; for (const f of fs) if (f.V_BAT <= mn) { mn = f.V_BAT; if (k === 0) cuandoMin = f.ms; }
-      mins.push(mn);
-    }
-    if (mins.length < 3) return 'bateria: menos de 3 días para proyectar';
-    const ys = mins.slice(-4), n = ys.length, xm = (n - 1) / 2, ym = ys.reduce((a, b) => a + b, 0) / n;
-    let num = 0, den = 0; for (let i = 0; i < n; i++) { num += (i - xm) * (ys[i] - ym); den += (i - xm) ** 2; }
-    const m = num / den, baja = ys.every((y, i) => !i || y < ys[i - 1]);
-    const dias = m <= U.bateriaPendienteVdia && baja ? (ys[n - 1] - U.bateriaCorteV) / -m : null;
-    if (dias != null && dias < U.bateriaCierreDias) {
-      const carga = cuandoMin != null && filas.some((f) => f.ms > cuandoMin && f.ms <= ahoraMs && fin(f.I_CARGA) && f.I_CARGA >= U.cargaRelativaMin * BASE.cargaMax);
-      const sube = mins[mins.length - 1] > mins[mins.length - 2] || ult.V_BAT >= U.bateriaCierreV;
-      if (!(carga && sube)) return `bateria: ${dias.toFixed(1)} días proyectados sin recuperación (carga ${carga}, tensión ${sube})`;
-    }
-  }
-  if (codigo === 'reloj' || codigo === 'reloj-deriva') {
-    const ult = filas[filas.length - 1];
-    const d = latido && latido.deriva_s != null && ahoraMs - latidoMs < 6 * H ? latido.deriva_s : ult.DERIVA_RELOJ_S;
-    if (!fin(d)) return `${codigo}: deriva desconocida`;
-    if (Math.abs(d) > (codigo === 'reloj' ? U.relojUrgenteS : U.relojVisitaS)) return `${codigo}: deriva ${d} s`;
-  }
-  if (codigo === 'cierre-cae') {
-    const porDia = new Map(); for (const f of filas) { const d = diaDe(f.ms); if (!porDia.has(d)) porDia.set(d, []); porDia.get(d).push(f); }
-    const hoy = new Date(ahoraMs - 3 * H).toISOString().slice(0, 10);
-    const completos = [...porDia.entries()].filter(([d, fs]) => fs.length >= 44 && d < hoy).sort();
-    if (!completos.length) return 'cierre-cae: sin días completos';
-    const [, fs] = completos[completos.length - 1];
-    if (fs.reduce((a, f) => a + (f.P || 0), 0) >= 1) return 'cierre-cae: el último día completo fue lluvioso';
-  }
-  if (codigo === 'incoherente-satelite') {
-    const buenos = c.satelite.filter((s) => { const fs = filas.filter((f) => diaDe(f.ms) === s.dia); return fs.length >= 44 && fs.filter((f) => fin(f.LE)).length >= 44 && s.et > 0.5; });
-    if (buenos.length < U.sateliteEscenas) return `incoherente-satelite: ${buenos.length} días con LE entero`;
-  }
-  return null;
-}
-
-test(`PROPIEDADES I1-I4: ${CASOS} rondas al azar (semilla ${SEMILLA}), oráculos independientes`, () => {
+test(`PROPIEDAD: ${CASOS} rondas al azar (semilla ${SEMILLA}): nunca se cierra un incidente si el oráculo de recuperación da falso`, () => {
   const rnd = azar(SEMILLA);
-  const vistos = { cerradas: 0, comunicacion: 0, cambioComunicacion: 0, clavada: 0, clavadaHueco: 0, rhSat: 0, ruido: 0, bateria: 0, bateriaSinRecuperar: 0, reloj: 0, cierre: 0, cierreLluvia: 0, satelite: 0, satDetectado: 0, escalada: 0 };
+  const FAMILIAS = ['comunicacion', 'analizador', 'sonico', 'bateria', 'carga-solar', 'gabinete', 'reloj', 'clavada', 'ruido-TA', 'cierre-cae', 'incoherente-ta', 'pluviometro', 'incoherente-satelite'];
+  const vistos = { cerradas: Object.fromEntries(FAMILIAS.map((f) => [f, 0])), retenidas: Object.fromEntries(FAMILIAS.map((f) => [f, 0])),
+    bateriaEstable: 0, bateriaRecien: 0, latidoIlegible: 0, satDetectado: 0 };
   for (let n = 0; n < CASOS; n++) {
     const c = caso(rnd);
     if (!c) continue;
-    const K = casilleros(c.filas);
-    const r = evaluarTorre({ filas: c.filas, ahoraMs: c.ahoraMs, base: BASE, red: { co2Mediodia: 402 }, abiertas: c.abiertas, latido: c.latido, estaciones: c.estaciones, satelite: c.satelite });
+    const r = evaluarTorre({ filas: c.filas, ahoraMs: c.ahoraMs, base: BASE, red: { co2Mediodia: RED_CO2 }, abiertas: c.abiertas, latido: c.latido, estaciones: c.estaciones, satelite: c.satelite });
     const det = new Set(r.fallas.map((f) => f.codigo));
-    const cerradas = c.abiertas.filter((x) => r.evaluadas.includes(x) && !det.has(x));
-    vistos.cerradas += cerradas.length;
-    for (const x of cerradas) {
-      const falta = evidencia(x, c, K);
-      assert.equal(falta, null, `caso ${n}: ${x} se cierra sin evidencia de ausencia — ${falta}`);
-      if (x === 'callada' || x === 'perdida-datos') vistos.comunicacion++;
-      if (x.startsWith('clavada-')) vistos.clavada++;
-      if (x === 'ruido-TA') vistos.ruido++;
-      if (x === 'bateria') vistos.bateria++;
-      if (x.startsWith('reloj')) vistos.reloj++;
-      if (x === 'cierre-cae') vistos.cierre++;
-      if (x === 'incoherente-satelite') vistos.satelite++;
-    }
-    // las ramas difíciles: que el generador las haya producido con el código abierto (y que no se haya cerrado, arriba)
-    const ult = c.filas[c.filas.length - 1];
-    if ((det.has('callada') && c.abiertas.includes('perdida-datos')) || (det.has('perdida-datos') && c.abiertas.includes('callada'))) vistos.cambioComunicacion++;
-    if (c.abiertas.some((x) => x.startsWith('clavada-')) && !K.seguidos(ult.ms, U.clavadaFilas, 'ms')) vistos.clavadaHueco++;
-    if (c.abiertas.includes('clavada-RH') && evidencia('clavada-RH', c, K) === 'clavada-RH: RH saturada') vistos.rhSat++;
-    if (c.abiertas.includes('bateria') && /sin recuperación/.test(evidencia('bateria', c, K) || '')) vistos.bateriaSinRecuperar++;
-    if (c.abiertas.includes('cierre-cae') && /lluvioso/.test(evidencia('cierre-cae', c, K) || '')) vistos.cierreLluvia++;
-    // I1, escalamientos: el menor PRESENTE (oráculo de su condición) nunca figura evaluado-ausente
-    const secas = (h) => K.en(c.ahoraMs - h * H, c.ahoraMs).filter((f) => !K.llueve(f.ms));
-    const u24 = K.en(c.ahoraMs - 24 * H, c.ahoraMs);
-    const presentes = {
-      'sonico-descartes': secas(6).length >= 8 && mediana(secas(6).map((f) => f.DESCARTES_SONIC_FRAC)) > U.sonicoVisita,
-      'gabinete-humedo': u24.length >= 24 && mediana(u24.map((f) => f.RH_GABINETE)) > U.gabineteHumedoRh,
-      'lente-sucia': secas(24).length >= 12 && mediana(secas(24).map((f) => f.SIGNAL_IRGA)) < U.senalSuciaPct,
-      'banderas-analizador': secas(6).length >= 8 && mediana(secas(6).map((f) => f.DIAG_IRGA_FRAC)) > U.diagIrgaVisita,
-    };
-    for (const [menor, presente] of Object.entries(presentes)) {
-      if (!presente || r.callada) continue;
-      if (c.abiertas.includes(menor)) vistos.escalada++;
-      assert.ok(!(r.evaluadas.includes(menor) && !det.has(menor)), `caso ${n}: ${menor} presente figura evaluado-ausente`);
+    const recupera = oraculo(c);
+    for (const x of c.abiertas) {
+      if (det.has(x)) continue;
+      const cierra = r.evaluadas.includes(x);
+      const ok = recupera(x);
+      assert.ok(!cierra || ok, `caso ${n}: ${x} se cierra y el oráculo de recuperación da falso`);
+      if (cierra) vistos.cerradas[familia(x)]++;
+      else if (!ok) {
+        vistos.retenidas[familia(x)]++;
+        if (x === 'bateria' && c.bat === 'estable') vistos.bateriaEstable++;
+        if (x === 'bateria' && c.bat === 'recien') vistos.bateriaRecien++;
+        if ((x === 'callada' || x === 'perdida-datos') && c.latido && c.latido.error) vistos.latidoIlegible++;
+      }
     }
     // I4: los días que usó la comparación con el satélite tienen el LE entero
     const sat = r.fallas.find((f) => f.codigo === 'incoherente-satelite');
@@ -201,8 +197,9 @@ test(`PROPIEDADES I1-I4: ${CASOS} rondas al azar (semilla ${SEMILLA}), oráculos
       for (const ev of sat.evidencia) { const dia = ev.slice(0, 10); const fs = c.filas.filter((f) => diaDe(f.ms) === dia); assert.ok(fs.filter((f) => fin(f.LE)).length >= 44, `caso ${n}: el satélite usó ${dia} con LE faltante`); }
     }
   }
-  for (const [k, v] of Object.entries(vistos)) assert.ok(v > 0, `la rama «${k}» no se ejercitó: ${JSON.stringify(vistos)}`);
-  assert.ok(vistos.cerradas > 1000, JSON.stringify(vistos));
+  const ceros = [...Object.entries(vistos.cerradas).filter(([, v]) => !v).map(([k]) => 'cierre de ' + k), ...Object.entries(vistos.retenidas).filter(([, v]) => !v).map(([k]) => 'retención de ' + k),
+    ...['bateriaEstable', 'bateriaRecien', 'latidoIlegible', 'satDetectado'].filter((k) => !vistos[k])];
+  assert.deepEqual(ceros, [], `ramas sin ejercitar: ${JSON.stringify(vistos)}`);
 });
 
 // ── el QC de «datos buenos ayer», A TRAVÉS de la ronda (lectura, filtrado y contexto del robot) ──
@@ -218,8 +215,8 @@ function leBuenoAyer(filas, ahoraMs) {           // oráculo: casillero por casi
     const f = K.get(inicio + k * MEDIA), prev = K.get(inicio + (k - 1) * MEDIA);
     if (!entra(f) || !fin(f.LE)) continue;
     if ((f.P || 0) > 0 || (entra(prev) && (prev.P || 0) > 0)) continue;
-    if (fin(f.SIGNAL_IRGA) && f.SIGNAL_IRGA < UQ.senalMinPct) continue;
-    if (Object.entries(UQ.rango).some(([v, [a, b]]) => (v === 'LE' || v === 'USTAR') && fin(f[v]) && (f[v] < a || f[v] > b))) continue;
+    if (fin(f.SIGNAL_IRGA) && f.SIGNAL_IRGA < FICHA_QC.senalMinPct) continue;
+    if (Object.entries(FICHA_QC.rango).some(([v, [a, b]]) => (v === 'LE' || v === 'USTAR') && fin(f[v]) && (f[v] < a || f[v] > b))) continue;
     buenas++;
   }
   return Math.round(buenas / 48 * 1000) / 10;

@@ -27,6 +27,7 @@ export const UMBRALES_FALLAS = Object.freeze({
   bateriaCorteV: 11.5,            // corte típico de los reguladores para plomo-ácido de 12 V
   bateriaUrgenteV: 11.8, bateriaPendienteVdia: -0.05, bateriaUrgenteDias: 3, bateriaVisitaDias: 10, bateriaCierreDias: 5,
   bateriaCierreV: 12.4,           // con la urgencia abierta, la carga anula la proyección sólo si la tensión volvió a esto (o el mínimo diario sube)   // histéresis: abierto, se cierra recién arriba de 5 días
+  bateriaCierreMinV: 12.0,        // RECUPERACION (v7): y el mínimo de las últimas 24 h volvió a esto (~45 % de carga, 0,2 V sobre el piso urgente; una batería estabilizada baja no se cierra)
   cargaRelativaMin: 0.3,          // carga máxima del día soleado < 30 % de la de la línea de base → panel o regulador
   diaSoleadoSw: 250,              // W m-2 de media diurna para llamar «soleado» a un día
   gabineteAguaRh: 85, gabineteHumedoRh: 60, gabineteCalorC: 50,
@@ -128,6 +129,67 @@ export const COBERTURA = Object.freeze({
 export const MEDIA_HORA = 1800e3;
 export const consecutivas = (a, b) => !!(a && b) && b.ms - a.ms === MEDIA_HORA;
 export const continua = (fs) => fs.every((f, i) => !i || consecutivas(fs[i - 1], f));
+
+/**
+ * RECUPERACION (revisión n3 v7 de Codex): el predicado EXPLÍCITO de cada código para dar por cerrado su incidente, desde la
+ * ficha técnica. → true, o el texto de lo que falta. Se pide evidencia POSITIVA de que la condición sana volvió; que la falla
+ * deje de detectarse no alcanza nunca.
+ */
+const MED_COLS = ['FC', 'LE', 'H', 'USTAR', 'WS', 'TA', 'RH', 'CO2', 'H2O'];
+const fin = Number.isFinite;
+const si = (cond, motivo) => (cond ? true : motivo);
+const medDe = (fs, c) => med(fs.map((f) => f[c]));
+const comunicacionSana = (x) => {
+  if (x.latido && x.latido.error) return 'no se pudo leer el latido';
+  if (!ultimas(x.filas, 1, x.ahoraMs).some((f) => MED_COLS.some((c) => fin(f[c])))) return 'sin mediciones válidas en la última hora';
+  if (x.latido != null && !(x.latidoMs != null && x.ahoraMs - x.latidoMs <= x.u.latidoVivoH * H)) return 'sin latido en la última hora';
+  return true;
+};
+const bateriaSana = (x) => {
+  const v24 = x.u24.map((f) => f.V_BAT).filter(fin);
+  if (!fin(x.ult.V_BAT) || x.ult.V_BAT < x.u.bateriaCierreV) return `la última tensión no volvió a ${x.u.bateriaCierreV} V`;
+  if (v24.length < 12 || Math.min(...v24) < x.u.bateriaCierreMinV) return `el mínimo de las últimas 24 h no volvió a ${x.u.bateriaCierreMinV} V`;
+  return true;
+};
+const clavadaSana = (v) => (x) => {
+  if (!x.ventanaOk) return 'sin 8 medias horas seguidas';
+  const xs = x.ventana.map((f) => f[v]);
+  if (!xs.every(fin)) return 'la ventana tiene valores faltantes';
+  if (v === 'RH' && xs.some((y) => y >= 99.5)) return 'RH saturada';
+  return si(xs.some((y) => y !== xs[0]), 'el valor sigue igual');
+};
+export const RECUPERACION = Object.freeze({
+  'callada': comunicacionSana,
+  'perdida-datos': comunicacionSana,
+  'analizador-ciego': (x) => { const s = medDe(x.u2, 'SIGNAL_IRGA'), d = medDe(x.u2, 'DIAG_IRGA_FRAC');
+    return si(x.u2.length >= 3 && !llovio(x.filas, x.ahoraMs, 3) && s != null && s >= x.u.senalCiegoPct && d != null && d <= x.u.diagIrgaUrgente, 'señal o banderas del analizador sin volver en 2 h secas'); },
+  'lente-sucia': (x) => { const s = medDe(x.secas24, 'SIGNAL_IRGA'); return si(x.secas24.length >= 12 && s != null && s >= x.u.senalSuciaPct, 'la señal en 24 h secas no volvió'); },
+  'banderas-analizador': (x) => { const d = medDe(x.secas6, 'DIAG_IRGA_FRAC'); return si(x.secas6.length >= 8 && d != null && d <= x.u.diagIrgaVisita, 'las banderas en 6 h secas no bajaron'); },
+  'deriva-co2': (x) => si(x.co2Hoy != null && x.base.co2Mediodia != null && x.red.co2Mediodia != null && (Math.abs(x.co2Hoy - x.base.co2Mediodia) <= x.u.derivaCo2Ppm || Math.abs(x.co2Hoy - x.red.co2Mediodia) <= x.u.derivaCo2Ppm), 'el CO₂ de mediodía no volvió a su base ni a la red'),
+  'deriva-h2o': (x) => { const rel = x.est24.length >= 24 ? med(x.est24.map((f) => (f.H2O - h2oDeEstacion(f.TA, f.RH, f.PA)) / h2oDeEstacion(f.TA, f.RH, f.PA))) : null;
+    return si(rel != null && Math.abs(rel) * 100 <= x.u.derivaH2oPct, 'el H₂O no volvió al del termohigrómetro'); },
+  'sonico-ciego': (x) => { const d = medDe(x.u2, 'DESCARTES_SONIC_FRAC'); return si(x.u2.length >= 3 && !llovio(x.filas, x.ahoraMs, 3) && d != null && d <= x.u.sonicoUrgente, 'los descartes del sónico en 2 h secas no bajaron'); },
+  'sonico-descartes': (x) => { const d = medDe(x.secasS, 'DESCARTES_SONIC_FRAC'); return si(x.secasS.length >= 8 && d != null && d <= x.u.sonicoVisita, 'los descartes del sónico en 6 h secas no bajaron'); },
+  'torre-inclinada': (x) => { const is = x.u6.map(inclinacion).filter((y) => y != null), i = med(is);
+    return si(is.length >= 4 && i != null && x.base.inclinacionDeg != null && Math.abs(i - x.base.inclinacionDeg) <= x.u.inclinacionDeg, 'el ángulo del viento no volvió al de la base'); },
+  'bateria': bateriaSana,
+  'bateria-baja': bateriaSana,
+  'carga-solar': (x) => si(x.ultS && x.base.cargaMax > 0 && Math.max(...x.ultS.filas.map((f) => (fin(f.I_CARGA) ? f.I_CARGA : 0))) >= x.u.cargaRelativaMin * x.base.cargaMax, 'sin un día de sol con carga normal'),
+  'gabinete-agua': (x) => { const r = medDe(x.u2, 'RH_GABINETE'); return si(x.u2.length >= 3 && r != null && r <= x.u.gabineteAguaRh, 'la humedad del gabinete en 2 h no bajó'); },
+  'gabinete-humedo': (x) => { const r = medDe(x.u24, 'RH_GABINETE'); return si(x.u24.length >= 24 && r != null && r <= x.u.gabineteHumedoRh, 'la humedad del gabinete en 24 h no bajó'); },
+  'gabinete-calor': (x) => { const t = x.u24.map((f) => f.T_GABINETE).filter(fin); return si(t.length >= 24 && Math.max(...t) <= x.u.gabineteCalorC, 'la temperatura del gabinete en 24 h no bajó'); },
+  'reloj': (x) => si(x.deriva != null && Math.abs(x.deriva) <= x.u.relojUrgenteS, 'la deriva del reloj no volvió'),
+  'reloj-deriva': (x) => si(x.deriva != null && Math.abs(x.deriva) <= x.u.relojVisitaS, 'la deriva del reloj no volvió'),
+  ...Object.fromEntries([...VARS_CRITICAS, ...VARS_AUX].map((v) => ['clavada-' + v, clavadaSana(v)])),
+  'ruido-TA': (x) => si(x.limpiosMax >= x.u.ruidoSaltos, `sin ${x.u.ruidoSaltos} tríos seguidos de TA sin saltos`),
+  'cierre-cae': (x) => { const c = x.cierres, ult = x.completos[x.completos.length - 1];
+    return si(c.length >= 2 && ult && c[c.length - 1].dia === ult.dia && c.slice(-2).every((d) => Number.isFinite(d.cierre) && d.cierre >= UMBRALES_QC.cierre[0] && d.cierre <= UMBRALES_QC.cierre[1]), 'los dos últimos días secos no tienen el cierre en la banda normal'); },
+  'incoherente-ta': (x) => { const ta = x.ayerD ? med(x.ayerD.filas.map((f) => f.TA)) : null;
+    return si(x.est && ta != null && x.est.ta != null && Math.abs(ta - x.est.ta) <= x.u.estacionTaC, 'la TA de ayer no coincide con la estación (o no hay estación)'); },
+  'pluviometro': (x) => si(x.ayerD && x.ayerD.filas.some((f) => fin(f.P) && f.P > 0), 'el pluviómetro no registró lluvia desde el aviso'),
+  'incoherente-satelite': (x) => { const l = x.escenas[x.escenas.length - 1];
+    return si(l && l.torre / l.sat >= x.u.sateliteRango[0] && l.torre / l.sat <= x.u.sateliteRango[1], 'la última escena no coincide con el satélite'); },
+});
 
 /** Por qué no se pudo evaluar cada falla cuando NO es por columnas faltantes. */
 const MOTIVO_NO_EVAL = {
@@ -356,16 +418,19 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   let saltos = 0;
   const uR = ultimas(filas, u.ruidoVentanaH, ahoraMs);
   let trios = 0, racha = 0;              // I2 (v6): los tríos tienen que ser seguidos en UN segmento sin huecos
+  let saltosSeg = 0, limpios = 0, limpiosMax = 0;   // (v7) la DETECCIÓN también cuenta por segmento; los tríos SIN salto seguidos, para la recuperación
   for (let i = 1; i < uR.length - 1; i++) {
     const [a, b, c] = [uR[i - 1].TA, uR[i].TA, uR[i + 1].TA];
-    if (!consecutivas(uR[i - 1], uR[i]) || !consecutivas(uR[i], uR[i + 1]) || ![a, b, c].every(Number.isFinite)) { racha = 0; continue; }
+    if (!consecutivas(uR[i - 1], uR[i]) || !consecutivas(uR[i], uR[i + 1]) || ![a, b, c].every(Number.isFinite)) { racha = 0; saltosSeg = 0; limpios = 0; continue; }
     racha++; trios = Math.max(trios, racha);
-    if (Math.abs(b - (a + c) / 2) > u.ruidoSaltoTa) saltos++;
+    if (Math.abs(b - (a + c) / 2) > u.ruidoSaltoTa) { saltosSeg++; saltos = Math.max(saltos, saltosSeg); limpios = 0; }
+    else { limpios++; limpiosMax = Math.max(limpiosMax, limpios); }
   }
   if (cubre('ruido-TA', uR) && trios < u.ruidoSaltos) { noEval.add('ruido-TA'); sinColumnas.set('ruido-TA', `menos de ${u.ruidoSaltos} tríos seguidos de TA en ${u.ruidoVentanaH} h`); }
   if (saltos >= u.ruidoSaltos) fallas.push(falla('ruido-TA', 'visita', 'datos', 'la temperatura del aire salta (ruido)', 'revisar el termohigrómetro y su cable', 'sensor de repuesto', [`${saltos} saltos de más de ${u.ruidoSaltoTa} °C en ${u.ruidoVentanaH} h`]));
   // el cierre del balance que cae de golpe (ayer contra la mediana de los días anteriores)
-  const completos = porDia(filas, { completos: true }).filter((d) => d.dia < diaLocal(ahoraMs));
+  // (propiedades v7) un día está completo con 44 medias horas CON MEDICIÓN: las filas de sólo lluvia no lo completan (sí suman su P)
+  const completos = porDia(filas).filter((d) => d.dia < diaLocal(ahoraMs) && d.filas.filter((f) => MED_COLS.some((c) => Number.isFinite(f[c]))).length >= 44);
   // sólo días SECOS (con lluvia el LE de camino abierto y el almacenaje mueven el cierre) y DOS días seguidos abajo
   const cierres = completos.map((d) => ({ dia: d.dia, lluvia: d.filas.reduce((s, f) => s + (f.P || 0), 0), ...cierreDia(d.filas) })).filter((c) => c.evaluado && c.lluvia < 1);
   if (cierres.length >= 5) {
@@ -402,8 +467,22 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
     if (!cubre('pluviometro', ayerD.filas) || est.p == null) noEval.add('pluviometro');
   }
   if (escenas.length < u.sateliteEscenas) noEval.add('incoherente-satelite');
-  if (!latidoOk) for (const c of ['callada', 'perdida-datos']) { noEval.add(c); sinColumnas.set(c, 'llegan mediciones pero no el latido: no se da por recuperada'); }
-  const evaluadas = CODIGOS.filter((c) => !noEval.has(c) && !subsumidas.has(c));
+  if (!latidoOk) for (const c of ['callada', 'perdida-datos']) { noEval.add(c); sinColumnas.set(c, e.latido && e.latido.error ? 'no se pudo leer el latido: no se da por recuperada' : 'llegan mediciones pero no el latido: no se da por recuperada'); }
+  // ---- RECUPERACIÓN (revisión n3 v7 de Codex): «no se detecta» NUNCA alcanza para cerrar ----
+  // Un código figura en `evaluadas` (y así el robot puede cerrar su incidente) sólo si está DETECTADO (sigue abierto) o si
+  // da verdadero su predicado EXPLÍCITO de recuperación (tabla RECUPERACION). Si no: abierto, queda abierto con su motivo;
+  // no abierto, no se informa como evaluado (no hay nada que cerrar). Vale aunque la memoria de abiertas se haya perdido.
+  const detectados = new Set(fallas.map((f) => f.codigo));
+  const x = { u, filas, ult, ahoraMs, latido: e.latido, latidoMs, u2, u6, u24, secas24, secas6, secasS, base, red, co2Hoy, est24, mins, ultS, deriva,
+    ventana, ventanaOk, trios, limpiosMax, completos, cierres, ayerD, est, escenas };
+  const recuperadas = new Set();
+  for (const c of CODIGOS) {
+    if (noEval.has(c) || subsumidas.has(c) || detectados.has(c)) continue;
+    const r = RECUPERACION[c](x);
+    if (r === true) recuperadas.add(c);
+    else if (abiertas.has(c)) { noEval.add(c); sinColumnas.set(c, 'sin recuperación demostrada: ' + r); }
+  }
+  const evaluadas = CODIGOS.filter((c) => (detectados.has(c) && !noEval.has(c) && !subsumidas.has(c)) || recuperadas.has(c));
   // una falla sin sus columnas NO se informa como abierta ni como cerrada: queda como estaba, y el resumen lo dice
   // una falla DETECTADA (con lo que sí vino) queda abierta; las demás sin sus columnas: ni se abren ni se cierran, y se dicen
   const abiertasAhora = new Set(fallas.map((f) => f.codigo));

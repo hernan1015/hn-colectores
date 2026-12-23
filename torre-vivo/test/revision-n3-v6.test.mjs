@@ -75,12 +75,13 @@ test('v6 (c) ruido-TA: dos bloques de 5 TA seguidas separados por un hueco (3+3 
 test('v6 (d) batería urgente abierta, mínimos 12,1 → 12,0 → 11,9 V (~4 días) y una carga normal después del mínimo con 11,9 V: SIGUE abierta · control: con la tensión de vuelta en 12,5 V, se cierra (con 6cb6456 la carga sola la cerraba)', () => {
   const base = { ...BASE, cargaMax: 6 };
   const vb = (t) => 11.9 + 0.1 * (FIN - H - t) / DIA;
-  const serie = (vFinal) => serieSana(6, T0, (f, t) => { f.V_BAT = t > FIN - H ? vFinal : vb(t); f.I_CARGA = t > FIN - H ? 6 : 0; });
+  // (v7: la recuperación pide además el mínimo de 24 h de vuelta: en el control, la tensión volvió hace un día)
+  const serie = (vFinal, desdeH = 1) => serieSana(6, T0, (f, t) => { f.V_BAT = t > FIN - desdeH * H ? vFinal : vb(t); f.I_CARGA = t > FIN - desdeH * H ? 6 : 0; });
   const r = evalua(serie(11.92), { abiertas: ['bateria'], base });
   assert.ok(r.fallas.some((f) => f.codigo === 'bateria'), JSON.stringify(r.fallas.map((f) => f.codigo)));
   assert.ok(sigueAbierta('bateria', r, FIN));
   // CONTROL
-  const ok = evalua(serie(12.5), { abiertas: ['bateria'], base });
+  const ok = evalua(serie(12.5, 25), { abiertas: ['bateria'], base });
   assert.ok(ok.evaluadas.includes('bateria'));
   assert.equal(sigueAbierta('bateria', ok, FIN), false);
 });

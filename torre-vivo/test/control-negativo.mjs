@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -27,11 +27,11 @@ const MUTANTES = [
   ['fallas · las banderas con lluvia cuentan', 'torre-vivo/lib/fallas.mjs', 'secas6 = u6.filter((f) => !llovio(filas, f.ms, 3));', 'secas6 = u6;', RAPIDOS],
   ['fallas · sin torre inclinada', 'torre-vivo/lib/fallas.mjs', 'Math.abs(incl - base.inclinacionDeg) > u.inclinacionDeg)', 'false)', RAPIDOS],
   ['fallas · sin proyección de batería', 'torre-vivo/lib/fallas.mjs', 'if (m > u.bateriaPendienteVdia || !bajando) return { dias: null, minimos, msUltimoMinimo };', 'return { dias: null, minimos, msUltimoMinimo };', RAPIDOS],
-  ['fallas · sin histéresis de batería', 'torre-vivo/lib/fallas.mjs', "abiertas.has('bateria') ? u.bateriaCierreDias : u.bateriaUrgenteDias", 'u.bateriaUrgenteDias', SIM],
+  ['fallas · sin histéresis de batería', 'torre-vivo/lib/fallas.mjs', "abiertas.has('bateria') ? u.bateriaCierreDias : u.bateriaUrgenteDias", 'u.bateriaUrgenteDias', [...SIM, T('revision-n3-v7')]],
   ['fallas · sin agua en el gabinete', 'torre-vivo/lib/fallas.mjs', 'rh2 > u.gabineteAguaRh)', 'rh2 > 999)', RAPIDOS],
   ['fallas · el reloj no se mira', 'torre-vivo/lib/fallas.mjs', 'Math.abs(deriva) > u.relojVisitaS)', 'false)', RAPIDOS],
   ['fallas · RH saturado cuenta como clavado', 'torre-vivo/lib/fallas.mjs', "if (v === 'RH' && xs[0] >= 99.5) {", 'if (false) {', RAPIDOS],
-  ['fallas · lo no evaluable se da por sano (cierra)', 'torre-vivo/lib/fallas.mjs', 'const evaluadas = CODIGOS.filter((c) => !noEval.has(c) && !subsumidas.has(c));', 'const evaluadas = [...CODIGOS];', RAPIDOS],
+  ['fallas · lo no evaluable se da por sano (cierra)', 'torre-vivo/lib/fallas.mjs', 'const evaluadas = CODIGOS.filter((c) => (detectados.has(c) && !noEval.has(c) && !subsumidas.has(c)) || recuperadas.has(c));', 'const evaluadas = [...CODIGOS];', RAPIDOS],
   ['incidentes · el aviso se repite', 'torre-vivo/lib/incidentes.mjs', 'if (a.avisar && !i.avisado) {', 'if (a.avisar) {', RAPIDOS],
   ['incidentes · lo no evaluado se cierra', 'torre-vivo/lib/incidentes.mjs', 'if (abiertasPorClave.has(clave) || !ev.has(clave)) continue;', 'if (abiertasPorClave.has(clave)) continue;', RAPIDOS],
   // revisión n3 de Codex (NO ENTRA de #37 y bloqueantes 2 y 4 de #38)
@@ -81,7 +81,7 @@ const MUTANTES = [
   ['v5 I2 · QC con contexto de una fila que no es la anterior', 'torre-vivo/lib/qc.mjs', 'anterior: i ? (consecutivas(filas[i - 1], f) ? filas[i - 1] : null)', 'anterior: i ? filas[i - 1]', RAPIDOS],
   ['v5 I2 · clavada con huecos', 'torre-vivo/lib/fallas.mjs', 'const ventanaOk = ventanaLlena && continua(ventana);', 'const ventanaOk = ventanaLlena;', RAPIDOS],
   ['v5 I2 · clavada con NaN', 'torre-vivo/lib/fallas.mjs', 'ventana.some((f) => !Number.isFinite(f[v]))', 'ventana.some((f) => f[v] == null)', RAPIDOS],
-  ['v5 I2 · ruido con tríos no seguidos', 'torre-vivo/lib/fallas.mjs', 'if (!consecutivas(uR[i - 1], uR[i]) || !consecutivas(uR[i], uR[i + 1]) || ![a, b, c].every(Number.isFinite)) { racha = 0; continue; }', 'if (![a, b, c].every(Number.isFinite)) { racha = 0; continue; }', RAPIDOS],
+  ['v5 I2 · ruido con tríos no seguidos', 'torre-vivo/lib/fallas.mjs', 'if (!consecutivas(uR[i - 1], uR[i]) || !consecutivas(uR[i], uR[i + 1]) || ![a, b, c].every(Number.isFinite)) { racha = 0; saltosSeg = 0; limpios = 0; continue; }', 'if (![a, b, c].every(Number.isFinite)) { racha = 0; saltosSeg = 0; limpios = 0; continue; }', RAPIDOS],
   ['v5 I2 · lluvia previa sólo con mediciones', 'torre-vivo/robot-torres.mjs', '(conMedicion(f) || Number.isFinite(f.P))', 'conMedicion(f)', RAPIDOS],
   ['v5 I3 · cualquier carga anula la proyección', 'torre-vivo/lib/fallas.mjs', 'filas.some((f) => f.ms > proyCruda.msUltimoMinimo && f.ms <= ahoraMs && cargaNormal(f))', 'filas.some((f) => f.ms > ahoraMs - 72 * H && f.ms <= ahoraMs && cargaNormal(f))', RAPIDOS],
   ['v5 I4 · LE faltante cuenta como cero', 'torre-vivo/lib/fallas.mjs', 'if (val.length < 44) return null;', '', RAPIDOS],
@@ -94,6 +94,17 @@ const MUTANTES = [
   ['v6 (e) · cierre-cae con el último día lluvioso', 'torre-vivo/lib/fallas.mjs', "noEval.add('cierre-cae'); sinColumnas.set('cierre-cae', 'el último día completo fue lluvioso o sin cierre medible: no hay evidencia');", '', RAPIDOS],
   ['v6 propiedades · NaN en el último V_BAT', 'torre-vivo/lib/fallas.mjs', "if (!Number.isFinite(ult.V_BAT)) for (const c of ['bateria', 'bateria-baja'])", "if (ult.V_BAT == null) for (const c of ['bateria', 'bateria-baja'])", RAPIDOS],
   ['v6 propiedades · NaN como deriva del reloj', 'torre-vivo/lib/fallas.mjs', 'const deriva = Number.isFinite(derivaCruda) ? derivaCruda : null;', 'const deriva = derivaCruda ?? null;', RAPIDOS],
+  // revisión n3 v7 de Codex: el cierre sólo con un predicado explícito de recuperación
+  ['v7 · «no se detecta» alcanza para cerrar', 'torre-vivo/lib/fallas.mjs', 'if (r === true) recuperadas.add(c);', 'recuperadas.add(c);', RAPIDOS],
+  ['v7 (1) · la batería se recupera sin el mínimo de 24 h', 'torre-vivo/lib/fallas.mjs', 'if (v24.length < 12 || Math.min(...v24) < x.u.bateriaCierreMinV)', 'if (false)', RAPIDOS],
+  ['v7 (1) · la batería se recupera sin la última tensión', 'torre-vivo/lib/fallas.mjs', 'if (!fin(x.ult.V_BAT) || x.ult.V_BAT < x.u.bateriaCierreV)', 'if (!fin(x.ult.V_BAT))', RAPIDOS],
+  ['v7 (2) · el latido ilegible es «sin latido»', 'torre-vivo/robot-torres.mjs', "catch { lat = { error: 'no se pudo leer latido.json' }; }", 'catch { lat = null; }', RAPIDOS],
+  ['v7 (2) · la comunicación se recupera con el latido ilegible (y la guarda de latido)', 'torre-vivo/lib/fallas.mjs', "if (x.latido && x.latido.error) return 'no se pudo leer el latido';", '', RAPIDOS, [['torre-vivo/lib/fallas.mjs', "if (!latidoOk) for (const c of ['callada', 'perdida-datos'])", "if (!latidoOk && !(e.latido && e.latido.error)) for (const c of ['callada', 'perdida-datos'])"]]],
+  ['v7 (3) · la detección del ruido suma segmentos', 'torre-vivo/lib/fallas.mjs', '{ saltosSeg++; saltos = Math.max(saltos, saltosSeg); limpios = 0; }', '{ saltosSeg++; saltos++; limpios = 0; }', RAPIDOS],
+  ['v7 · ruido se recupera sin tríos limpios', 'torre-vivo/lib/fallas.mjs', 'else { limpios++; limpiosMax = Math.max(limpiosMax, limpios); }', 'else { limpios++; limpiosMax = 99; }', RAPIDOS],
+  ['v7 propiedades · días completos con filas de sólo lluvia', 'torre-vivo/lib/fallas.mjs', 'd.filas.filter((f) => MED_COLS.some((c) => Number.isFinite(f[c]))).length >= 44', 'd.filas.length >= 44', RAPIDOS],
+  ['v7 · el pluviómetro se recupera sin lluvia', 'torre-vivo/lib/fallas.mjs', "'pluviometro': (x) => si(x.ayerD && x.ayerD.filas.some((f) => fin(f.P) && f.P > 0)", "'pluviometro': (x) => si(x.ayerD", RAPIDOS],
+  ['v7 · cierre-cae se recupera fuera de la banda', 'torre-vivo/lib/fallas.mjs', '&& d.cierre <= UMBRALES_QC.cierre[1])', ')', RAPIDOS],
 ];
 
 const COPIAR = ['torre-vivo', 'sipan-alto-valle/lib'];
@@ -115,12 +126,18 @@ if (rojosBase) { console.error(`la copia SIN mutar tiene ${rojosBase} test(s) en
 console.log('copia sin mutar: verde');
 
 let vivos = 0;
-for (const [nombre, rel, buscar, poner, tests] of MUTANTES) {
+// (v7) un mutante puede romper VARIOS lugares a la vez (6.º elemento: [[archivo, buscar, poner], ...]): con dos capas que
+// protegen lo mismo (la guarda de cobertura y el predicado de RECUPERACION), romper una sola no cambia los cierres
+for (const [nombre, rel, buscar, poner, tests, mas = []] of MUTANTES) {
   const d = copia();
-  const f = path.join(d, rel);
-  const s = fs.readFileSync(f, 'utf8');
-  if (!s.includes(buscar)) { console.error(`✗ ${nombre}: el texto a romper no está (¿cambió el código?)`); vivos++; fs.rmSync(d, { recursive: true, force: true }); continue; }
-  fs.writeFileSync(f, s.replace(buscar, () => poner));
+  let falta = false;
+  for (const [r, b, q] of [[rel, buscar, poner], ...mas]) {
+    const f = path.join(d, r);
+    const s = fs.readFileSync(f, 'utf8');
+    if (!s.includes(b)) { falta = true; break; }
+    fs.writeFileSync(f, s.replace(b, () => q));
+  }
+  if (falta) { console.error(`✗ ${nombre}: el texto a romper no está (¿cambió el código?)`); vivos++; fs.rmSync(d, { recursive: true, force: true }); continue; }
   const rojos = correr(d, tests);
   fs.rmSync(d, { recursive: true, force: true });
   console.log(`${rojos ? '✓ muerto ' : '✗ VIVO   '} ${nombre}${rojos ? ` (${rojos} test(s) en rojo)` : ''}`);
