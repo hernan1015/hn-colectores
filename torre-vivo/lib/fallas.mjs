@@ -342,12 +342,16 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   const cargaNormal = (f) => Number.isFinite(f.I_CARGA) && f.I_CARGA >= u.cargaRelativaMin * base.cargaMax;
   const diasSol = porDia(ultimas(filas, 72, ahoraMs)).filter((d) => { const dd = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dd.length >= 12 && med(dd.map((f) => f.SW_IN)) > u.diaSoleadoSw; });
   const ultSol = diasSol[diasSol.length - 1];
-  // I3 (v6): con la urgencia ABIERTA, la carga anula la proyección sólo si además la tensión se recupera (el mínimo diario sube,
-  // o la tensión volvió a bateriaCierreV): una carga transitoria con la batería todavía baja no la cierra
+  // I3 (v8): la carga anula la proyección sólo si además la tensión se RECUPERÓ, con el MISMO predicado que cierra el incidente
+  // (RECUPERACION.bateria), haya o no incidente abierto: una carga breve con la batería todavía cayendo no impide el primer aviso
   const mins = proyCruda.minimos;
-  const tensionRecupera = !abiertas.has('bateria') || (mins.length >= 2 && mins[mins.length - 1] > mins[mins.length - 2]) || (Number.isFinite(ult.V_BAT) && ult.V_BAT >= u.bateriaCierreV);
-  const cargaSana = tensionRecupera && base.cargaMax > 0 && proyCruda.msUltimoMinimo != null && filas.some((f) => f.ms > proyCruda.msUltimoMinimo && f.ms <= ahoraMs && cargaNormal(f));
+  const tensionRecupera = bateriaSana({ u, ult, u24 }) === true;
+  const cargaPosterior = base.cargaMax > 0 && proyCruda.msUltimoMinimo != null && filas.some((f) => f.ms > proyCruda.msUltimoMinimo && f.ms <= ahoraMs && cargaNormal(f));
+  const cargaSana = tensionRecupera && cargaPosterior;
   const proy = cargaSana ? { dias: null, minimos: proyCruda.minimos, msUltimoMinimo: proyCruda.msUltimoMinimo } : proyCruda;
+  // (v8) la VISITA («viene bajando») sigue anulándose con la carga posterior al mínimo: con carga normal no es para ir; lo que
+  // exige la tensión recuperada es la URGENCIA (el primer aviso y su cierre)
+  const proyVisita = cargaPosterior ? { dias: null, minimos: proyCruda.minimos } : proyCruda;
   const diasUrgente = abiertas.has('bateria') ? u.bateriaCierreDias : u.bateriaUrgenteDias;
   // la batería se evalúa (y se puede CERRAR) sólo con V_BAT en el ÚLTIMO dato y datos para proyectar (3 ventanas de 24 h)
   cubre('bateria', u24); cubre('bateria-baja', u24);
@@ -358,8 +362,8 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
     fallas.push(falla('bateria', 'urgente', 'fisico', 'batería camino a apagarse', 'ir antes del apagado: batería, panel, regulador', 'batería de 12 V cargada, multímetro, regulador de repuesto',
       [`batería ${ult.V_BAT} V; mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ${proy.dias != null ? 'se apaga en ~' + r1(proy.dias) + ' días' : 'ya por debajo de ' + u.bateriaUrgenteV + ' V'}`]));
   // la visita sólo si hubo SOL y aun así baja (si baja por una semana nublada es el clima: avisa recién si va al corte)
-  if (proy.dias != null && proy.dias < u.bateriaVisitaDias && conSol(filas, ahoraMs, u))
-    pushMenor('bateria', falla('bateria-baja', 'visita', 'fisico', 'la batería viene bajando', 'revisar batería y carga en la próxima visita', 'multímetro', [`mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ~${r1(proy.dias)} días al corte`]));
+  if (proyVisita.dias != null && proyVisita.dias < u.bateriaVisitaDias && conSol(filas, ahoraMs, u))
+    pushMenor('bateria', falla('bateria-baja', 'visita', 'fisico', 'la batería viene bajando', 'revisar batería y carga en la próxima visita', 'multímetro', [`mínimos diarios ${proyVisita.minimos.map(r2).join(' → ')} V; ~${r1(proyVisita.dias)} días al corte`]));
   const dias = porDia(ultimas(filas, 72, ahoraMs));
   const soleados = dias.filter((d) => { const dia = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dia.length >= 12 && med(dia.map((f) => f.SW_IN)) > u.diaSoleadoSw; });
   const ultS = soleados[soleados.length - 1];
@@ -488,7 +492,11 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   const abiertasAhora = new Set(fallas.map((f) => f.codigo));
   // revisión n3 v3 de Codex (#38): TODO lo que no se pudo evaluar sale con su motivo (columnas, datos insuficientes, sin base,
   // sin datos externos), no sólo lo de columnas faltantes: así el resumen nunca da tranquilidad sobre lo que no miró
-  return { fallas, evaluadas, incluidas: [...subsumidas], noEvaluadas: CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c) && !subsumidas.has(c)).map((codigo) => ({ codigo, motivo: sinColumnas.get(codigo) || MOTIVO_NO_EVAL[codigo] || 'datos insuficientes en la ventana' })) };
+  // (v8) las abiertas que siguen abiertas sin estar en `fallas` (sin recuperación demostrada o sin poder mirarlas): el resumen
+  // las dice como «sigue abierta», nunca «nada urgente»
+  const retenidas = [...abiertas].filter((c) => CODIGOS.includes(c) && !detectados.has(c) && !evaluadas.includes(c) && !subsumidas.has(c))
+    .map((codigo) => ({ codigo, motivo: sinColumnas.get(codigo) || MOTIVO_NO_EVAL[codigo] || 'no se pudo mirar' }));
+  return { fallas, evaluadas, retenidas, incluidas: [...subsumidas], noEvaluadas: CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c) && !subsumidas.has(c)).map((codigo) => ({ codigo, motivo: sinColumnas.get(codigo) || MOTIVO_NO_EVAL[codigo] || 'datos insuficientes en la ventana' })) };
 }
 
 const conSol = (filas, ahoraMs, u) => porDia(ultimas(filas, 72, ahoraMs)).some((d) => { const dia = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dia.length >= 12 && med(dia.map((f) => f.SW_IN)) > u.diaSoleadoSw; });

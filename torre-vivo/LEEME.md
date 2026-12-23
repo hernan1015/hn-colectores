@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v7).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v8).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -100,6 +100,14 @@ Séptima vuelta: **el modelo de cierre cambió de raíz.**
 - Un día está completo con 44 medias horas con medición; las filas de sólo lluvia no lo completan (lo encontró la propiedad).
 - La propiedad es «nunca se cierra un incidente si el oráculo de recuperación da falso». El oráculo se escribió desde la
   ficha técnica (números a mano), sin importar COBERTURA ni RECUPERACION ni repetir la proyección de la batería.
+
+Octava vuelta:
+
+- La carga anula la proyección de la batería sólo si la tensión se recuperó (el mismo predicado que la cierra), haya o no
+  incidente abierto: una carga breve con la batería cayendo ya no impide el primer aviso.
+- Lo abierto que sigue abierto sin estar en las fallas (`retenidas`) sale en el resumen como «sigue abierta: sin
+  recuperación demostrada»; nunca «nada urgente» ni «sin urgencias».
+- La propiedad suma lo NO abierto: «nunca deja de abrirse una falla que el oráculo de detección detecta».
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

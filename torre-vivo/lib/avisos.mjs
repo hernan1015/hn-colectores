@@ -38,7 +38,7 @@ export function rotuloQc(q) {
 /** Las líneas de la sección TORRES del resumen diario: por torre, estado, QC y la lista de tareas para la visita. */
 export function lineasResumen(resultados, { qc = {} } = {}) {
   const p = ['TORRES DE FLUJO (lo urgente ya salió por mail; esto es para la próxima visita)'];
-  for (const { torre, fallas, noEvaluadas = [], ilegibles = 0, callada = false } of resultados) {
+  for (const { torre, fallas, noEvaluadas = [], retenidas = [], ilegibles = 0, callada = false } of resultados) {
     const q = qc[torre];
     const urg = fallas.filter((f) => f.severidad === 'urgente'), vis = fallas.filter((f) => f.severidad === 'visita'), com = fallas.filter((f) => f.severidad === 'comunicacion');
     // revisión n3 v2 de Codex (#38-2): de una torre CALLADA nunca se dice «sin urgencias»: no se pudo mirar nada físico
@@ -46,7 +46,8 @@ export function lineasResumen(resultados, { qc = {} } = {}) {
     const estaCallada = callada || !!fCallada;
     const estadoT = estaCallada
       ? `CALLADA (${fCallada ? fCallada.severidad : '¿?'})${urg.length ? ` · ${urg.length} urgente(s) abierta(s)` : ''} · ${noEvaluadas.length || 'todo'} SIN EVALUAR (no se pudo mirar nada)`
-      : urg.length ? urg.length + ' urgente(s) abierta(s)' : noEvaluadas.length ? `nada urgente en lo evaluado, pero ${noEvaluadas.length} SIN EVALUAR` : 'sin urgencias';   // (fallas físicas y diagnósticos de datos)
+      : urg.length || retenidas.length ? [urg.length && urg.length + ' urgente(s) abierta(s)', retenidas.length && retenidas.length + ' sigue(n) abierta(s): sin recuperación demostrada'].filter(Boolean).join(' · ')
+        : noEvaluadas.length ? `nada urgente en lo evaluado, pero ${noEvaluadas.length} SIN EVALUAR` : 'sin urgencias';   // (fallas físicas y diagnósticos de datos; v8: las retenidas nunca son «nada urgente»)
     p.push(`· ${torre}: ${estadoT}${com.length && !estaCallada ? ' · comunicación cortada (se arregla sola)' : ''}` +
       (q !== undefined ? ` · ${rotuloQc(q)}` : ''));
     // revisión n3 de Codex (#37, bloqueante 3): lo que NO se pudo evaluar porque faltan sus columnas, dicho explícitamente
@@ -56,6 +57,7 @@ export function lineasResumen(resultados, { qc = {} } = {}) {
       for (const x of noEvaluadas) { if (!porMotivo.has(x.motivo)) porMotivo.set(x.motivo, []); porMotivo.get(x.motivo).push(x.codigo); }
       p.push(`  NO EVALUADAS (no se sabe si están bien): ${[...porMotivo].map(([m, cs]) => `${cs.join(', ')} (${m})`).join('; ')}`);
     }
+    if (retenidas.length && !estaCallada) p.push(`  SIGUE ABIERTA (sin recuperación demostrada): ${retenidas.map((x) => `${x.codigo} (${x.motivo.replace(/^sin recuperación demostrada: /, '')})`).join('; ')}`);
     if (ilegibles) p.push(`  ${ilegibles} archivo(s) ilegible(s) o sin mediciones en la ventana: no cuentan como dato`);
     if (vis.length) {
       p.push('  Tareas para el técnico:');

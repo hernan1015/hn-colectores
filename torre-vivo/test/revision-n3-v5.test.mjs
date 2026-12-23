@@ -104,7 +104,8 @@ test('v5 I3 el panel cargó a la mañana y después se cortó, la batería cae a
   const r = evalua(filas, [], { base });
   assert.ok(r.fallas.some((f) => f.codigo === 'bateria' && /se apaga en ~2 días/.test(f.evidencia[0])), JSON.stringify(r.fallas.map((f) => f.codigo + ' ' + f.evidencia[0])));
   // CONTROL: la carga vuelve DESPUÉS del último mínimo (la batería sube en las últimas 3 h con carga normal)
-  const rec = serieSana(6, T0, (f, t) => { f.V_BAT = t > FIN - 3 * H ? vb(FIN - 3 * H) + 0.3 : vb(t); f.I_CARGA = t > FIN - 3 * H ? 6 : 0; });
+  // (v8: la carga anula la proyección sólo si la tensión se RECUPERÓ: la última ≥ 12,4 V y el mínimo de 24 h ≥ 12,0 V)
+  const rec = serieSana(6, T0, (f, t) => { f.V_BAT = t > FIN - 25 * H ? 12.6 : vb(t); f.I_CARGA = t > FIN - 25 * H ? 6 : 0; });
   assert.ok(!evalua(rec, [], { base }).fallas.some((f) => f.codigo === 'bateria'));
 });
 
