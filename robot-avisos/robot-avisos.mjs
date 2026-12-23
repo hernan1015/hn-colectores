@@ -15,6 +15,7 @@
 // GITHUB_REPOSITORY (Actions de este repo: relanzar y cancelar), VIGIA_ESTACIONES_CLAVE, ROBOT_ORIGEN_AL_RESUMEN (si/no).
 // El registro de Actions es PÚBLICO: se imprimen sólo cantidades y claves de fuente (las de estación, contadas).
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { REDES, estacionesClave } from '../vigia-estaciones/lib/redes.mjs';
 import { leerTodo } from '../vigia-estaciones/lib/lectura.mjs';
@@ -59,18 +60,23 @@ export async function leerRadar(cliente, ahoraMs) {
  * avisa UNA vez («estado perdido, reconstruyo»); con 'ilegible' además no arregla nada (el tope de intentos no se conoce).
  * `resumenYaSalio`: la marca del día en R2 (por si se perdió el estado). Cada mail lleva su `efecto`: lo que confirma al salir.
  */
-export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(), deps = {}, claves = {}, origenAlResumen = false, memoria = null, resumenYaSalio = false }) {
+export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(), deps = {}, claves = {}, origenAlResumen = false, memoria = null, resumenYaSalio = false, torres = null, torresMotivo = null }) {
   const iso = new Date(ahoraMs).toISOString();
   const perdida = !!memoria && (memoria.origen === 'perdido' || memoria.origen === 'ilegible');
-  const v = await vuelta({ lecturas, estadoPrev: perdida ? null : estadoPrev, ahoraMs, deps, claves, origenAlResumen, sinArreglos: !!memoria && memoria.origen === 'ilegible' });
+  // torres = { externos, lineas, memoria } de torre-vivo/robot-torres.mjs ronda() (TORRES_ON=si): sus incidentes entran como externos
+  const v = await vuelta({ lecturas, estadoPrev: perdida ? null : estadoPrev, ahoraMs, deps, claves, origenAlResumen, sinArreglos: !!memoria && memoria.origen === 'ilegible', externos: torres ? torres.externos : null });
   const estado = v.estado;
+  if (torres && torres.memoria) estado.torres = torres.memoria;                  // bases e histéresis de las torres, en la misma memoria
+  else if (estadoPrev && estadoPrev.torres) estado.torres = estadoPrev.torres;
   if (perdida && !estado.avisoMemoria) estado.avisoMemoria = { cuando: iso, origen: memoria.origen };
   const mails = [];
   const inm = mailInmediato({ avisos: v.avisos, resueltos: v.resueltos, ahoraMs, avisoMemoria: estado.avisoMemoria || null });
   if (inm) mails.push({ tipo: 'inmediato', ...inm, efecto: { avisados: v.avisos.map((a) => a.clave), resueltos: v.resueltos.map((r) => r.clave), memoria: !!estado.avisoMemoria } });
   let conteos = null;
   if (tocaResumen(estado, ahoraMs) && !resumenYaSalio) {
-    const r = armarResumen({ lecturas, estado, ahoraMs, claves });
+    // revisión n3 de Codex (#38, bloqueante 3): si la ronda de torres NO corrió, el resumen lo dice (nunca una sección vacía)
+    const extras = torres ? torres.lineas : torresMotivo ? [lineaTorresNoEvaluadas(torresMotivo)] : [];
+    const r = armarResumen({ lecturas, estado, ahoraMs, claves, extras });
     mails.push({ tipo: 'resumen', asunto: r.asunto, cuerpo: r.cuerpo, efecto: { resumen: diaAR(ahoraMs) } });
     conteos = r.conteos;
   }
@@ -78,17 +84,55 @@ export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(),
   const estadoSiSale = mails.reduce((e, m) => aplicarEfecto(e, m.efecto, iso), estado);
   const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes)), avisos: clavesPublicas(v.avisos.map((a) => a.clave)),
     resueltos: clavesPublicas(v.resueltos.map((r) => r.clave)), eventos: v.eventos.length,
-    acciones: v.eventos.flatMap((e) => e.acciones).length, mails: mails.map((m) => m.tipo), memoria: memoria ? memoria.origen : null };
+    acciones: v.eventos.flatMap((e) => e.acciones).length, mails: mails.map((m) => m.tipo), memoria: memoria ? memoria.origen : null,
+    torres: torres ? 'evaluadas' : torresMotivo ? 'no evaluadas: ' + torresMotivo : null };
   const sinGuardado = (e) => { if (!e) return e; const { guardado, ...r } = e; return r; };
   return { ahora: iso, mails, estadoSiNoSale: estado, estadoSiSale, eventos: v.eventos, publico, conteos,
     cambio: JSON.stringify(sinGuardado(estadoPrev)) !== JSON.stringify(estado) };
 }
 
-/** registro_procesos: una fila por vuelta con los eventos (incidente, causa, acción y resultado) y el latido viejo. */
-export async function registrar(db, ev, { lecturaOk }) {
+export const lineaTorresNoEvaluadas = (motivo) => `TORRES DE FLUJO: no evaluadas (${motivo}) · no se sabe si están bien: sus incidentes abiertos quedan como estaban`;
+
+/**
+ * La ronda de las torres de flujo (torre-vivo), sólo con TORRES_ON=si: lee su propio depósito privado (TORRES_R2_*). Si no
+ * corre (apagada, sin credenciales o con error), la vuelta sigue sin ellas, pero con el MOTIVO, que va al resumen y al registro.
+ * `cargar` es inyectable para los tests. → { torres, motivo }
+ */
+export async function rondaDeTorres({ env, memoria, ahoraMs, cargar = null }) {
+  if (env.TORRES_ON !== 'si') return { torres: null, motivo: 'TORRES_ON apagado' };
+  try {
+    const m = cargar ? await cargar() : { ronda: (await import('../torre-vivo/robot-torres.mjs')).ronda, almacenDeEntorno: (await import('../torre-vivo/lib/almacen.mjs')).almacenDeEntorno };
+    const alm = m.almacenDeEntorno(env);
+    if (!alm) return { torres: null, motivo: 'faltan las credenciales TORRES_R2_*' };
+    return { torres: await m.ronda({ almacen: alm, env, ahoraMs, memoria: (memoria && memoria.estado && memoria.estado.torres) || {} }), motivo: null };
+  } catch (e) {
+    return { torres: null, motivo: 'error en la ronda: ' + String((e && (e.codigo || e.code)) || 'error').slice(0, 30) };
+  }
+}
+
+// revisión n3 de Codex (#38, bloqueante 1; y la observación de #36 para las estaciones): registro_procesos NO recibe ids de
+// torres ni de estaciones. La clave se reemplaza por un ALIAS estable y no reversible: HMAC-SHA256 con una clave derivada
+// del secreto del robot (sin el secreto no se puede volver al id, ni probando ids a mano). Sin secreto, el id se tapa («*»).
+export function claveDeAlias(secreto) {
+  if (!secreto) return null;
+  return Buffer.from(crypto.hkdfSync('sha256', String(secreto), 'hn-colectores/robot-avisos', 'alias-de-registro/v1', 32));
+}
+export const aliasDe = (id, clave) => (clave ? crypto.createHmac('sha256', clave).update(String(id)).digest('hex').slice(0, 12) : '*');
+export function clavePrivada(k, clave) {
+  const s = String(k);
+  let m = /^torre:([^:]+):(.+)$/.exec(s);
+  if (m) return `torre:${aliasDe('torre:' + m[1], clave)}:${m[2]}`;
+  m = /^estacion:([^:]+):(.+)$/.exec(s);
+  if (m) return `estacion:${m[1]}:${aliasDe('estacion:' + m[1] + ':' + m[2], clave)}`;
+  return s;
+}
+export const eventosParaRegistro = (eventos, clave) => (eventos || []).map((e) => ({ ...e, clave: clavePrivada(e.clave, clave) }));
+
+/** registro_procesos: una fila por vuelta con los eventos (incidente, causa, acción y resultado) y el latido viejo. Sin ids. */
+export async function registrar(db, ev, { lecturaOk, claveAlias = null }) {
   if (!db) return { registrado: false, motivo: 'sin base' };
   const out = {};
-  const filas = [[PROCESO, lecturaOk && !ev.eventos.some((e) => e.acciones.some((a) => a.endsWith(':falló'))), { eventos: ev.eventos, abiertos: ev.publico.abiertos, mails: ev.publico.mails, conteos: ev.conteos }],
+  const filas = [[PROCESO, lecturaOk && !ev.eventos.some((e) => e.acciones.some((a) => a.endsWith(':falló'))), { eventos: eventosParaRegistro(ev.eventos, claveAlias), abiertos: ev.publico.abiertos, mails: ev.publico.mails, conteos: ev.conteos, ...(ev.publico.torres ? { torres: ev.publico.torres } : {}) }],
     [PROCESO_LATIDO_VIEJO, lecturaOk, { por: 'robot-avisos', abiertos: ev.publico.abiertos }]];
   for (const [proceso, ok, resumen] of filas) {
     try { await db.q('insert into public.registro_procesos (proceso, ok, resumen) values ($1, $2, ($3::text)::jsonb)', [proceso, !!ok, JSON.stringify(resumen)], 'registro'); out[proceso] = 'ok'; }
@@ -201,11 +245,13 @@ async function main() {
     };
     const mem = { almacen, dir: dirEstado, clave: claveDeCache(env.R2_SECRET_ACCESS_KEY) };
     const { memoria, resumenYaSalio } = await cargarMemoria({ ...mem, ahoraMs });
-    const v = await evaluarAhora({ lecturas, estadoPrev: memoria.estado, ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si', memoria, resumenYaSalio });
+    // las torres de flujo (torre-vivo): si la ronda no corre, el motivo va al resumen y al registro (nunca en silencio)
+    const { torres, motivo: torresMotivo } = await rondaDeTorres({ env, memoria, ahoraMs });
+    const v = await evaluarAhora({ lecturas, estadoPrev: memoria.estado, ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si', memoria, resumenYaSalio, torres, torresMotivo });
     let reg = { motivo: 'seco' }, guardado = { motivo: 'seco' };
     if (!seco) {
       guardado = await guardarMemoria(mem, v.estadoSiNoSale, ahoraMs);     // lo que vale si NO sale ningún mail
-      reg = await registrar(db, v, { lecturaOk: lecturas.estaciones.base === 'ok' && lecturas.estaciones.r2 === 'ok' && !!lecturas.granizo && !!lecturas.radar });
+      reg = await registrar(db, v, { lecturaOk: lecturas.estaciones.base === 'ok' && lecturas.estaciones.r2 === 'ok' && !!lecturas.granizo && !!lecturas.radar, claveAlias: claveDeAlias(env.R2_SECRET_ACCESS_KEY) });
     }
     if (db && db.cerrar) await db.cerrar();
     console.log('robot-avisos:', JSON.stringify({ base: lecturas.estaciones.base, r2: lecturas.estaciones.r2, granizo: lecturas.granizo ? 'ok' : 'sin-lectura',

@@ -116,3 +116,18 @@ Variables:
 - El latido viejo se sigue escribiendo como `vigia_estaciones` hasta que `doctor-latido` (hn-agro) mire `robot_avisos`. El registro nuevo depende de aplicar `sql/robot-avisos_PROPUESTA.sql`; un error al insertar no corta la corrida (queda en el log, contado).
 - El tope de 2 intentos es **por incidente**; la cadena ahora tiene su propio freno (arriba).
 - Si se pierden R2 y la caché a la vez, un incidente abierto puede avisarse de nuevo (lo dice el mail de «estado perdido»).
+
+## Torres de flujo (rama `feat/avisos-torre`)
+
+Con `TORRES_ON=si`, cada vuelta corre además la ronda de `torre-vivo/robot-torres.mjs`. La ronda lee el depósito privado de torres (`TORRES_R2_*`, `TORRES_CONFIG`) y entrega **incidentes externos ya diagnosticados**:
+- las **urgentes** mandan un mail una sola vez y «resuelto» al cerrar;
+- las de **visita** y **comunicación** van sólo al resumen, en la sección «TORRES DE FLUJO»;
+- lo **no evaluado** queda como estaba.
+
+Una torre callada más de 2 h entra por esta puerta. El registro público cuenta las claves `torre:<código>×n`, sin ids. Si la ronda falla, la vuelta sigue sin ella y conserva la memoria de las torres. Tests: `robot-avisos/test/torres.test.mjs`.
+
+Revisión n3 de Codex (#38):
+- **`registro_procesos` no recibe ids** de torres ni de estaciones: cada clave `torre:<id>:…` y `estacion:<red>:<id>` va con un **alias** de 12 hex, HMAC-SHA256 con una clave derivada de `R2_SECRET_ACCESS_KEY` (estable entre vueltas, no reversible sin el secreto). Sin secreto, el id va tapado (`*`).
+- **Si la ronda de torres no corre** (`TORRES_ON` apagado, faltan `TORRES_R2_*`, error), el resumen lo dice: «TORRES DE FLUJO: no evaluadas (motivo)», y el registro lleva `torres: "no evaluadas: …"`. Los incidentes abiertos de las torres quedan como estaban.
+- **«La torre habló»** sólo con mediciones válidas, y **«datos buenos ayer»** sólo si el día es ayer (si no, la fecha real o «ayer: sin datos»): eso vive en `torre-vivo/robot-torres.mjs` (tests en `torre-vivo/test/revision-n3.test.mjs`).
+- El workflow instalado en main (`.github/workflows/robot-avisos.yml`) todavía no tiene las variables `TORRES_*`: hay que pasarle lo de `robot-avisos.workflow.yml.txt` (el token de pc-nanci no tiene permiso `workflow`).

@@ -32,9 +32,10 @@ export function clavesPublicas(claves) {
   const otras = [], porRed = {};
   for (const k of claves || []) {
     const m = /^estacion:([a-z]+):/.exec(String(k));
+    if (String(k).startsWith('torre:')) { const c = String(k).split(':').pop(); porRed['torre:' + c] = (porRed['torre:' + c] || 0) + 1; continue; }   // sin el id de la torre: sólo el código
     if (m) porRed[m[1]] = (porRed[m[1]] || 0) + 1; else if (!String(k).startsWith('estacion:')) otras.push(k); else porRed['?'] = (porRed['?'] || 0) + 1;
   }
-  return [...otras, ...Object.entries(porRed).map(([r, n]) => `estacion:${r}×${n}`)];
+  return [...otras, ...Object.entries(porRed).map(([r, n]) => r.startsWith('torre:') ? `${r}×${n}` : `estacion:${r}×${n}`)];
 }
 
 /** La corrida entera, con todo inyectable (los tests la usan sin red). */

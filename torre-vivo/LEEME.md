@@ -1,0 +1,51 @@
+# Torre en vivo · USO INTERNO
+
+Pedido del maker por el canal (`2026-12-22_1921`, `_1924` y `_1937`). Ningún dato de la torre de flujo depende de una bajada humana. El resumen de 30 min y el crudo de 10-20 Hz viajan solos al CAN. Un robot vigila las fallas y avisa.
+
+La arquitectura, los números de volumen y costo, los umbrales con sus citas y la tabla falla × detección están en hn-cortex, en `docs/can/torre/TORRE-EN-VIVO.md`.
+
+**Nada de esto está desplegado.** No hay workflow nuevo. El receptor es una función que hay que poner en hn-agro, y el robot corre dentro del robot de avisos (#36). Las dos cosas las decide el maker.
+
+## Qué hay
+
+| Archivo | Qué hace |
+|---|---|
+| `lib/formato.mjs` | El formato abierto, sin marca. Resumen CSV con columnas al estilo AmeriFlux. Crudo `CSV.gz`. Los dos llevan cabecera `filas=`, que detecta los archivos cortados. El crudo además tiene que **cubrir la hora**: al menos el 99 % de las muestras esperadas (hz × 3600 s) válidas, con tiempos monótonos dentro de la hora y valores numéricos en rango; si no, entra como **parcial** y sigue faltando. El nombre original se valida con una lista blanca (`nombreOriginalSeguro`). |
+| `adaptadores/index.mjs` | Pasan cualquier formato al abierto, con un mapeo por torre: el ASCII de 4 encabezados y el CSV simple. Nunca se exige marca. |
+| `lib/credenciales.mjs` | La credencial por torre. Se guarda el `sha256` del token en `TORRE_<ID>_TOKEN_SHA256`. El token de otra torre da 403. El token se genera con `node torre-vivo/lib/credenciales.mjs nueva <id>` (32 bytes al azar); el receptor rechaza un token débil. |
+| `lib/receptor.mjs` | El receptor sin transporte. Hace el checksum y es idempotente: un duplicado da 200, otro contenido da 409, un roto da 422 (se reenvía) y un crudo que no cubre la hora da 202 «parcial». Las claves de R2 se arman sólo con partes controladas (torre, tipo, sello, sha): el nombre que manda la torre nunca entra en una clave. Lleva el inventario y los pendientes. Recibe el latido con la deriva del reloj. Para el crudo grande da una URL firmada a R2, y `/confirmar` controla el tamaño real. |
+| `receptor-netlify.mjs` | El envoltorio como función de Netlify. **No está desplegado.** |
+| `lib/almacen.mjs` | Usa el firmado SigV4 del repo (`sipan-alto-valle/lib/almacen.mjs`) y le suma la URL prefirmada, probada con el ejemplo de AWS. |
+| `lib/inventario.mjs` | Lo que tendría que haber contra lo que hay. Lo que la torre no tiene queda como «sin dato»; un crudo parcial sigue faltando. Los pendientes van desde el último punto confirmado completo (o el alta) hasta ahora, **paginados** (`limite`, `siguiente`); con el tope operativo de días (`TORRES_PENDIENTES_DIAS_MAX`, 62) la respuesta dice `hay_mas` y nunca `faltan: []` si no miró todo. |
+| `lib/qc.mjs` | El QC de cada media hora: lluvia, señal, viento de atrás, noche sin turbulencia (u*), estacionariedad, rango, y el cierre del balance por día. |
+| `lib/fallas.mjs` | El robot de fallas. Primero separa comunicación de físico. Después clasifica en urgente, visita o comunicación. Si faltan las columnas que evalúan una falla, queda «no evaluada» (ni se abre ni se cierra) y el resumen lo dice. |
+| `lib/avisos.mjs` | La interfaz con el robot de avisos (#36): incidentes externos ya diagnosticados y las líneas del resumen diario. |
+| `lib/incidentes.mjs` | Una máquina mínima con las reglas de #36, sólo para el simulador. |
+| `robot-torres.mjs` | La ronda de cada 30 min. Lee R2, corre el QC y el robot, y devuelve los incidentes para #36. «La torre habló» sólo con mediciones válidas; «datos buenos ayer» sólo si el día es ayer. |
+| `simulador/` | Dos torres «en vivo», la sana y la enferma, con semihorarios reales de AR-CCa o una serie sintética. También mide el volumen (`volumen.mjs`). |
+| `sql/torre_semihorario_PROPUESTA.sql` | Una tabla opcional para consultar desde la base. **Sin aplicar.** |
+
+## Tests
+
+Sin red y sin Chrome:
+
+```
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3.test.mjs (bloqueantes de la revisión n3 de Codex)
+node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
+```
+
+Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
+
+```
+node torre-vivo/simulador/simular.mjs --ameriflux <AMF_AR-CCa_FLUXNET_FLUXMET_HH_2012-2020_v1.3_r1.csv> --desde 2018-12-01T03:00:00Z --dias 120
+```
+
+## Variables del receptor
+
+Son secretos de la función; nunca se imprimen:
+- `TORRES_R2_CUENTA`, `TORRES_R2_ACCESS_KEY_ID`, `TORRES_R2_SECRET_ACCESS_KEY` y `TORRES_R2_DEPOSITO`. El depósito es **privado**.
+- `TORRE_<ID>_TOKEN_SHA256`, una por torre.
+- `TORRES_CONFIG`, una variable sin secretos. Lleva el alta (obligatoria: los pendientes arrancan ahí), la fecha de la visita, el formato, el mapeo, el huso, el sector de atrás y, opcional, `crudoHz` (si viene, el crudo tiene que coincidir). `crudoSegundos` existe sólo para el simulador.
+- `TORRES_PENDIENTES_DIAS_MAX`, opcional: días listados por tipo en cada pedido de pendientes (62 por defecto).
+
+Los ids reales de las torres no van al repo.
