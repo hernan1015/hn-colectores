@@ -12,7 +12,8 @@
 //   node robot-avisos/robot-avisos.mjs cadena --estado <dir> → ¿se relanza? (freno tras FRENO_CADENA corridas en rojo, confirmado
 //        sólo cuando salió su mail; si falla, sigue relanzando y lo reintenta: ejecutarCadena)
 // Entorno: PARSEO_PG_URL (rol colector_estaciones), R2_* (los de la ronda), RADAR_TOKEN (lectura de hn-radar), GITHUB_TOKEN y
-// GITHUB_REPOSITORY (Actions de este repo: relanzar y cancelar), VIGIA_ESTACIONES_CLAVE, ROBOT_ORIGEN_AL_RESUMEN (si/no).
+// GITHUB_REPOSITORY (Actions de este repo: relanzar y cancelar), VIGIA_ESTACIONES_CLAVE, ROBOT_ORIGEN_AL_RESUMEN (si/no),
+// ROBOT_TRABADA_MIN / ROBOT_CANCEL_ESPERA_MIN / ROBOT_CANCEL_MAX_DIA (la cadena trabada; ver lib/fuentes.mjs configTrabada).
 // El registro de Actions es PÚBLICO: se imprimen sólo cantidades y claves de fuente (las de estación, contadas).
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +26,7 @@ import { leerMemoria, guardarMemoria, resumenMarcado, marcarResumen, claveDeCach
 import { armarResumen, tocaResumen, diaAR } from './lib/resumen.mjs';
 import { sondear } from './lib/sondas.mjs';
 import { clienteActions } from './lib/actions.mjs';
+import { configTrabada } from './lib/fuentes.mjs';
 
 export const PROCESO = 'robot_avisos';
 export const PROCESO_LATIDO_VIEJO = 'vigia_estaciones';   // doctor-latido (hn-agro) mira éste: se sigue escribiendo hasta cambiarlo
@@ -59,10 +61,10 @@ export async function leerRadar(cliente, ahoraMs) {
  * avisa UNA vez («estado perdido, reconstruyo»); con 'ilegible' además no arregla nada (el tope de intentos no se conoce).
  * `resumenYaSalio`: la marca del día en R2 (por si se perdió el estado). Cada mail lleva su `efecto`: lo que confirma al salir.
  */
-export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(), deps = {}, claves = {}, origenAlResumen = false, memoria = null, resumenYaSalio = false }) {
+export async function evaluarAhora({ lecturas, estadoPrev, ahoraMs = Date.now(), deps = {}, claves = {}, origenAlResumen = false, memoria = null, resumenYaSalio = false, trabada }) {
   const iso = new Date(ahoraMs).toISOString();
   const perdida = !!memoria && (memoria.origen === 'perdido' || memoria.origen === 'ilegible');
-  const v = await vuelta({ lecturas, estadoPrev: perdida ? null : estadoPrev, ahoraMs, deps, claves, origenAlResumen, sinArreglos: !!memoria && memoria.origen === 'ilegible' });
+  const v = await vuelta({ lecturas, estadoPrev: perdida ? null : estadoPrev, ahoraMs, deps, claves, origenAlResumen, sinArreglos: !!memoria && memoria.origen === 'ilegible', ...(trabada ? { trabada } : {}) });
   const estado = v.estado;
   if (perdida && !estado.avisoMemoria) estado.avisoMemoria = { cuando: iso, origen: memoria.origen };
   const mails = [];
@@ -201,7 +203,7 @@ async function main() {
     };
     const mem = { almacen, dir: dirEstado, clave: claveDeCache(env.R2_SECRET_ACCESS_KEY) };
     const { memoria, resumenYaSalio } = await cargarMemoria({ ...mem, ahoraMs });
-    const v = await evaluarAhora({ lecturas, estadoPrev: memoria.estado, ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si', memoria, resumenYaSalio });
+    const v = await evaluarAhora({ lecturas, estadoPrev: memoria.estado, ahoraMs, deps, claves, origenAlResumen: env.ROBOT_ORIGEN_AL_RESUMEN === 'si', memoria, resumenYaSalio, trabada: configTrabada(env) });
     let reg = { motivo: 'seco' }, guardado = { motivo: 'seco' };
     if (!seco) {
       guardado = await guardarMemoria(mem, v.estadoSiNoSale, ahoraMs);     // lo que vale si NO sale ningún mail

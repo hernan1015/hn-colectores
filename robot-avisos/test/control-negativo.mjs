@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const COPIAR = ['robot-avisos', 'vigia-estaciones', 'estaciones-privadas', 'granizo-archivo', 'vigia', 'lib', 'estaciones-parseo', 'sipan-alto-valle'];
-const T = 'robot-avisos/test/robot.test.mjs';
+const T = 'robot-avisos/test/robot.test.mjs', T2 = 'robot-avisos/test/trabada.test.mjs';
 const RB = 'robot-avisos/lib/robot.mjs', D = 'robot-avisos/lib/diagnostico.mjs', F = 'robot-avisos/lib/fuentes.mjs', RS = 'robot-avisos/lib/resumen.mjs';
 const S = 'robot-avisos/lib/sondas.mjs', M = 'robot-avisos/robot-avisos.mjs', ME = 'robot-avisos/lib/memoria.mjs';
 
@@ -24,14 +24,14 @@ const MUTANTES = [
   ['sonda caída · origenAlResumen silencia también lo desconocido', RB, "origenAlResumen && i.causa === 'origen';", "origenAlResumen && (i.causa === 'origen' || i.causa === 'desconocida');"],
   ['sonda 403 · relanza igual (insiste con la fuente que frena)', D, 'const nosFrena = sinConsulta && (o.http === 403 || o.http === 429);', 'const nosFrena = false;'],
   ['arreglo · no relanza', D, "if (!queHacer) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs });", ''],
-  ['arreglo · no cancela la trabada', D, "acciones.push({ tipo: 'cancelar', run: enCurso.id });", ''],
+  ['arreglo · no cancela la trabada', D, "acciones.push({ tipo: 'cancelar', run: enCurso.id, workflow: fuente.workflow });", ''],
   ['arreglo · no levanta el freno', D, "if (o.estado === 'ok') acciones.push({ tipo: 'levantar-marca' });", ''],
   ['arreglo · no relanza el parseo', D, "acciones.push({ tipo: 'parseo', horas });", ''],
   ['relleno · no pide el relleno', D, "acciones.push({ tipo: 'rellenar', workflow: fuente.workflow, inputs: { ...fuente.relleno, desde } });", ''],
   ['relleno · el METAR sin modo relleno', F, ", relleno: { modo: 'relleno' } }", ' }'],
-  ['mail · repite en cada vuelta', RB, 'if (!i.avisado && !i.esperando', 'if (!i.esperando'],
-  ['mail · no espera la verificación del arreglo', RB, 'if (!i.avisado && !i.esperando', 'if (!i.avisado'],
-  ['mail · espera para siempre (nunca avisa tras el arreglo)', RB, ' && !(p && p.esperando);', ';'],
+  ['mail · repite en cada vuelta', RB, 'if (((!i.avisado && !i.esperando', 'if (((!i.esperando'],
+  ['mail · no espera la verificación del arreglo', RB, 'if (((!i.avisado && !i.esperando', 'if (((!i.avisado'],
+  ['mail · espera para siempre (nunca avisa tras el arreglo)', RB, ' && !(p && p.esperando) && !i.urgente;', ' && !i.urgente;'],
   ['mail · sin «resuelto»', RB, 'if (p.avisado) pendientes[clave] =', 'if (false) pendientes[clave] ='],
   ['mail · la lectura avisa en la 1.ª vuelta', RB, " && !(c.tipo === 'lectura' && !p)", ''],
   ['mail · origenAlResumen no silencia', RB, "const silencioOrigen = origenAlResumen && i.causa === 'origen';", 'const silencioOrigen = false;'],
@@ -74,6 +74,31 @@ const MUTANTES = [
   ['caché · sin clave escribe igual', ME, 'if (dir && clave) { try {', 'if (dir) { try {'],
   ['caché · acepta una copia en claro (plantada)', ME, 'JSON.parse(descifrar(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), \'utf8\'), clave))', 'JSON.parse(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), \'utf8\'))'],
 
+  // [fix/robot-trabada] la cadena viva sin marca _rondas/ está trabada; el relanzamiento en cola no es un arreglo
+  ['trabada · sólo el tope (no mira la marca: el código viejo)', D, 'const sinMarca = enCurso &&', 'const sinMarca = false && enCurso &&'],
+  ['trabada · no lee la marca de ronda', D, 'if (almacen && fuente.marcaRonda) hechos.ultimaRondaMs', 'if (false) hechos.ultimaRondaMs'],
+  ['trabada · umbral sin margen (corta con marca fresca)', D, 'ahoraMs - hechos.ultimaRondaMs > trabadaMin * MIN', 'ahoraMs - hechos.ultimaRondaMs > 0'],
+  ['trabada · corta con R2 ilegible', D, 'fuente.marcaRonda && hechos.ultimaRondaMs !== undefined', 'fuente.marcaRonda'],
+  ['trabada · corta una recién arrancada', D, '&& viva > trabadaMin && (', '&& ('],
+  ['trabada · cada red lee de nuevo (sin caché de la vuelta)', D, 'if (!cache) return f();', 'return f();'],
+  ['cancelar · sin force-cancel', D, 'await actions.forzarCancelacion(run);', ''],
+  ['cancelar · no espera los N min antes del force', D, 'Math.max(1, Math.ceil(ctx.cfg.esperaMin * 60e3 / SONDEO_MS))', '1'],
+  ['cancelar · no mira de qué workflow es', D, 'if (!c || c.workflow !== workflow)', 'if (!c)'],
+  ['cancelar · sin freno por día', D, "if (hechas.length >= ctx.cfg.maxDia) return { ok: false, error: 'freno' };", ''],
+  ['cancelar · el freno no olvida las de más de 24 h', D, '.filter((x) => Date.parse(x) >= limite)', '.filter(() => true)'],
+  ['relanzar · relanza aunque la trabada siga viva', D, "if (!c || !c.ok) return { ok: false, error: 'trabada-sigue' };", ''],
+  ['relanzar · en cola cuenta como arrancada', D, 'encolada: !corre };', 'encolada: false };'],
+  ['relanzar · manda otra aunque ya haya una en cola', D, 'if (!otras.length) { await actions.relanzar(', 'if (true) { await actions.relanzar('],
+  ['verificar · no verifica (da por arreglado)', RB, 'if (p && p.verificar) {', 'if (false) {'],
+  ['verificar · la cola cuenta como corriendo', D, "const corre = otras.find((c) => c.status === 'in_progress');\n  const desde", 'const corre = otras[0];\n  const desde'],
+  ['verificar · no exige la marca de ronda', D, 'if (v.marca && hechos.ultimaRondaMs !== undefined) {', 'if (false) {'],
+  ['verificar · la colgada viva no cuenta', D, 'if (v.trabada != null && cs.some(', 'if (false && cs.some('],
+  ['arreglado · cuenta el relanzamiento en cola', RB, "a.ok && !a.encolada && a.tipo !== 'cancelar'", 'a.ok'],
+  ['urgente · espera en silencio igual', RB, '&& !(p && p.esperando) && !i.urgente;', '&& !(p && p.esperando);'],
+  ['urgente · sin URGENTE en el asunto de varios', RB, 'avisos.length === 1 ? asunto0 : urg + asunto0', 'asunto0'],
+  ['espera extra · no espera la ronda verificada', RB, '{ i.esperando = true; i.esperaExtra = true; }', '{ i.esperaExtra = true; }'],
+  ['config · sin piso de 65 min', F, 'Math.max(min, x)', 'x'],
+
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
 ];
 
@@ -83,7 +108,7 @@ function copia() {
   for (const rel of COPIAR) fs.cpSync(path.join(RAIZ, rel), path.join(d, rel), { recursive: true, filter: (s) => !s.includes('node_modules') });
   return d;
 }
-const correr = (d) => spawnSync(process.execPath, ['--test', T], { cwd: d, encoding: 'utf8', timeout: 300000 }).status !== 0;
+const correr = (d) => spawnSync(process.execPath, ['--test', T, T2], { cwd: d, encoding: 'utf8', timeout: 300000 }).status !== 0;
 
 const limpia = copia();
 const rojaBase = correr(limpia);

@@ -81,6 +81,35 @@ Cada corrida real se relanza al terminar (`always()`).
 
 **Qué NO dispara mail:** una estación sola callada (la Davis), una caída de estaciones, los huecos sueltos del granizo y un incidente que el robot arregló solo. Todo eso va al resumen.
 
+## Cadena trabada (fix/robot-trabada, pedido de local 2026-12-22_2038)
+
+**Qué pasó el 22/12.** La corrida de `estaciones-privadas` del 19:01Z llevaba 4,5 h «viva» (`in_progress`), sin rondas desde las 21:11Z y lejos de su timeout (350 min). El robot sólo cortaba una corrida con más de `topeMin` (360 min) en curso: la vio «corriendo» y no la tocó. Local la canceló a mano.
+
+**Cuándo está trabada.** La ronda deja `estaciones-internas/_rondas/<AAAA-MM-DDTHH>.json` al **empezar** cada ronda horaria (:11). La cadena está trabada si:
+- está `in_progress` hace más de `ROBOT_TRABADA_MIN` (70 por defecto: 1 h + 10 min de margen; nunca menos de 65), **y**
+- la última marca (su `empezo`; si no se lee, la hora de la clave + 11 min) tiene más de `ROBOT_TRABADA_MIN`, o no hay ninguna en dos días.
+
+Sin poder leer R2 no se decide por las marcas: queda sólo el `topeMin` de siempre. Una corrida que sí deja marcas nunca se corta.
+
+**Cómo cancela** (`lib/diagnostico.mjs`, `cancelarTrabada`):
+1. relee la corrida **por id** y la toca sólo si es de **ese** workflow y sigue viva;
+2. freno: no más de `ROBOT_CANCEL_MAX_DIA` (3) cancelaciones por workflow en 24 h, contadas en la memoria (`cancelaciones`). Pasado el tope no cancela y avisa URGENTE;
+3. `cancel`; si en `ROBOT_CANCEL_ESPERA_MIN` (3) min no terminó, `force-cancel`, y 2 min más;
+4. si ni así terminó, **no relanza** (quedaría en cola detrás de ella) y avisa URGENTE en esa misma vuelta.
+
+Las 7 redes de la ronda comparten la misma lectura de corridas y de marcas: se cancela y se relanza **una** vez.
+
+**Cómo relanza** (`relanzarYVer`). Si ya hay otra corrida viva o en cola del workflow (el cron de respaldo, o el «Relanzar la cadena» que la cancelada larga sola con `always()`), no manda otra: sigue ésa. Si no hay ninguna, manda el `workflow_dispatch`. En los dos casos anota si la que queda **arrancó** (`in_progress`) o quedó **en cola** (`encolada`).
+
+**Cómo verifica** (`verificarArreglo`, en la vuelta siguiente). Hace falta que la trabada ya no esté viva, que la nueva esté `in_progress` (una Action corta puede haber corrido y terminado) y, para la ronda, una marca de ronda posterior al relanzamiento, o una de menos de `ROBOT_TRABADA_MIN`.
+- Si pasa: queda «verificado». Si el dato todavía no llegó a la base (la ronda tarda ~45 min más el parseo), el robot espera **una** vuelta más.
+- Si no pasa: **URGENTE**, con el motivo («sigue EN COLA», «la trabada SIGUE VIVA», «no dejó marca»). El aviso sale aunque el incidente ya se hubiera avisado, una vez por motivo.
+- Un relanzamiento que quedó en cola, o una cancelación sola, **no cuenta** como «arreglado solo» en el resumen.
+
+**Permiso.** `cancel` y `force-cancel` piden el mismo `actions: write` que el workflow instalado ya tiene: no hace falta ningún permiso nuevo. Las tres variables son opcionales. Para cambiarlas desde el repo, el `.yml.txt` las pasa al paso «Evaluar»: hay que reinstalarlo. Sin eso valen los valores por defecto.
+
+**Lo público.** En el registro de Actions salen sólo cantidades y los nombres de las acciones (`cancelar`, `relanzar:en-cola`, `verificar:falló`). El id de la corrida queda en la memoria privada (R2).
+
 ## Fuentes que no se pueden rellenar
 
 El granizo (SATCHI da sólo el último scan), WeatherLink, Weathercloud, Mendoza, EEAOC, San Luis y BCP dan sólo la foto del momento. SIGA se puede rellenar en parte: sólo el mismo día UTC. El detalle está en `lib/fuentes.mjs` y en el plan, §3.
@@ -94,7 +123,8 @@ El granizo (SATCHI da sólo el último scan), WeatherLink, Weathercloud, Mendoza
 - `sql/robot-avisos_PROPUESTA.sql`: suma `robot_avisos` a la política de `registro_procesos`. **Sin aplicar.**
 - Tests:
   - `test/robot.test.mjs`: 36, sin red; lo corre el workflow;
-  - `test/control-negativo.mjs`: 51 mutantes, cada uno tiene que dar rojo.
+  - `test/trabada.test.mjs`: 12, la cadena trabada (el caso del 22/12), sin red;
+  - `test/control-negativo.mjs`: 74 mutantes (23 de la cadena trabada), cada uno tiene que dar rojo.
 
 ## Secretos y variables
 
@@ -108,7 +138,8 @@ No hay secretos nuevos. Usa:
 Variables:
 - `ROBOT_AVISOS_ON = no` lo apaga;
 - `ROBOT_ORIGEN_AL_RESUMEN = si` hace que los incidentes de origen no manden mail;
-- `VIGIA_ESTACIONES_CLAVE`, la de siempre.
+- `VIGIA_ESTACIONES_CLAVE`, la de siempre;
+- `ROBOT_TRABADA_MIN` (70), `ROBOT_CANCEL_ESPERA_MIN` (3), `ROBOT_CANCEL_MAX_DIA` (3): la cadena trabada (ver arriba).
 
 ## Observaciones pendientes (revisión n3 de Codex)
 

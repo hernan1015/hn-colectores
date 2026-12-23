@@ -11,8 +11,8 @@
 //     y el aviso sale igual (revisión n3, bloqueante 1).
 //   · Los arreglos tienen tope: MAX_INTENTOS por incidente, y re-diagnóstico de los ya avisados cada REDIAG_H.
 // Todo inyectado (lecturas, sondas, Actions, R2, reloj): los tests la corren sin red.
-import { FUENTES, UMBRAL_MIN_H } from './fuentes.mjs';
-import { juntarHechos, diagnosticar, ejecutar, TEXTO_ACCION } from './diagnostico.mjs';
+import { FUENTES, UMBRAL_MIN_H, TRABADA } from './fuentes.mjs';
+import { juntarHechos, diagnosticar, ejecutar, TEXTO_ACCION, contextoArreglos, verificarArreglo } from './diagnostico.mjs';
 import { leerNombre } from '../../granizo-archivo/lib/barrido.mjs';
 
 export const MAX_INTENTOS = 2;
@@ -103,8 +103,13 @@ const CAUSA = { origen: 'de ORIGEN (la fuente no tiene dato)', nuestra: 'NUESTRA
  * UNA VUELTA. deps = { sondear(id), actions, almacen, repoVisible } (cualquiera puede faltar: esa parte no se mira / no se hace).
  * → { estadoSiNoSale, estadoSiSale, avisos: [inc], resueltos: [inc], eventos: [{ clave, evento, causa, acciones }] }
  */
-export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves = {}, origenAlResumen = false, sinArreglos = false }) {
+export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves = {}, origenAlResumen = false, sinArreglos = false, trabada = TRABADA }) {
   const prev = estadoPrev && estadoPrev.v === 2 ? estadoPrev : { v: 2, incidentes: {}, historial: [], resumenes: {} };
+  // [fix/robot-trabada] el contexto de arreglos de la vuelta: una sola cancelación / un solo relanzamiento por corrida aunque lo
+  // pidan las 7 redes de la ronda, y el freno de cancelaciones por workflow (24 h, en la memoria). El sondeo del cancel espera
+  // con deps.dormir (los tests lo inyectan en el Actions falso).
+  const ctx = contextoArreglos({ cancelaciones: prev.cancelaciones, ahoraMs, cfg: trabada,
+    dormir: deps.dormir || (deps.actions && deps.actions.dormir) || undefined });
   // «resuelto» PENDIENTE de aviso (revisión n3, bloqueante 2): un incidente avisado que se cerró queda acá hasta que el
   // «resuelto» salga de verdad (lo borra aplicarEfecto, en robot-avisos.mjs mandar). Si el envío falla, sigue acá.
   const pendientes = {};
@@ -121,28 +126,53 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     const fuente = c.fuente;
     const toca = !p || p.esperando || ahoraMs - Date.parse(p.ultimoDiag || p.desde) >= REDIAG_H * H;
     let hizo = [];
+    let verif = null;
     if (fuente && toca && (c.tipo === 'fuente' || c.tipo === 'lectura')) {
-      const hechos = await juntarHechos(fuente, { ahoraMs, ...deps, sondear: c.tipo === 'fuente' ? deps.sondear : null });
-      const d = c.tipo === 'fuente' ? diagnosticar(fuente, hechos, { nuestroMs: c.nuestroMs, ahoraMs })
+      const hechos = await juntarHechos(fuente, { ahoraMs, ...deps, sondear: c.tipo === 'fuente' ? deps.sondear : null, cache: ctx.lecturas });
+      // [fix/robot-trabada] la vuelta siguiente a un relanzamiento: ¿la corrida nueva corre (no en cola) y dejó marca?
+      if (p && p.verificar) {
+        verif = verificarArreglo(p.verificar, hechos, { ahoraMs, trabadaMin: ctx.cfg.trabadaMin });
+        if (verif.ok !== null) { i.verificar = null; i.verificado = verif.ok; }
+        if (verif.ok === false) i.urgente = verif.motivo;
+        else if (verif.ok) i.urgente = null;
+      }
+      const d = c.tipo === 'fuente' ? diagnosticar(fuente, hechos, { nuestroMs: c.nuestroMs, ahoraMs, trabadaMin: ctx.cfg.trabadaMin })
         : { causa: 'lectura', hallazgos: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? [`El RADAR_TOKEN ${hechos.token === 'vencido' ? 'está vencido o revocado' : 'no tiene permiso sobre hn-radar'}.`] : ['No se pudo leer hn-radar (¿la API de GitHub?).'],
           acciones: [], queHacer: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? 'renovar el secreto RADAR_TOKEN de hn-colectores (Settings → Secrets → Actions)' : null };
       i.causa = d.causa; i.hallazgos = d.hallazgos; i.queHacer = d.queHacer; i.ultimoDiag = iso;
       i.rellena = fuente.rellena; i.comoRellena = fuente.comoRellena;
+      if (verif) i.hallazgos.unshift(verif.ok ? `Verifiqué el relanzamiento: ${verif.motivo}.` : verif.ok === false ? `El relanzamiento NO arregló: ${verif.motivo}.` : `No pude verificar el relanzamiento: ${verif.motivo}.`);
       if (d.acciones.length && sinArreglos) i.hallazgos.push('No arreglé nada: no pude leer mi memoria y no sé cuántos intentos van.');
       else if (d.acciones.length && i.intentos < MAX_INTENTOS && deps.actions) {
-        hizo = await ejecutar(d.acciones, { actions: deps.actions, almacen: deps.almacen, fuente, ahoraMs });
+        hizo = await ejecutar(d.acciones, { actions: deps.actions, almacen: deps.almacen, fuente, ahoraMs, ctx });
         i.intentos++;
         i.acciones.push(...hizo.map((a) => ({ ...a, cuando: iso })));
+        const rel = hizo.find((a) => a.tipo === 'relanzar' && a.ok);
+        if (rel) i.verificar = { workflow: fuente.workflow, desde: iso, run: rel.run ?? null, trabada: (d.acciones.find((a) => a.tipo === 'cancelar') || {}).run ?? null, marca: !!fuente.marcaRonda };
+        const can = hizo.find((a) => a.tipo === 'cancelar' && !a.ok);
+        if (can) i.urgente = can.error === 'freno'
+          ? `freno: ya cancelé ${ctx.cfg.maxDia} corrida(s) de ${fuente.workflow} en 24 h; no cancelo más y la cadena sigue trabada`
+          : can.error === 'otro-workflow' ? `la corrida a cancelar no es de ${fuente.workflow}: no la toqué`
+            : `no pude cancelar la corrida trabada de ${fuente.workflow} (${can.error}${can.forzada ? ', ni con force-cancel' : ''}); no relancé para no dejarla en cola detrás`;
       } else if (d.acciones.length && !deps.actions) i.hallazgos.push('El robot no tiene permiso de Actions para arreglarlo.');
+      if (i.urgente && !i.hallazgos.some((h) => h.includes(i.urgente))) i.hallazgos.push(`URGENTE: ${i.urgente}.`);
     } else if (!p) {
       i.causa = c.tipo === 'lectura' ? 'lectura' : c.tipo === 'estacion' ? 'estacion' : 'desconocida';
       i.hallazgos = c.detalle ? [`Error: ${c.detalle}.`] : c.tipo === 'estacion' ? ['El resto de la red llega: es esta estación o su fuente.'] : [];
     }
-    i.esperando = hizo.some((a) => a.ok) && !i.avisado && !(p && p.esperando);   // se espera UNA vuelta, no dos seguidas
+    i.esperando = hizo.some((a) => a.ok) && !i.avisado && !(p && p.esperando) && !i.urgente;   // se espera UNA vuelta, no dos seguidas
+    // [fix/robot-trabada] verificado (la corrida nueva corre y la ronda dejó marca) pero el dato todavía no llegó a la base
+    // (ronda ~45 min + parseo): UNA espera más, una sola vez por incidente.
+    if (verif && verif.ok && fuente && fuente.marcaRonda && !i.avisado && !p.esperaExtra && !i.esperando) { i.esperando = true; i.esperaExtra = true; }
     // ¿mail ahora? Nunca dos veces; no mientras se espera la verificación de un arreglo; la lectura recién en la 2.ª vuelta.
+    // Lo URGENTE (el relanzamiento no arrancó, no se pudo cancelar, el freno de cancelaciones) sale aunque ya se haya avisado,
+    // una vez por motivo.
     const silencioOrigen = origenAlResumen && i.causa === 'origen';
-    if (!i.avisado && !i.esperando && !silencioOrigen && !(c.tipo === 'lectura' && !p)) avisos.push({ clave: c.clave, ...i });
-    if (!p || hizo.length) eventos.push({ clave: c.clave, evento: p ? 'arreglo' : 'abre', causa: i.causa, acciones: hizo.map((a) => a.tipo + (a.ok ? '' : ':falló')) });
+    if (i.urgente) i.titulo = 'URGENTE · ' + i.titulo;
+    const urgenteNuevo = !!i.urgente && i.urgenteAvisado !== i.urgente;
+    if (((!i.avisado && !i.esperando && !silencioOrigen) || urgenteNuevo) && !(c.tipo === 'lectura' && !p)) avisos.push({ clave: c.clave, ...i });
+    if (!p || hizo.length || verif) eventos.push({ clave: c.clave, evento: p ? (hizo.length ? 'arreglo' : 'verifica') : 'abre', causa: i.causa,
+      acciones: [...(verif && verif.ok !== null ? ['verificar' + (verif.ok ? '' : ':falló')] : []), ...hizo.map((a) => a.tipo + (a.ok ? (a.encolada ? ':en-cola' : '') : ':falló'))] });
     inc[c.clave] = i;
   }
 
@@ -150,7 +180,9 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   for (const [clave, p] of Object.entries(prev.incidentes)) {
     if (inc[clave]) continue;
     if (!posibles.has(clave)) { inc[clave] = p; continue; }        // esta vuelta no la pudo mirar: queda como estaba
-    const arreglado = (p.acciones || []).some((a) => a.ok);
+    // [fix/robot-trabada] un relanzamiento que quedó EN COLA no es un arreglo, ni una cancelación sola: cuenta lo verificado
+    // o lo que arrancó de verdad. Lo URGENTE sin verificar tampoco.
+    const arreglado = p.verificado === true || (!p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar'));
     const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo) };
     historial.push(h);
     if (p.avisado) pendientes[clave] = { nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa };
@@ -162,6 +194,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   const estado = { v: 2, incidentes: inc, historial: hist, resumenes: prev.resumenes || {}, pendientes };
   if (prev.avisoMemoria) estado.avisoMemoria = prev.avisoMemoria;
   if (prev.freno) estado.freno = prev.freno;          // el freno de la cadena (lo maneja `cadena`): la vuelta no lo toca
+  if (Object.keys(ctx.cancelaciones).length) estado.cancelaciones = ctx.cancelaciones;   // [fix/robot-trabada] el freno de cancelaciones
   return { estado, estadoSiNoSale: estado, avisos, resueltos, eventos };
 }
 
@@ -171,7 +204,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
  */
 export function aplicarEfecto(estado, efecto = {}, iso) {
   const e = { ...estado, incidentes: { ...(estado.incidentes || {}) }, pendientes: { ...(estado.pendientes || {}) }, resumenes: { ...(estado.resumenes || {}) } };
-  for (const k of efecto.avisados || []) if (e.incidentes[k]) e.incidentes[k] = { ...e.incidentes[k], avisado: iso };
+  for (const k of efecto.avisados || []) if (e.incidentes[k]) e.incidentes[k] = { ...e.incidentes[k], avisado: iso, ...(e.incidentes[k].urgente ? { urgenteAvisado: e.incidentes[k].urgente } : {}) };
   for (const k of efecto.resueltos || []) delete e.pendientes[k];
   if (efecto.resumen) {
     const corte = new Date(Date.parse(iso) - 7 * 24 * H - 3 * H).toISOString().slice(0, 10);
@@ -189,17 +222,23 @@ export function mailInmediato({ avisos, resueltos, ahoraMs, avisoMemoria = null 
     '  Los incidentes abiertos se vuelven a evaluar desde cero: puede llegar de nuevo un aviso ya mandado. QUÉ HAY QUE HACER: nada; si se repite, mirar R2 (robot-avisos/estado.json).', '');
   for (const a of avisos) {
     p.push('⚠ ' + a.titulo, `  Desde: ${fmtAR(Date.parse(a.desde))} ART · causa: ${CAUSA[a.causa] || a.causa}`);
-    p.push('  QUÉ HAY QUE HACER: ' + (a.queHacer || (a.causa === 'origen' ? 'nada: es de la fuente; se sigue vigilando y llega «resuelto» cuando vuelva' : 'nada por ahora; se sigue vigilando')));
+    if (a.urgente) p.push('  ‼ URGENTE: ' + a.urgente);
+    p.push('  QUÉ HAY QUE HACER: ' + (a.queHacer || (a.urgente ? 'mirar Actions → ' + ((a.verificar && a.verificar.workflow) || 'la Action de la fuente') + ': cancelar a mano la corrida colgada y relanzar' : null)
+      || (a.causa === 'origen' ? 'nada: es de la fuente; se sigue vigilando y llega «resuelto» cuando vuelva' : 'nada por ahora; se sigue vigilando')));
     if (a.hallazgos && a.hallazgos.length) p.push('  Qué encontré:', ...a.hallazgos.map((h) => '   · ' + h));
-    p.push('  Qué hice: ' + (a.acciones && a.acciones.length ? a.acciones.map((x) => (TEXTO_ACCION[x.tipo] || x.tipo) + (x.ok ? '' : ' (FALLÓ)')).join('; ') : 'nada (no había nada que arreglar desde acá)'));
+    const detalle = (x) => !x.ok ? ' (FALLÓ)' : (x.forzada ? ' (con force-cancel)' : '') + (x.tipo === 'relanzar' && x.mandada === false ? ' (ya había una en cola: sigo ésa)' : '')
+      + (x.encolada ? ' (QUEDÓ EN COLA: no cuenta como arreglo hasta verificarla)' : '');
+    p.push('  Qué hice: ' + (a.acciones && a.acciones.length ? a.acciones.map((x) => (TEXTO_ACCION[x.tipo] || x.tipo) + detalle(x)).join('; ') : 'nada (no había nada que arreglar desde acá)'));
     if (a.comoRellena) p.push('  Relleno: ' + a.comoRellena);
     p.push('  Clave: ' + a.clave, '');
   }
   for (const r of resueltos) p.push(`✔ RESUELTO · ${r.nombre}: volvió el dato (incidente de ${fmtAR(Date.parse(r.desde))} a ${fmtAR(Date.parse(r.hasta))} ART)`, '');
   p.push(`Vuelta del ${fmtAR(ahoraMs)} ART · robot-avisos (hn-colectores, GitHub Actions). El resumen de todo va en el mail diario de las 9.`);
-  const asunto = avisos.length === 1 && !resueltos.length ? '⚠ HN AGRO: ' + avisos[0].titulo
+  const urg = avisos.some((a) => a.urgente) ? '‼ URGENTE · ' : '';
+  const asunto0 = avisos.length === 1 && !resueltos.length ? '⚠ HN AGRO: ' + avisos[0].titulo
     : avisos.length ? `⚠ HN AGRO: ${avisos.length} incidente(s)${resueltos.length ? ' y ' + resueltos.length + ' resuelto(s)' : ''}`
       : resueltos.length === 1 ? '✔ HN AGRO resuelto: ' + resueltos[0].nombre : resueltos.length ? `✔ HN AGRO: ${resueltos.length} resueltos`
         : '⚠ HN AGRO: el robot de avisos perdió su estado y lo reconstruye';
+  const asunto = avisos.length === 1 ? asunto0 : urg + asunto0;
   return { asunto: asunto.slice(0, 200), cuerpo: p.join('\n') };
 }

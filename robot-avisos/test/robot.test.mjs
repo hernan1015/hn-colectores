@@ -12,7 +12,7 @@ import { leerMemoria, guardarMemoria, leerCache, claveResumen, claveDeCache, ARC
 import { diagnosticar, msDeClaveR2 } from '../lib/diagnostico.mjs';
 import { sondear, pedidor } from '../lib/sondas.mjs';
 import { POR_ID } from '../lib/fuentes.mjs';
-import { AHORA, AHORA_RESUMEN, H, MIN, lecturas, actionsFalso, almacenFalso, sondasFalsas, terminada, enCurso, nombreBarrido } from './escenario.mjs';
+import { AHORA, AHORA_RESUMEN, H, MIN, lecturas, actionsFalso, almacenFalso, sondasFalsas, terminada, enCurso, nombreBarrido, marcaRonda } from './escenario.mjs';
 
 const TMP = fs.mkdtempSync(path.join(process.env.ROBOT_TMP || os.tmpdir(), 'robot-avisos-'));
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -91,7 +91,7 @@ test('hueco NUESTRO del METAR: relanza y RELLENA (modo relleno desde el último 
 test('R2 al día y la base no: relanza el PARSEO (no la ronda), con las horas del hueco', async () => {
   const act = actionsFalso({ corridas: { 'estaciones-privadas.yml': [enCurso(AHORA, 100)] } });
   const dia = new Date(AHORA - 3 * H).toISOString().slice(0, 10);
-  const alm = almacenFalso({ [`estaciones-internas/siga/${dia}/1711.json`]: '{}' });
+  const alm = almacenFalso({ [`estaciones-internas/siga/${dia}/1711.json`]: '{}', ...marcaRonda(AHORA - 49 * MIN) });   // la cadena viva deja su marca
   const deps = { sondear: sondasFalsas({ siga: { estado: 'ok', ultimoMs: AHORA - 15 * MIN } }), actions: act, almacen: alm };
   await correr({ lecturas: lecturas(AHORA, { siga: { ultimoDato: AHORA - 4 * H } }), deps });
   const rel = act.llamadas.filter((l) => l[0] === 'relanzar');
@@ -101,7 +101,7 @@ test('R2 al día y la base no: relanza el PARSEO (no la ronda), con las horas de
 
 test('el freno de cortes puesto y la fuente ya contesta: lo levanta (destraba)', async () => {
   const marca = { seguidos: 3, actualizado: new Date(AHORA - 5 * H).toISOString(), frenada_desde: new Date(AHORA - 20 * H).toISOString() };
-  const alm = almacenFalso({ 'estaciones-internas/mendoza/_cortes.json': JSON.stringify(marca) });
+  const alm = almacenFalso({ 'estaciones-internas/mendoza/_cortes.json': JSON.stringify(marca), ...marcaRonda(AHORA - 49 * MIN) });
   const act = actionsFalso({ corridas: { 'estaciones-privadas.yml': [enCurso(AHORA, 100)] } });
   const deps = { sondear: sondasFalsas({ mendoza: { estado: 'ok', ultimoMs: AHORA - 10 * MIN } }), actions: act, almacen: alm };
   const v = await correr({ lecturas: lecturas(AHORA, { mendoza: { ultimoDato: AHORA - 20 * H } }), deps });
@@ -116,7 +116,7 @@ test('una vuelta trabada: la cancela y relanza', async () => {
   const act = actionsFalso({ corridas: { 'granizo-archivo.yml': [enCurso(AHORA, 90)] } });
   const deps = { sondear: sondasFalsas({ granizo: { estado: 'ok', ultimoMs: AHORA - 10 * MIN } }), actions: act, almacen: almacenFalso(), repoVisible: async () => true };
   await correr({ lecturas: lecturas(AHORA, { granizo: { barridos: [{ name: nombreBarrido(AHORA - 3 * H) }] } }), deps });
-  assert.deepEqual(act.llamadas.filter((l) => l[0] !== 'corridas' && l[0] !== 'paso').map((l) => l.slice(0, 2)), [['cancelar', 22], ['relanzar', 'granizo-archivo.yml']]);
+  assert.deepEqual(act.llamadas.filter((l) => ['cancelar', 'forzar', 'relanzar'].includes(l[0])).map((l) => l.slice(0, 2)), [['cancelar', 22], ['relanzar', 'granizo-archivo.yml']]);
 });
 
 test('arreglo que no alcanza: UN mail en la vuelta siguiente, con lo que hizo, y después no repite', async () => {
