@@ -38,13 +38,20 @@ export function rotuloQc(q) {
 /** Las líneas de la sección TORRES del resumen diario: por torre, estado, QC y la lista de tareas para la visita. */
 export function lineasResumen(resultados, { qc = {} } = {}) {
   const p = ['TORRES DE FLUJO (lo urgente ya salió por mail; esto es para la próxima visita)'];
-  for (const { torre, fallas, noEvaluadas = [], ilegibles = 0 } of resultados) {
+  for (const { torre, fallas, noEvaluadas = [], ilegibles = 0, callada = false } of resultados) {
     const q = qc[torre];
     const urg = fallas.filter((f) => f.severidad === 'urgente'), vis = fallas.filter((f) => f.severidad === 'visita'), com = fallas.filter((f) => f.severidad === 'comunicacion');
-    p.push(`· ${torre}: ${urg.length ? urg.length + ' urgente(s) abierta(s)' : noEvaluadas.length ? 'sin urgencias entre lo que se pudo evaluar' : 'sin urgencias'}${com.length ? ' · comunicación cortada (se arregla sola)' : ''}` +
+    // revisión n3 v2 de Codex (#38-2): de una torre CALLADA nunca se dice «sin urgencias»: no se pudo mirar nada físico
+    const fCallada = fallas.find((f) => f.codigo === 'callada' || f.codigo === 'perdida-datos');
+    const estaCallada = callada || !!fCallada;
+    const estadoT = estaCallada
+      ? `CALLADA (${fCallada ? fCallada.severidad : '¿?'})${urg.length ? ` · ${urg.length} urgente(s) abierta(s)` : ''} · no se pudieron evaluar sus fallas físicas`
+      : urg.length ? urg.length + ' urgente(s) abierta(s)' : noEvaluadas.length ? 'sin urgencias entre lo que se pudo evaluar' : 'sin urgencias';
+    p.push(`· ${torre}: ${estadoT}${com.length && !estaCallada ? ' · comunicación cortada (se arregla sola)' : ''}` +
       (q !== undefined ? ` · ${rotuloQc(q)}` : ''));
     // revisión n3 de Codex (#37, bloqueante 3): lo que NO se pudo evaluar porque faltan sus columnas, dicho explícitamente
-    if (noEvaluadas.length) p.push(`  NO EVALUADAS (no se sabe si están bien): ${noEvaluadas.map((x) => `${x.codigo} (${x.motivo})`).join('; ')}`);
+    if (estaCallada) p.push(`  NO EVALUADAS (no se sabe si están bien): ${noEvaluadas.length || 'todas las'} fallas físicas (torre callada: sin mediciones nuevas)`);
+    else if (noEvaluadas.length) p.push(`  NO EVALUADAS (no se sabe si están bien): ${noEvaluadas.map((x) => `${x.codigo} (${x.motivo})`).join('; ')}`);
     if (ilegibles) p.push(`  ${ilegibles} archivo(s) ilegible(s) o sin mediciones en la ventana: no cuentan como dato`);
     if (vis.length) {
       p.push('  Tareas para el técnico:');

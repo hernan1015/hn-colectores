@@ -125,7 +125,7 @@ export function crearTorre({ id, token, fuente, fallas = [], crudo = { hz: 20, s
         }
         if (sinDato.length) { cuenta.sinDato += sinDato.length; await receptor({ metodo: 'POST', ruta: '/torre/v1/sin-dato', headers: cab, cuerpo: Buffer.from(JSON.stringify({ nombres: sinDato })) }, ms); }
         if (p.cuerpo.completo || !p.cuerpo.hay_mas) break;
-        query = Object.fromEntries(Object.entries(p.cuerpo.siguiente || {}).filter(([, v]) => v).map(([k, v]) => ['desde_' + k, v]));
+        query = Object.fromEntries(Object.entries(p.cuerpo.siguiente || {}).filter(([, v]) => v).map(([k, v]) => ['desde_' + k, v]));   // incluye los «terminado»
       }
     }
     for (const n of [...cola].sort()) {

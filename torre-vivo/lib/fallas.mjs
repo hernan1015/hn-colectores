@@ -97,7 +97,9 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   const abiertas = new Set(e.abiertas || []);      // lo que quedó abierto la vuelta anterior (para la histéresis)
   const fallas = [];
   const latidoMs = e.latido && e.latido.recibido ? Date.parse(e.latido.recibido) : null;
-  const ultArch = e.ultimoArchivoMs ?? (filas.length ? filas[filas.length - 1].ms : null);
+  // revisión n3 v2 de Codex (#37-1): si la ronda pasa `ultimoArchivoMs` (la última medición VÁLIDA), vale aunque sea null
+  // («nunca midió en la ventana»): NO se cae a la hora de la última fila, que puede ser un archivo con todo en -9999
+  const ultArch = Object.prototype.hasOwnProperty.call(e, 'ultimoArchivoMs') ? e.ultimoArchivoMs : (filas.length ? filas[filas.length - 1].ms : null);
   const sinArchivoH = ultArch == null ? Infinity : (ahoraMs - ultArch) / H;
   const ult = filas[filas.length - 1] || {};
 
@@ -125,7 +127,9 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
           null, [...ev, 'la batería y el gabinete estaban bien en el último dato']));
       }
     }
-    return { fallas, evaluadas: ['callada', 'perdida-datos'], noEvaluadas: [] };
+    // revisión n3 v2 de Codex (#38-2): callada, NADA físico se pudo mirar: todo va a «no evaluadas» (el resumen lo dice)
+    return { fallas, evaluadas: ['callada', 'perdida-datos'], callada: true,
+      noEvaluadas: CODIGOS.filter((c) => c !== 'callada' && c !== 'perdida-datos').map((codigo) => ({ codigo, motivo: 'torre callada: sin mediciones nuevas' })) };
   }
 
   const u2 = ultimas(filas, 2, ahoraMs), u6 = ultimas(filas, 6, ahoraMs), u24 = ultimas(filas, 24, ahoraMs);
@@ -135,8 +139,15 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   // revisión n3 de Codex, bloqueante 3: si FALTAN LAS COLUMNAS que evalúan una falla (la torre dejó de mandar el diagnóstico),
   // esa falla queda «no evaluada» (ni se abre ni se cierra) y el resumen lo dice. `sinColumnas` = código → columnas que faltan.
   const sinColumnas = new Map();
-  const hay = (fs, ...cols) => fs.some((f) => cols.some((c) => f[c] != null && Number.isFinite(f[c])));
-  const faltanCols = (codigo, fs, ...cols) => { if (!fs.length || hay(fs, ...cols)) return false; noEval.add(codigo); sinColumnas.set(codigo, cols); return true; };
+  const hay1 = (fs, c) => fs.some((f) => f[c] != null && Number.isFinite(f[c]));
+  const hay = (fs, ...cols) => cols.some((c) => hay1(fs, c));
+  // revisión n3 v2 de Codex (#37-2): una falla se evalúa sólo con TODAS las columnas que la definen
+  const faltanCols = (codigo, fs, ...cols) => {
+    if (!fs.length) return false;
+    const faltan = cols.filter((c) => !hay1(fs, c));
+    if (!faltan.length) return false;
+    noEval.add(codigo); sinColumnas.set(codigo, 'faltan las columnas ' + faltan.join(' y ')); return true;
+  };
 
   // ---- 2 · analizador de gases ----
   faltanCols('analizador-ciego', u2, 'SIGNAL_IRGA', 'DIAG_IRGA_FRAC');
@@ -171,7 +182,7 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
         'gas cero, gas patrón de CO₂, notebook', [`CO₂ de mediodía ${r1(dBase)} ppm contra su base y ${r1(dRed)} ppm contra la red (48 h)`]));
   }
   const est24 = u24.filter((f) => f.H2O != null && f.TA != null && f.RH != null && f.PA != null);
-  if (u24.length && !faltanCols('deriva-h2o', u24, 'H2O') && !hay(u24, 'TA')) faltanCols('deriva-h2o', u24, 'TA');
+  if (u24.length) faltanCols('deriva-h2o', u24, 'H2O', 'TA', 'RH', 'PA');
   if (est24.length < 24) noEval.add('deriva-h2o');
   else {
     const rel = med(est24.map((f) => (f.H2O - h2oDeEstacion(f.TA, f.RH, f.PA)) / h2oDeEstacion(f.TA, f.RH, f.PA)));
@@ -187,7 +198,7 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   faltanCols('sonico-ciego', u2, 'DESCARTES_SONIC_FRAC');
   faltanCols('sonico-descartes', u6, 'DESCARTES_SONIC_FRAC');
   if (son6 == null) noEval.add('sonico-descartes');
-  if (u6.length) faltanCols('torre-inclinada', u6, 'W_MEAN');
+  if (u6.length) faltanCols('torre-inclinada', u6, 'W_MEAN', 'WS');
   if (u2.length >= 3 && seco2 && son2 != null && son2 > u.sonicoUrgente)
     fallas.push(falla('sonico-ciego', 'urgente', 'fisico', 'anemómetro sónico sin datos válidos', 'revisar el sónico (transductores, cable)', 'sónico de repuesto o cable', [`${r1(son2 * 100)} % de muestras descartadas en 2 h sin lluvia`]));
   else if (secasS.length >= 8 && son6 != null && son6 > u.sonicoVisita)
@@ -207,7 +218,11 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   const cargaSana = cargaAhora || (base.cargaMax > 0 && ultSol && Math.max(...ultSol.filas.map((f) => f.I_CARGA ?? 0)) >= u.cargaRelativaMin * base.cargaMax);
   const proy = cargaSana ? { dias: null, minimos: proyeccionBateria(filas, u).minimos } : proyeccionBateria(filas, u);
   const diasUrgente = abiertas.has('bateria') ? u.bateriaCierreDias : u.bateriaUrgenteDias;
-  if (u24.length && faltanCols('bateria', u24, 'V_BAT')) { noEval.add('bateria-baja'); sinColumnas.set('bateria-baja', ['V_BAT']); }
+  // la batería se evalúa (y se puede CERRAR) sólo con V_BAT en el ÚLTIMO dato y datos para proyectar (3 ventanas de 24 h)
+  if (u24.length) faltanCols('bateria', u24, 'V_BAT');
+  if (!sinColumnas.has('bateria') && ult.V_BAT == null) { noEval.add('bateria'); sinColumnas.set('bateria', 'falta V_BAT en el último dato'); }
+  if (sinColumnas.has('bateria')) { noEval.add('bateria-baja'); sinColumnas.set('bateria-baja', sinColumnas.get('bateria')); }
+  if (proy.minimos.length < 3) { noEval.add('bateria'); noEval.add('bateria-baja'); }
   if ((ult.V_BAT != null && ult.V_BAT < u.bateriaUrgenteV) || (proy.dias != null && proy.dias < diasUrgente))
     fallas.push(falla('bateria', 'urgente', 'fisico', 'batería camino a apagarse', 'ir antes del apagado: batería, panel, regulador', 'batería de 12 V cargada, multímetro, regulador de repuesto',
       [`batería ${ult.V_BAT} V; mínimos diarios ${proy.minimos.map(r2).join(' → ')} V; ${proy.dias != null ? 'se apaga en ~' + r1(proy.dias) + ' días' : 'ya por debajo de ' + u.bateriaUrgenteV + ' V'}`]));
@@ -241,7 +256,7 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
 
   // ---- 6 · reloj ----
   const deriva = e.latido && e.latido.deriva_s != null && latidoMs != null && ahoraMs - latidoMs < 6 * H ? e.latido.deriva_s : ult.DERIVA_RELOJ_S;
-  if (deriva == null) { noEval.add('reloj'); noEval.add('reloj-deriva'); if (!hay(u2, 'DERIVA_RELOJ_S')) { sinColumnas.set('reloj', ['DERIVA_RELOJ_S']); sinColumnas.set('reloj-deriva', ['DERIVA_RELOJ_S']); } }
+  if (deriva == null) { noEval.add('reloj'); noEval.add('reloj-deriva'); if (!hay(u2, 'DERIVA_RELOJ_S')) { sinColumnas.set('reloj', 'falta la columna DERIVA_RELOJ_S'); sinColumnas.set('reloj-deriva', 'falta la columna DERIVA_RELOJ_S'); } }
   if (deriva != null && Math.abs(deriva) > u.relojUrgenteS)
     fallas.push(falla('reloj', 'urgente', 'fisico', 'el reloj de la torre está corrido', 'sincronizar el reloj (GPS/NTP) ya: las medias horas dejan de coincidir', 'notebook, antena GPS', [`deriva ${r1(deriva)} s`]));
   else if (deriva != null && Math.abs(deriva) > u.relojVisitaS)
@@ -252,7 +267,7 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   const ventanaOk = ventana.length === u.clavadaFilas && ventana[0].ms > ahoraMs - (u.clavadaFilas / 2 + 1) * H;
   for (const v of [...VARS_CRITICAS, ...VARS_AUX]) {
     // sin la ventana entera, o con algún hueco de esa variable, no se puede decir que está (o que dejó de estar) clavada
-    if (!ventanaOk || ventana.some((f) => f[v] == null)) { noEval.add('clavada-' + v); if (ventanaOk && !hay(ventana, v)) sinColumnas.set('clavada-' + v, [v]); }
+    if (!ventanaOk || ventana.some((f) => f[v] == null)) { noEval.add('clavada-' + v); if (ventanaOk && !hay(ventana, v)) sinColumnas.set('clavada-' + v, 'falta la columna ' + v); }
   }
   if (ventanaOk) {
     for (const v of [...VARS_CRITICAS, ...VARS_AUX]) {
@@ -308,8 +323,9 @@ export function evaluarTorre(e, u = UMBRALES_FALLAS) {
   if (escenas.length < u.sateliteEscenas) noEval.add('incoherente-satelite');
   const evaluadas = CODIGOS.filter((c) => !noEval.has(c));
   // una falla sin sus columnas NO se informa como abierta ni como cerrada: queda como estaba, y el resumen lo dice
-  const fallasEval = fallas.filter((f) => !sinColumnas.has(f.codigo));
-  return { fallas: fallasEval, evaluadas, noEvaluadas: [...sinColumnas.entries()].map(([codigo, columnas]) => ({ codigo, motivo: 'faltan las columnas ' + columnas.join(' y ') })) };
+  // una falla DETECTADA (con lo que sí vino) queda abierta; las demás sin sus columnas: ni se abren ni se cierran, y se dicen
+  const abiertasAhora = new Set(fallas.map((f) => f.codigo));
+  return { fallas, evaluadas, noEvaluadas: [...sinColumnas.entries()].filter(([c]) => !abiertasAhora.has(c)).map(([codigo, motivo]) => ({ codigo, motivo })) };
 }
 
 const conSol = (filas, ahoraMs, u) => porDia(ultimas(filas, 72, ahoraMs)).some((d) => { const dia = d.filas.filter((f) => (f.SW_IN || 0) > 50); return dia.length >= 12 && med(dia.map((f) => f.SW_IN)) > u.diaSoleadoSw; });

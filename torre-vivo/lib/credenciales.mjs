@@ -3,9 +3,10 @@
 // torre). En el receptor NO está el token: está su sha256, en una variable con nombre por torre:  TORRE_<ID>_TOKEN_SHA256
 // (ID en mayúsculas, «-» → «_»). Así, aunque se filtre el entorno del receptor, no se puede hacer pasar por una torre. Un
 // token sirve SÓLO para su torre: el de otra se rechaza.
-// ENTROPÍA MÍNIMA (revisión n3 de Codex, observación): el generador saca 32 bytes al azar (256 bits, base64url de 43
-// caracteres). El receptor, además, rechaza un token DÉBIL aunque su sha esté cargado (tokenFuerte: 32 caracteres o más,
-// al menos 12 distintos, ninguno más del 20 %, y sin tramos repetidos ni secuencias como «0123…» o «aaaa…»).
+// SÓLO TOKENS DEL GENERADOR (revisión n3 v2 de Codex, observación): el generador saca 32 bytes al azar (256 bits) y arma
+// «hnt1.<43 caracteres base64url>.<8 de verificación>», con la verificación = sha256 de la parte al azar. El receptor
+// acepta sólo tokens con ese formato y esa verificación (una frase o un token armado a mano no pasa), y además rechaza
+// la parte al azar si es evidentemente débil (repetida, escalera, pocos caracteres distintos).
 // TORRES_CONFIG (variable, sin secretos; los ids reales NO van al repo): JSON { <id>: { alta: ISO, formato, columnas,
 //   husoH, sectorAtras: [desde°, hasta°], memoriaDias, crudo: bool, crudoHz, crudoSegundos (SÓLO el simulador) } }.
 import crypto from 'node:crypto';
@@ -17,13 +18,22 @@ export const nombreVariable = (id) => `TORRE_${String(id).toUpperCase().replace(
 const hex = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 export const TOKEN_MIN = 32;
 
-/** Un token nuevo: 32 bytes al azar en base64url (43 caracteres, 256 bits). */
-export const generarToken = () => crypto.randomBytes(32).toString('base64url');
+const verificacion = (azar) => crypto.createHash('sha256').update('hn-torre-token/v1:' + azar).digest('base64url').slice(0, 8);
+/** El token a partir de 32 bytes (exportado para los tests, que necesitan tokens fijos con el formato del generador). */
+export function armarToken(bytes) {
+  const azar = Buffer.from(bytes).toString('base64url');
+  if (azar.length !== 43) throw new Error('hacen falta 32 bytes');
+  return `hnt1.${azar}.${verificacion(azar)}`;
+}
+/** Un token nuevo, del generador: 32 bytes al azar. */
+export const generarToken = () => armarToken(crypto.randomBytes(32));
 
-/** ¿El token tiene entropía suficiente? Chequeo barato y verificable (no reemplaza generarlo al azar). */
+/** ¿Es un token DEL GENERADOR (formato y verificación) con una parte al azar que no es evidentemente débil? */
 export function tokenFuerte(t) {
-  const s = String(t || '');
-  if (s.length < TOKEN_MIN || !/^[\x21-\x7e]+$/.test(s)) return false;
+  const m = /^hnt1\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{8})$/.exec(String(t || ''));
+  if (!m || verificacion(m[1]) !== m[2]) return false;
+  const s = m[1];
+  if (s.length < TOKEN_MIN) return false;
   const cuenta = new Map();
   for (const ch of s) cuenta.set(ch, (cuenta.get(ch) || 0) + 1);
   if (cuenta.size < 12) return false;

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -39,7 +39,7 @@ const MUTANTES = [
   ['formato · el nombre con «..» pasa', 'torre-vivo/lib/formato.mjs', "return !nombre.includes('..');", 'return true;', RAPIDOS],
   ['formato · el crudo que no cubre la hora cuenta como completo', 'torre-vivo/lib/formato.mjs', 'const parcial = otroHz || cobertura < COBERTURA_MIN;', 'const parcial = false;', RAPIDOS],
   ['formato · los tiempos hacia atrás cuentan', 'torre-vivo/lib/formato.mjs', 'if (!(seg > antSeg)) { atras++; continue; }', '', RAPIDOS],
-  ['fallas · sin sus columnas se da por evaluada (cierra)', 'torre-vivo/lib/fallas.mjs', 'noEval.add(codigo); sinColumnas.set(codigo, cols); return true; };', 'return false; };', RAPIDOS],
+  ['fallas · sin sus columnas se da por evaluada (cierra)', 'torre-vivo/lib/fallas.mjs', "noEval.add(codigo); sinColumnas.set(codigo, 'faltan las columnas ' + faltan.join(' y ')); return true;", 'return false;', RAPIDOS],
   ['inventario · «faltan: []» aunque no miró todo', 'torre-vivo/lib/inventario.mjs', 'if (!out.completo && !out.faltan.length) out.faltan = null;', '', RAPIDOS],
   ['inventario · el punto pasa por encima del faltante', 'torre-vivo/lib/inventario.mjs', "const nuevo = primerFaltante != null ? (tipo === 'resumen' ? primerFaltante - MEDIA : primerFaltante) : ultimoMirado;", 'const nuevo = ultimoMirado;', RAPIDOS],
   ['inventario · sin tope operativo avisado (corta callado)', 'torre-vivo/lib/inventario.mjs', 'if (faltaMirar) { out.completo = false;', 'if (false) { out.completo = false;', RAPIDOS],
@@ -48,6 +48,19 @@ const MUTANTES = [
   ['ronda · un objeto ilegible cuenta como «la torre habló»', 'torre-vivo/robot-torres.mjs', 'if (!fs) { ilegibles++; continue; }', 'if (!fs) { if (ultimoMs == null || n.ms > ultimoMs) ultimoMs = n.ms; continue; }', RAPIDOS],
   ['ronda · el último día completo sale como «ayer»', 'torre-vivo/robot-torres.mjs', 'esAyer: !!deAyer', 'esAyer: true', RAPIDOS],
   ['torre · no pide los atrasados al volver', 'torre-vivo/simulador/torre-sim.mjs', 'if (volvio || ms - est.ultimoPendientes >= H) {', 'if (false) {', SIM],
+  // revisión n3 v2 de Codex
+  ['v2 #37-1 · null explícito cae a la última fila', 'torre-vivo/lib/fallas.mjs', "Object.prototype.hasOwnProperty.call(e, 'ultimoArchivoMs') ? e.ultimoArchivoMs : (filas.length", "(e.ultimoArchivoMs ?? null) != null ? e.ultimoArchivoMs : (filas.length", RAPIDOS],
+  ['v2 #37-2 · basta UNA de las columnas', 'torre-vivo/lib/fallas.mjs', 'if (!faltan.length) return false;', 'if (faltan.length < cols.length) return false;', RAPIDOS],
+  ['v2 #37-2 · batería sin V_BAT en el último dato', 'torre-vivo/lib/fallas.mjs', "if (!sinColumnas.has('bateria') && ult.V_BAT == null)", 'if (false)', RAPIDOS],
+  ['v2 #37-2 · batería sin datos para proyectar', 'torre-vivo/lib/fallas.mjs', 'if (proy.minimos.length < 3) {', 'if (false) {', RAPIDOS],
+  ['v2 #37-3 · el tipo terminado vuelve a empezar', 'torre-vivo/lib/inventario.mjs', "if (cursor && cursor[tipo] === TERMINADO) { out.siguiente[tipo] = TERMINADO; continue; }", '', RAPIDOS],
+  ['v2 #37-3 · no marca «terminado»', 'torre-vivo/lib/inventario.mjs', '    else out.siguiente[tipo] = TERMINADO;', '', RAPIDOS],
+  ['v2 #37-4 · el múltiple se guarda entero', 'torre-vivo/lib/receptor.mjs', "if (n.tipo === 'resumen' && v.filas.length > 1) return", 'if (false) return', RAPIDOS],
+  ['v2 #37-4 · leerFilas no deduplica', 'torre-vivo/robot-torres.mjs', 'const unicas = [...porSello.values()].sort((a, b) => a.ms - b.ms);', 'const unicas = filas;', RAPIDOS],
+  ['v2 #37-5 · el log lleva el pathname', 'torre-vivo/receptor-netlify.mjs', 'rutaParaLog(url.pathname), res.status', 'url.pathname, res.status', RAPIDOS],
+  ['v2 #38-2 · callada sin no evaluadas', 'torre-vivo/lib/fallas.mjs', "noEvaluadas: CODIGOS.filter((c) => c !== 'callada' && c !== 'perdida-datos')", "noEvaluadas: [].filter((c) => c)", RAPIDOS],
+  ['v2 #38-2 · callada dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', 'const estaCallada = callada || !!fCallada;', 'const estaCallada = false;', RAPIDOS],
+  ['v2 OBS · token sin verificación', 'torre-vivo/lib/credenciales.mjs', 'if (!m || verificacion(m[1]) !== m[2]) return false;', 'if (!m) return false;', RAPIDOS],
 ];
 
 const COPIAR = ['torre-vivo', 'sipan-alto-valle/lib'];

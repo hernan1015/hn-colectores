@@ -44,8 +44,11 @@ export async function leerFilas(almacen, torre, desdeMs, hastaMs, cache = new Ma
       if (ultimoMs == null || ult > ultimoMs) ultimoMs = ult;
     }
   }
-  filas.sort((a, b) => a.ms - b.ms);
-  return { filas, ultimoMs, ilegibles };
+  // revisión n3 v2 de Codex (#37-4): una media hora que vino en dos objetos (un múltiple viejo y un individual) cuenta UNA vez
+  const porSello = new Map();
+  for (const f of filas) if (!porSello.has(f.ms) || (!conMedicion(porSello.get(f.ms)) && conMedicion(f))) porSello.set(f.ms, f);
+  const unicas = [...porSello.values()].sort((a, b) => a.ms - b.ms);
+  return { filas: unicas, ultimoMs, ilegibles };
 }
 
 /**

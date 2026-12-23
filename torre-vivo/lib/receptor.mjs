@@ -19,13 +19,14 @@
 //   POST /torre/v1/confirmar {nombre, sha256}          → como archivo
 //   GET  /torre/v1/pendientes[?limite=500][&desde_resumen=<sello>][&desde_crudo=<sello>]
 //        → { completo, hay_mas, faltan: [nombre] | null, parciales, siguiente: { resumen, crudo } (sello o null), ... }
-//        Si `hay_mas`, la torre vuelve a pedir con desde_<tipo>=siguiente.<tipo> hasta `completo`.
+//        Si `hay_mas`, la torre vuelve a pedir con desde_<tipo>=siguiente.<tipo> (TODOS los tipos, también los «terminado»)
+//        hasta `completo`: un tipo «terminado» ya no se vuelve a recorrer, así la paginación siempre termina.
 //   POST /torre/v1/sin-dato {nombres: [n]}             → la torre no tiene esos períodos (hueco real): dejan de pedirse
 //   POST /torre/v1/latido   {v_bat, cola, memoria_libre_pct} · x-hora-torre (ms)  → guarda la deriva del reloj
 // manejar() devuelve { status, cuerpo } y NUNCA tira: un error de R2 es 503 (la torre reintenta).
 import { verificar, configDe } from './credenciales.mjs';
-import { validar, leerNombre, claveDe, sha256, diaUTC, H, nombreOriginalSeguro, sello, deSello } from './formato.mjs';
-import { pendientes } from './inventario.mjs';
+import { validar, leerNombre, claveDe, sha256, diaUTC, H, nombreOriginalSeguro, sello, deSello, escribirResumen, leerResumen, nombreResumen, COLUMNAS_RESUMEN } from './formato.mjs';
+import { pendientes, TERMINADO } from './inventario.mjs';
 import { ADAPTADORES } from '../adaptadores/index.mjs';
 
 export const MAX_DIRECTO = 4 * 1024 * 1024;        // 6 MB de tope de la función, menos el ~30 % del base64 de lo binario
@@ -66,11 +67,14 @@ async function guardar({ almacen, torre, nombre, buf, shaDeclarado, formato, cfg
     return r(202, { ok: true, parcial: true, duplicado: !nuevoP, nombre: nombreCanon, cobertura: Math.floor(v.cobertura * 1000) / 1000, motivo: v.motivoParcial,
       reenviar: false, nota: 'se guardó como PARCIAL: el período sigue faltando; si la torre tiene el archivo completo, mandarlo; si no, declararlo con /sin-dato' }, ahoraMs);
   }
+  // revisión n3 v2 de Codex (#37-4): un resumen con VARIAS medias horas se guarda partido, una por sello: así el inventario
+  // ve presente cada media hora que llegó, y un individual que después se superponga es «duplicado», no una fila doble
+  if (n.tipo === 'resumen' && v.filas.length > 1) return await guardarVarias({ almacen, torre, filas: v.filas, buf, nombre, fmt, nombreCanon, ahoraMs });
   const clave = claveDe(n);
   const nuevo = await almacen.escribir(clave, bufCanon, { soloSiNoExiste: true, tipo: n.tipo === 'crudo' ? 'application/gzip' : 'text/csv' });
   if (!nuevo) {
     const previo = await almacen.leer(clave);
-    if (previo && sha256(previo) === shaC) return r(200, { ok: true, duplicado: true, nombre: nombreCanon }, ahoraMs);
+    if (previo && (sha256(previo) === shaC || (n.tipo === 'resumen' && mismaMedia(previo, v.filas[0], n)))) return r(200, { ok: true, duplicado: true, nombre: nombreCanon }, ahoraMs);
     await almacen.escribir(`torres/${torre}/conflictos/${n.tipo}/${n.sello}.${shaC.slice(0, 12)}`, bufCanon);
     return r(409, { error: 'ya hay un archivo con ese nombre y otro contenido: quedó aparte para revisar', reenviar: false }, ahoraMs);
   }
@@ -81,6 +85,42 @@ async function guardar({ almacen, torre, nombre, buf, shaDeclarado, formato, cfg
     await almacen.escribir(`torres/${torre}/original/${diaUTC(n.ms)}/${n.sello}.${sh}.json`, JSON.stringify({ nombre_original: nombre, formato: fmt, recibido: new Date(ahoraMs).toISOString() }));
   }
   return r(201, { ok: true, nombre: nombreCanon }, ahoraMs);
+}
+
+/** ¿El resumen guardado tiene la MISMA media hora (mismos valores, ±1e-4) que esta fila? (para un partido contra un individual) */
+function mismaMedia(previoBuf, fila, n) {
+  const pr = leerResumen(previoBuf, n);
+  if (!pr.ok || pr.filas.length !== 1) return false;
+  const a = pr.filas[0];
+  return COLUMNAS_RESUMEN.every((c) => {
+    if (c.startsWith('TIMESTAMP')) return a[c] === fila[c];
+    const x = a[c] ?? null, y = fila[c] ?? null;
+    if (x == null || y == null) return x === y;
+    return Math.abs(x - y) <= 1e-4 * Math.max(1, Math.abs(x));
+  });
+}
+
+/** Guarda cada media hora de un resumen múltiple en su clave (sólo si no existe). → 201 si entró alguna, 200 si todas ya estaban. */
+async function guardarVarias({ almacen, torre, filas, buf, nombre, fmt, nombreCanon, ahoraMs }) {
+  const res = { nuevos: [], duplicados: [], conflictos: [] };
+  for (const f of filas) {
+    const nm = nombreResumen(torre, f.ms), nf = leerNombre(nm);
+    const b = Buffer.from(escribirResumen(torre, [f]));
+    const clave = claveDe(nf);
+    if (await almacen.escribir(clave, b, { soloSiNoExiste: true, tipo: 'text/csv' })) { res.nuevos.push(nm); continue; }
+    const previo = await almacen.leer(clave);
+    if (previo && (sha256(previo) === sha256(b) || mismaMedia(previo, f, nf))) { res.duplicados.push(nm); continue; }
+    await almacen.escribir(`torres/${torre}/conflictos/resumen/${nf.sello}.${sha256(b).slice(0, 12)}`, b);
+    res.conflictos.push(nm);
+  }
+  if (fmt !== 'canonico' && res.nuevos.length) {
+    const n = leerNombre(nombreCanon), sh = sha256(buf).slice(0, 12);
+    await almacen.escribir(`torres/${torre}/original/${diaUTC(n.ms)}/${n.sello}.${sh}.orig`, buf);
+    await almacen.escribir(`torres/${torre}/original/${diaUTC(n.ms)}/${n.sello}.${sh}.json`, JSON.stringify({ nombre_original: nombre, formato: fmt, recibido: new Date(ahoraMs).toISOString() }));
+  }
+  const status = res.nuevos.length ? 201 : res.conflictos.length ? 409 : 200;
+  return r(status, { ok: status !== 409, nombre: nombreCanon, medias_horas: filas.length, nuevos: res.nuevos.length, duplicado: status === 200, duplicados: res.duplicados.length, conflictos: res.conflictos.length,
+    ...(status === 409 ? { error: 'esas medias horas ya estaban con otro contenido: quedaron aparte para revisar', reenviar: false } : {}) }, ahoraMs);
 }
 
 async function anotarRechazo(almacen, torre, motivo, ahoraMs, buf) {
@@ -133,10 +173,10 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
     }
     if (pedido.metodo === 'GET' && ruta === '/torre/v1/pendientes') {
       const cursor = {};
-      for (const t of ['resumen', 'crudo']) { const s = q['desde_' + t]; if (s != null && s !== '') { const ms = deSello(s); if (ms == null) return r(400, { error: `desde_${t} inválido (AAAAMMDDHHMM)` }, ahoraMs); cursor[t] = ms; } }
+      for (const t of ['resumen', 'crudo']) { const s = q['desde_' + t]; if (s === TERMINADO) { cursor[t] = TERMINADO; continue; } if (s != null && s !== '') { const ms = deSello(s); if (ms == null) return r(400, { error: `desde_${t} inválido (AAAAMMDDHHMM)` }, ahoraMs); cursor[t] = ms; } }
       const diasMax = Number(env.TORRES_PENDIENTES_DIAS_MAX) > 0 ? Number(env.TORRES_PENDIENTES_DIAS_MAX) : undefined;
       const p = await pendientes(almacen, torre, { ahoraMs, crudo: cfg.crudo, altaMs: cfg.alta ? Date.parse(cfg.alta) : null, limite: q.limite, diasMax, cursor });
-      const s = (ms) => (ms == null ? null : sello(ms));
+      const s = (ms) => (ms == null ? null : ms === TERMINADO ? TERMINADO : sello(ms));
       return r(200, { completo: p.completo, hay_mas: p.hay_mas, faltan: p.faltan, parciales: p.parciales, siguiente: { resumen: s(p.siguiente.resumen), crudo: s(p.siguiente.crudo) },
         desde: Object.fromEntries(Object.entries(p.desde).map(([k, v]) => [k, s(v)])), hasta: s(p.hasta - (p.hasta % 60000)), esperados: p.esperados, presentes: p.presentes, sin_dato: p.sinDato,
         ...(p.sinInicio ? { sin_inicio: true, error: 'la torre no tiene alta en TORRES_CONFIG ni archivos: no se sabe desde cuándo pedir' } : {}) }, ahoraMs);
