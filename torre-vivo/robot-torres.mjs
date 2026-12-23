@@ -62,7 +62,8 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
   for (const torre of lista) {
     const cfg = configDe(env, torre);
     let lat = null;
-    try { const b = await almacen.leer(`torres/${torre}/latido.json`); lat = b ? JSON.parse(b.toString()) : null; } catch { lat = null; }
+    // (v7) un ERROR al leer el latido no es «torre sin latido configurado»: no deja cerrar callada ni perdida-datos
+    try { const b = await almacen.leer(`torres/${torre}/latido.json`); lat = b ? JSON.parse(b.toString()) : null; } catch { lat = { error: 'no se pudo leer latido.json' }; }
     const { filas, ultimoMs, ilegibles } = await leerFilas(almacen, torre, ahoraMs - DIAS_VENTANA * DIA, ahoraMs, cache);
     const visita = cfg.visita || cfg.alta;
     const b = bases[torre];

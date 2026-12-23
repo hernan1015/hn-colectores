@@ -35,7 +35,9 @@ for (const [codigo, { cols, min }] of Object.entries(COBERTURA)) {
     const prev = { incidentes: { [`torre:torre-a:${codigo}`]: { clave: `torre:torre-a:${codigo}`, desde: 'x', severidad: 'urgente', primeraSeveridad: 'urgente', titulo: 't', avisado: 'x' } }, historial: [] };
     assert.ok(vueltaIncidentes(prev, externosDeTorres([{ torre: 'torre-a', ...r }]), FIN).estado.incidentes[`torre:torre-a:${codigo}`], 'sigue abierta');
     // CONTROL
-    assert.ok(evalua(serieSana(6, T0), [codigo]).evaluadas.includes(codigo), `${codigo} con la serie entera`);
+    // (v7: el pluviómetro se da por recuperado sólo si registró lluvia)
+    const sana = serieSana(6, T0, codigo === 'pluviometro' ? (f, t) => { if (t === T0 + 5 * DIA + 12 * H) f.P = 1; } : null);
+    assert.ok(evalua(sana, [codigo]).evaluadas.includes(codigo), `${codigo} con la serie entera`);
   });
 }
 

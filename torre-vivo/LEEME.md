@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v6).test.mjs y propiedades-fallas.test.mjs (2000 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v7).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -86,6 +86,20 @@ Sexta vuelta:
 - Un NaN no es un valor (último V_BAT, deriva del reloj, inclinación, deriva de H₂O): lo encontró la propiedad.
 - Las propiedades tienen oráculos propios por fuerza bruta (casilleros de media hora) y el QC se prueba a través de la
   ronda; al final exigen que cada rama se haya ejercitado.
+
+Séptima vuelta: **el modelo de cierre cambió de raíz.**
+
+- Un incidente abierto se cierra sólo si da verdadero su predicado EXPLÍCITO de recuperación, uno por código, en la tabla
+  `RECUPERACION` de `lib/fallas.mjs`. Que la falla deje de detectarse no alcanza nunca: sin predicado verdadero, sigue
+  abierto con el motivo «sin recuperación demostrada: …». Un código no abierto sin recuperación demostrada no figura
+  evaluado, así que tampoco se cierra si se perdió la memoria de abiertas.
+- Batería: la última tensión ≥ 12,4 V y el mínimo de las últimas 24 h ≥ 12,0 V (`bateriaCierreMinV`). Una batería que se
+  estabiliza baja (12,1 → 12,0 → 11,9 → 11,9 V) sigue abierta.
+- Un error al leer `latido.json` ya no es «torre sin latido»: no cierra callada ni perdida-datos.
+- ruido-TA: la detección cuenta los saltos por segmento; la recuperación pide 6 tríos seguidos sin saltos.
+- Un día está completo con 44 medias horas con medición; las filas de sólo lluvia no lo completan (lo encontró la propiedad).
+- La propiedad es «nunca se cierra un incidente si el oráculo de recuperación da falso». El oráculo se escribió desde la
+  ficha técnica (números a mano), sin importar COBERTURA ni RECUPERACION ni repetir la proyección de la batería.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 
