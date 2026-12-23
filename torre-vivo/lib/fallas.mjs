@@ -25,7 +25,7 @@ export const UMBRALES_FALLAS = Object.freeze({
   wsMinInclinacion: 1.5,
   derivaCo2Ppm: 8, derivaH2oPct: 15,
   bateriaCorteV: 11.5,            // corte típico de los reguladores para plomo-ácido de 12 V
-  bateriaUrgenteV: 11.8, bateriaPendienteVdia: -0.05, bateriaUrgenteDias: 3, bateriaVisitaDias: 10, bateriaCierreDias: 5,
+  bateriaUrgenteV: 11.8, bateriaPendienteVdia: -0.1 /* pendiente de Theil-Sen mínima para proyectar (v9: la sana de invierno baja hasta −0,096 V/día sin falla) */, bateriaUrgenteDias: 3, bateriaVisitaDias: 10, bateriaCierreDias: 5,
   bateriaCierreV: 12.4,           // con la urgencia abierta, la carga anula la proyección sólo si la tensión volvió a esto (o el mínimo diario sube)   // histéresis: abierto, se cierra recién arriba de 5 días
   bateriaCierreMinV: 12.0,        // RECUPERACION (v7): y el mínimo de las últimas 24 h volvió a esto (~45 % de carga, 0,2 V sobre el piso urgente; una batería estabilizada baja no se cierra)
   cargaRelativaMin: 0.3,          // carga máxima del día soleado < 30 % de la de la línea de base → panel o regulador
@@ -77,13 +77,17 @@ function falla(codigo, severidad, tipo, titulo, queHacer, queLlevar, evidencia) 
   return { codigo, severidad, tipo, titulo, queHacer, queLlevar: queLlevar || null, evidencia };
 }
 
-/** Pendiente por mínimos cuadrados (y por día). */
-function pendiente(ys) {
-  const n = ys.length; if (n < 2) return 0;
-  const mx = (n - 1) / 2, my = ys.reduce((a, b) => a + b, 0) / n;
-  let num = 0, den = 0;
-  for (let i = 0; i < n; i++) { num += (i - mx) * (ys[i] - my); den += (i - mx) ** 2; }
-  return num / den;
+/**
+ * Pendiente ROBUSTA de Theil-Sen (V por día): la mediana de las pendientes de todos los pares (revisión n3 v9 de Codex). Una
+ * meseta (dos mínimos iguales) o un día de ruido no anulan una caída; un día raro tampoco la inventa.
+ */
+export function pendienteTheilSen(ys) {
+  const ps = [];
+  for (let i = 0; i < ys.length; i++) for (let j = i + 1; j < ys.length; j++) ps.push((ys[j] - ys[i]) / (j - i));
+  if (!ps.length) return 0;
+  ps.sort((a, b) => a - b);
+  const m = ps.length >> 1;
+  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;
 }
 
 /**
@@ -517,11 +521,11 @@ export function proyeccionBateria(filas, u = UMBRALES_FALLAS) {
       if (k === 0) msUltimoMinimo = fs.filter((f) => f.V_BAT === m).pop().ms;
     }
   }
+  // (v9) la pendiente de Theil-Sen sobre TODOS los mínimos diarios válidos de la ventana (3 a 5), sin exigir que bajen cada
+  // día: se proyecta si la pendiente es de al menos bateriaPendienteVdia (−0,1 V/día; menos que eso es estable o la estación)
   if (minimos.length < 3) return { dias: null, minimos, msUltimoMinimo };
-  const ult3 = minimos.slice(-4);
-  const m = pendiente(ult3);
-  const bajando = ult3.every((x, i) => !i || x < ult3[i - 1]);
-  if (m > u.bateriaPendienteVdia || !bajando) return { dias: null, minimos, msUltimoMinimo };
+  const m = pendienteTheilSen(minimos);
+  if (m > u.bateriaPendienteVdia) return { dias: null, minimos, msUltimoMinimo };
   return { dias: Math.max(0, (minimos[minimos.length - 1] - u.bateriaCorteV) / -m), minimos, msUltimoMinimo };
 }
 

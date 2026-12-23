@@ -138,7 +138,9 @@ function detecta(c) {
   for (let k = 3; k >= 0; k--) { const v = filas.filter((f) => f.ms > ult.ms - (k + 1) * DIA && f.ms <= ult.ms - k * DIA).map((f) => f.V_BAT).filter(fin); if (v.length >= 40) mins.push(Math.min(...v)); }
   const v24 = en(24).map((f) => f.V_BAT).filter(fin);
   const recuperada = fin(ult.V_BAT) && ult.V_BAT >= F.bateriaCierreV && v24.length >= 12 && v24.every((v) => v >= F.bateriaCierreMinV);
-  if (mins.length === 4 && mins.every((m, i) => !i || m < mins[i - 1] - 0.06) && !recuperada) {
+  // (v9) también con UNA meseta (un día igual al anterior): la caída sigue siendo caída
+  const mesetas = mins.filter((m, i) => i && m === mins[i - 1]).length;
+  if (mins.length === 4 && mesetas <= 1 && mins.every((m, i) => !i || m === mins[i - 1] || m < mins[i - 1] - 0.06) && !recuperada) {
     const pend = (mins[0] - mins[3]) / 3;
     if ((mins[3] - 11.5) / pend < 2) out.add('bateria-proyeccion');
   }
@@ -163,7 +165,8 @@ function caso(rnd) {
   const pHueco = rnd() < 0.5 ? rnd() * 0.12 : 0, pNulo = rnd() * 0.2, pLluvia = rnd() < 0.4 ? rnd() * 0.04 : 0;
   const esc = { sonico: rnd() < 0.2, gabinete: rnd() < 0.2, lente: rnd() < 0.2, banderas: rnd() < 0.2, rhSat: rnd() < 0.12, lluviaAyer: rnd() < 0.25, soloP: rnd() < 0.3, clavar: rnd() < 0.12,
     ruido: rnd() < 0.2, cierreMalo: rnd() < 0.15, calor: rnd() < 0.1 };
-  const bat = rnd() < 0.6 ? ['cae', 'estable', 'recupera', 'recien', 'breve'][Math.floor(rnd() * 5)] : null;
+  const bat = rnd() < 0.65 ? ['cae', 'estable', 'recupera', 'recien', 'breve', 'meseta'][Math.floor(rnd() * 6)] : null;
+  const diaMeseta = 1 + Math.floor(rnd() * 3);       // (v9) qué día repite el mínimo del anterior
   const caida = 0.05 + rnd() * 0.3, finV = 11.65 + rnd() * 0.65;
   const filas = serieSana(dias, T0, (f, t) => {
     if (esc.sonico && t > finS - 6 * H) f.DESCARTES_SONIC_FRAC = t > finS - 2 * H && rnd() < 0.8 ? 0.9 : 0.3;
@@ -175,9 +178,10 @@ function caso(rnd) {
     if (bat === 'estable') f.V_BAT = Math.max(finV, finV + caida * (finS - 2 * DIA - t) / DIA);
     if (bat === 'recupera') f.V_BAT = t > finS - 26 * H ? 12.6 : finV + caida * (finS - t) / DIA;
     if (bat === 'recien') f.V_BAT = t > finS - (1 + rnd() * 2) * H ? 12.6 : finV + caida * (finS - t) / DIA;
+    if (bat === 'meseta') { const d = Math.floor((finS - t) / DIA); f.V_BAT = finV + 0.15 + caida * (d >= diaMeseta ? d - 1 : d); f.I_CARGA = 0; }
     if (bat === 'breve') f.V_BAT = t > finS - H ? finV + 0.05 : finV + caida * (finS - t) / DIA;     // (v8) carga breve con la batería cayendo
     if (bat === 'breve' && t > finS - H) f.I_CARGA = 6;
-    if (bat && bat !== 'recupera' && bat !== 'breve') f.I_CARGA = t > finS - 2 * H && rnd() < 0.5 ? 6 : 0;
+    if (bat && bat !== 'recupera' && bat !== 'breve' && bat !== 'meseta') f.I_CARGA = t > finS - 2 * H && rnd() < 0.5 ? 6 : 0;
     if (bat === 'breve' && t <= finS - H) f.I_CARGA = 0;
     if (esc.rhSat && t > finS - 5 * H) f.RH = 100;
     if (esc.clavar && t > finS - 5 * H) f.CO2 = 401.5;
@@ -206,7 +210,7 @@ test(`PROPIEDAD: ${CASOS} rondas al azar (semilla ${SEMILLA}): nunca se cierra u
   const FAMILIAS = ['comunicacion', 'analizador', 'sonico', 'bateria', 'carga-solar', 'gabinete', 'reloj', 'clavada', 'ruido-TA', 'cierre-cae', 'incoherente-ta', 'pluviometro', 'incoherente-satelite'];
   const vistos = { cerradas: Object.fromEntries(FAMILIAS.map((f) => [f, 0])), retenidas: Object.fromEntries(FAMILIAS.map((f) => [f, 0])),
     bateriaEstable: 0, bateriaRecien: 0, latidoIlegible: 0, satDetectado: 0,
-    abre: { bateria: 0, 'bateria-proyeccion': 0, 'gabinete-agua': 0, 'sonico-ciego': 0, 'analizador-ciego': 0, reloj: 0, 'clavada-CO2': 0 }, abreBreve: 0 };
+    abre: { bateria: 0, 'bateria-proyeccion': 0, 'gabinete-agua': 0, 'sonico-ciego': 0, 'analizador-ciego': 0, reloj: 0, 'clavada-CO2': 0 }, abreBreve: 0, abreMeseta: 0 };
   for (let n = 0; n < CASOS; n++) {
     const c = caso(rnd);
     if (!c) continue;
@@ -233,6 +237,7 @@ test(`PROPIEDAD: ${CASOS} rondas al azar (semilla ${SEMILLA}): nunca se cierra u
       assert.ok(det.has(codigo), `caso ${n}: el oráculo detecta ${x} y la ronda no la abre`);
       vistos.abre[x]++;
       if (x === 'bateria-proyeccion' && c.bat === 'breve') vistos.abreBreve++;
+      if (x === 'bateria-proyeccion' && c.bat === 'meseta') vistos.abreMeseta++;
     }
     // I4: los días que usó la comparación con el satélite tienen el LE entero
     const sat = r.fallas.find((f) => f.codigo === 'incoherente-satelite');
@@ -242,7 +247,7 @@ test(`PROPIEDAD: ${CASOS} rondas al azar (semilla ${SEMILLA}): nunca se cierra u
     }
   }
   const ceros = [...Object.entries(vistos.cerradas).filter(([, v]) => !v).map(([k]) => 'cierre de ' + k), ...Object.entries(vistos.retenidas).filter(([, v]) => !v).map(([k]) => 'retención de ' + k),
-    ...Object.entries(vistos.abre).filter(([, v]) => !v).map(([k]) => 'apertura de ' + k), ...(vistos.abreBreve ? [] : ['apertura con carga breve']),
+    ...Object.entries(vistos.abre).filter(([, v]) => !v).map(([k]) => 'apertura de ' + k), ...(vistos.abreBreve ? [] : ['apertura con carga breve']), ...(vistos.abreMeseta ? [] : ['apertura con meseta']),
     ...['bateriaEstable', 'bateriaRecien', 'latidoIlegible', 'satDetectado'].filter((k) => !vistos[k])];
   assert.deepEqual(ceros, [], `ramas sin ejercitar: ${JSON.stringify(vistos)}`);
 });

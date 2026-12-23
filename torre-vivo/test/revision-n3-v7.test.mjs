@@ -26,7 +26,7 @@ const evalua = (filas, { abiertas = [], ahoraMs, latido, ...extra } = {}) => {
 
 // (1) batería estabilizada baja
 test('v7 (1) batería urgente abierta, mínimos 12,1 → 12,0 → 11,9 → 11,9 V sin carga (ya no baja: sin proyección): SIGUE abierta · control: tensión y mínimo de 24 h de vuelta, se cierra (con 567b3c4 se cerraba porque dejaba de detectarse)', () => {
-  const minimo = (t) => { const d = Math.floor((FIN - t) / DIA); return [11.9, 11.9, 12.0, 12.1, 12.2, 12.3][Math.min(d, 5)]; };
+  const minimo = (t) => { const d = Math.floor((FIN - t) / DIA); return [11.9, 11.9, 11.9, 11.9, 12.1, 12.3][Math.min(d, 5)]; };   // (v9: con Theil-Sen, la caída con meseta SÍ se proyecta; acá la batería quedó plana en 11,9 V)
   const baja = serieSana(6, T0, (f, t) => { const hl = ((t - 3 * H) % DIA) / H; f.V_BAT = minimo(t) + (hl > 10 && hl < 16 ? 0.05 : 0); f.I_CARGA = 0; });
   const r = evalua(baja, { abiertas: ['bateria'] });
   assert.ok(!r.fallas.some((f) => f.codigo === 'bateria'), 'no se detecta (11,9 V > 11,8 V y sin proyección)');

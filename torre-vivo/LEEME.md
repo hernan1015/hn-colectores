@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v8).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v9).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -108,6 +108,14 @@ Octava vuelta:
 - Lo abierto que sigue abierto sin estar en las fallas (`retenidas`) sale en el resumen como «sigue abierta: sin
   recuperación demostrada»; nunca «nada urgente» ni «sin urgencias».
 - La propiedad suma lo NO abierto: «nunca deja de abrirse una falla que el oráculo de detección detecta».
+
+Novena vuelta:
+
+- La proyección de la batería usa la pendiente robusta de Theil-Sen (mediana de las pendientes de todos los pares) sobre
+  los mínimos diarios válidos de la ventana (3 a 5 ventanas móviles de 24 h), sin exigir que bajen todos los días: una
+  meseta o el ruido ya no anulan una caída. Proyecta si la pendiente es de al menos −0,1 V/día (`bateriaPendienteVdia`);
+  menos que eso es estable o la estación: la torre sana del simulador baja hasta −0,096 V/día en junio sin falla. El
+  umbral no cambia la urgencia (con 11,8 V o más, llegar al corte en menos de 3 días ya pide −0,1 V/día). La propiedad incluye mesetas.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

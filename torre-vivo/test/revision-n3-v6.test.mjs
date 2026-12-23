@@ -78,7 +78,8 @@ test('v6 (d) batería urgente abierta, mínimos 12,1 → 12,0 → 11,9 V (~4 dí
   // (v7: la recuperación pide además el mínimo de 24 h de vuelta: en el control, la tensión volvió hace un día)
   const serie = (vFinal, desdeH = 1) => serieSana(6, T0, (f, t) => { f.V_BAT = t > FIN - desdeH * H ? vFinal : vb(t); f.I_CARGA = t > FIN - desdeH * H ? 6 : 0; });
   const r = evalua(serie(11.92), { abiertas: ['bateria'], base });
-  assert.ok(r.fallas.some((f) => f.codigo === 'bateria'), JSON.stringify(r.fallas.map((f) => f.codigo)));
+  // (v9: con −0,1 V/día justo en el umbral puede no proyectarse; lo que importa es que NO se cierre: detectada o retenida)
+  assert.ok(r.fallas.some((f) => f.codigo === 'bateria') || (r.retenidas || []).some((x) => x.codigo === 'bateria'), JSON.stringify(r.fallas.map((f) => f.codigo)));
   assert.ok(sigueAbierta('bateria', r, FIN));
   // CONTROL
   const ok = evalua(serie(12.5, 25), { abiertas: ['bateria'], base });
