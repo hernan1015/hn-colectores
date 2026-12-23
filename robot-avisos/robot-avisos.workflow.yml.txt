@@ -64,7 +64,7 @@ jobs:
       - name: Dependencias (postgres, la de estaciones-parseo)
         run: npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
       - name: Tests del robot (sin red)
-        run: node --test robot-avisos/test/robot.test.mjs robot-avisos/test/torres.test.mjs torre-vivo/test/fallas.test.mjs torre-vivo/test/revision-n3.test.mjs torre-vivo/test/revision-n3-v2.test.mjs torre-vivo/test/revision-n3-v3.test.mjs torre-vivo/test/revision-n3-v4.test.mjs torre-vivo/test/revision-n3-v5.test.mjs torre-vivo/test/revision-n3-v6.test.mjs torre-vivo/test/revision-n3-v7.test.mjs torre-vivo/test/propiedades-fallas.test.mjs
+        run: node --test robot-avisos/test/robot.test.mjs robot-avisos/test/torres.test.mjs torre-vivo/test/fallas.test.mjs torre-vivo/test/revision-n3.test.mjs torre-vivo/test/revision-n3-v2.test.mjs torre-vivo/test/revision-n3-v3.test.mjs torre-vivo/test/revision-n3-v4.test.mjs torre-vivo/test/revision-n3-v5.test.mjs torre-vivo/test/revision-n3-v6.test.mjs torre-vivo/test/revision-n3-v7.test.mjs torre-vivo/test/revision-n3-v8.test.mjs torre-vivo/test/propiedades-fallas.test.mjs
       - name: La copia CIFRADA de la memoria en la caché (la principal está en R2; repo público → la caché no lleva nada legible)
         uses: actions/cache/restore@v4
         with:
