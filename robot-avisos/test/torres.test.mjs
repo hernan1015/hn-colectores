@@ -187,3 +187,21 @@ test('#38 v4 sónico ciego y agua en el gabinete abiertos: con 3 filas recientes
   const v2 = await evaluarAhora({ lecturas: lecturas(t), estadoPrev: prev, ahoraMs: t, torres: { externos: externosDeTorres([{ torre: 'torre-a', ...r2 }]), lineas: lineasResumen([{ torre: 'torre-a', ...r2 }]), memoria: {} } });
   for (const c of ['sonico-ciego', 'gabinete-agua']) assert.ok(!Object.keys(v2.estadoSiSale.incidentes).some((k) => k.endsWith(':' + c)), `${c} se cierra`);
 });
+
+// ───────── revisión n3 v5 de Codex (#38, I1): al escalar, el código menor no se resuelve si sigue presente ─────────
+test('#38 v5 sonico-descartes abierto escala a sonico-ciego: el robot NO resuelve sonico-descartes (sigue presente) · control: arreglado, se resuelve (con 1d58e1b se cerraba por el else if)', async () => {
+  const { evaluarTorre } = await import('../../torre-vivo/lib/fallas.mjs');
+  const t = AHORA_RESUMEN;
+  const serie = (descartes) => { const fs = []; for (let k = 47; k >= 0; k--) { const ms = t - 10 * 60e3 - k * H / 2; fs.push({ ms, CO2: 400, H2O: 12, TA: 20, RH: 60, PA: 100, WS: 3, W_MEAN: 0, V_BAT: 13, SIGNAL_IRGA: 95, DIAG_IRGA_FRAC: 0, DESCARTES_SONIC_FRAC: descartes(ms), T_GABINETE: 30, RH_GABINETE: 30, DERIVA_RELOJ_S: 0, P: 0 }); } return fs; };
+  const evalua = (descartes) => evaluarTorre({ filas: serie(descartes), ahoraMs: t, base: {}, latido: null, abiertas: ['sonico-descartes'] });
+  const prev = (await vuelta(AHORA, null, torres([falla('sonico-descartes', 'visita')]))).estadoSiSale;
+  const conTorre = (r) => evaluarAhora({ lecturas: lecturas(t), estadoPrev: prev, ahoraMs: t, torres: { externos: externosDeTorres([{ torre: 'torre-a', ...r }]), lineas: lineasResumen([{ torre: 'torre-a', ...r }]), memoria: {} } });
+  const r = evalua((ms) => (ms > t - 2 * H ? 0.9 : 0.3));
+  assert.ok(r.fallas.some((f) => f.codigo === 'sonico-ciego'));
+  const v = await conTorre(r);
+  assert.ok(Object.keys(v.estadoSiSale.incidentes).some((k) => k.endsWith(':sonico-descartes')), 'sonico-descartes sigue abierto');
+  assert.ok(!v.mails.some((m) => m.tipo === 'resuelto'));
+  // CONTROL: arreglado, se resuelve
+  const v2 = await conTorre(evalua(() => 0));
+  assert.ok(!Object.keys(v2.estadoSiSale.incidentes).some((k) => k.endsWith(':sonico-descartes')));
+});
