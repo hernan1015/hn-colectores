@@ -26,14 +26,18 @@
 // manejar() devuelve { status, cuerpo } y NUNCA tira: un error de R2 es 503 (la torre reintenta).
 import { verificar, configDe } from './credenciales.mjs';
 import { validar, leerNombre, claveDe, sha256, diaUTC, H, nombreOriginalSeguro, sello, deSello, escribirResumen, leerResumen, nombreResumen, COLUMNAS_RESUMEN } from './formato.mjs';
-import { pendientes, TERMINADO, cotaInferior, DIAS_HISTORIA_MAX } from './inventario.mjs';
+import { pendientes, TERMINADO, cotaInferior, DIAS_HISTORIA_MAX, listarAcotado } from './inventario.mjs';
 import { ADAPTADORES } from '../adaptadores/index.mjs';
 
 export const MAX_DIRECTO = 4 * 1024 * 1024;        // 6 MB de tope de la función, menos el ~30 % del base64 de lo binario
 export const MAX_CRUDO = 200 * 1024 * 1024;
 export const VENCE_SUBIDA_S = 900;
 export const MAX_JSON = 256 * 1024;        // (v14) cuerpo de /subida, /confirmar, /sin-dato y /latido
-export const MAX_SIN_DATO = 2000;          // (v14) nombres por pedido de /sin-dato (62 días de medias horas y horas son 4464: van en 3 pedidos)
+export const MAX_SIN_DATO = 2000;
+// (v15) SUBIDAS sin confirmar: cada declaración vence con su URL (VENCE_SUBIDA_S) + MARGEN_SUBIDA_S de reloj; cada /subida y
+// /confirmar borra las vencidas (declaración y entrada) y una torre no puede tener más de MAX_SUBIDAS_PENDIENTES vivas (429).
+export const MARGEN_SUBIDA_S = 300;
+export const MAX_SUBIDAS_PENDIENTES = 20;          // (v14) nombres por pedido de /sin-dato (62 días de medias horas y horas son 4464: van en 3 pedidos)
 const DIA_MS = 24 * H;
 const altaDe = (cfg) => (cfg && cfg.alta ? Date.parse(cfg.alta) : null);
 const textoCota = (cfg) => (altaDe(cfg) != null ? 'al alta de la torre' : `a hoy − ${DIAS_HISTORIA_MAX} días`);
@@ -69,10 +73,19 @@ async function guardar({ almacen, torre, nombre, buf, shaDeclarado, formato, cfg
   const shaC = sha256(bufCanon);
   if (v.parcial) {
     // entero pero NO cubre la hora: se guarda aparte; el inventario lo sigue contando como FALTANTE (y lo lista en «parciales»)
-    const kp = `torres/${torre}/crudo-parcial/${diaUTC(n.ms)}/${n.sello}.${shaC.slice(0, 12)}.csv.gz`;
-    const nuevoP = await almacen.escribir(kp, bufCanon, { soloSiNoExiste: true, tipo: 'application/gzip' });
+    // (v15) UNO por sello: la variante nueva REEMPLAZA a la anterior (antes, cada contenido distinto era otra clave y un día
+    // con miles de variantes se listaba entero en /pendientes); el sha va aparte, para contestar «duplicado»
+    const kp = `torres/${torre}/crudo-parcial/${diaUTC(n.ms)}/${n.sello}.csv.gz`, kSha = `torres/${torre}/crudo-parcial/${diaUTC(n.ms)}/${n.sello}.sha`;
+    const shaPrevio = await almacen.leer(kSha);
+    const nuevoP = !(shaPrevio && shaPrevio.toString() === shaC);
+    if (nuevoP) { await almacen.escribir(kp, bufCanon, { tipo: 'application/gzip' }); await almacen.escribir(kSha, shaC, { tipo: 'text/plain' }); }
     return r(202, { ok: true, parcial: true, duplicado: !nuevoP, nombre: nombreCanon, cobertura: Math.floor(v.cobertura * 1000) / 1000, motivo: v.motivoParcial,
       reenviar: false, nota: 'se guardó como PARCIAL: el período sigue faltando; si la torre tiene el archivo completo, mandarlo; si no, declararlo con /sin-dato' }, ahoraMs);
+  }
+  // (v15) la cota se mira en CADA fila del resumen, no sólo en la última (que es la del nombre)
+  if (n.tipo === 'resumen' && Array.isArray(v.filas)) {
+    const cota = cotaInferior(altaDe(cfg), ahoraMs), viejas = v.filas.filter((f) => f.ms + DIA_MS < cota).length;
+    if (viejas) { await anotarRechazo(almacen, torre, 'filas anteriores a la cota', ahoraMs, bufCanon); return r(422, { error: `${viejas} fila(s) anterior(es) ${textoCota(cfg)}: no se guarda ninguna`, reenviar: false }, ahoraMs); }
   }
   // revisión n3 v2 de Codex (#37-4): un resumen con VARIAS medias horas se guarda partido, una por sello: así el inventario
   // ve presente cada media hora que llegó, y un individual que después se superponga es «duplicado», no una fila doble
@@ -131,6 +144,19 @@ async function guardarVarias({ almacen, torre, filas, buf, nombre, fmt, nombreCa
 }
 
 const claveDeclarada = (torre, sha) => `torres/${torre}/subida-declarada/${sha}.json`;
+/** (v15) Borra las subidas VENCIDAS de la torre (declaración y entrada) y cuenta las vivas. → vivas (o Infinity si el listado se cortó) */
+async function limpiarSubidas(almacen, torre, ahoraMs) {
+  const l = await listarAcotado(almacen, `torres/${torre}/subida-declarada/`, 2 * MAX_SUBIDAS_PENDIENTES);
+  let vivas = 0;
+  for (const k of l.claves) {
+    const m = /\/([0-9a-f]{64})\.json$/.exec(k); if (!m) continue;
+    const d = await leerDeclarado(almacen, k);
+    const venceMs = d && Number.isFinite(Date.parse(d.vence)) ? Date.parse(d.vence) : d && Number.isFinite(Date.parse(d.cuando)) ? Date.parse(d.cuando) + VENCE_SUBIDA_S * 1000 : 0;
+    if (venceMs + MARGEN_SUBIDA_S * 1000 < ahoraMs) { await almacen.borrar(`torres/${torre}/entrada/${m[1]}`); await almacen.borrar(k); }
+    else vivas++;
+  }
+  return l.incompleto ? Infinity : vivas;
+}
 async function leerDeclarado(almacen, k) {
   const b = await almacen.leer(k);
   try { const j = b ? JSON.parse(b.toString()) : null; return j && Number.isInteger(j.bytes) ? j : null; } catch { return null; }
@@ -171,7 +197,10 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
       if (!almacen.prefirmarSubida || !almacen.tamano) return r(503, { error: 'el almacén no firma subidas' }, ahoraMs);
       // (v12) la URL FIRMA el Content-Length declarado (R2 rechaza otro tamaño) y el receptor anota lo declarado para
       // /confirmar, que mide el objeto (HEAD) antes de leerlo
-      await almacen.escribir(claveDeclarada(torre, b.sha256), JSON.stringify({ bytes: b.bytes, cuando: new Date(ahoraMs).toISOString() }));
+      const vivas = await limpiarSubidas(almacen, torre, ahoraMs);
+      const yaEsta = await almacen.leer(claveDeclarada(torre, b.sha256));
+      if (!yaEsta && vivas >= MAX_SUBIDAS_PENDIENTES) return r(429, { error: `ya hay ${MAX_SUBIDAS_PENDIENTES} subidas sin confirmar: confirmarlas o esperar a que venzan`, reenviar: true }, ahoraMs);
+      await almacen.escribir(claveDeclarada(torre, b.sha256), JSON.stringify({ bytes: b.bytes, cuando: new Date(ahoraMs).toISOString(), vence: new Date(ahoraMs + VENCE_SUBIDA_S * 1000).toISOString() }));
       const url = almacen.prefirmarSubida(`torres/${torre}/entrada/${b.sha256}`, VENCE_SUBIDA_S, new Date(ahoraMs), b.bytes);
       return r(200, { url, vence: new Date(ahoraMs + VENCE_SUBIDA_S * 1000).toISOString(), headers: { 'content-length': String(b.bytes) } }, ahoraMs);
     }
@@ -180,6 +209,7 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
       if (!b || !/^[0-9a-f]{64}$/.test(String(b.sha256))) return r(400, { error: 'falta sha256' }, ahoraMs);
       const kEntrada = `torres/${torre}/entrada/${b.sha256}`, kDecl = claveDeclarada(torre, b.sha256);
       if (!almacen.tamano) return r(503, { error: 'el almacén no mide objetos' }, ahoraMs);
+      await limpiarSubidas(almacen, torre, ahoraMs);     // (v15) una subida vencida ya no se confirma: se borró recién
       // (v12) el tamaño REAL (HEAD, sin leer el cuerpo) contra el DECLARADO en /subida y contra MAX_CRUDO, ANTES de leer
       const decl = await leerDeclarado(almacen, kDecl);
       const tam = await almacen.tamano(kEntrada);
@@ -206,6 +236,7 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
       const s = (ms) => (ms == null ? null : ms === TERMINADO ? TERMINADO : sello(ms));
       return r(200, { completo: p.completo, hay_mas: p.hay_mas, faltan: p.faltan, parciales: p.parciales, siguiente: { resumen: s(p.siguiente.resumen), crudo: s(p.siguiente.crudo) },
         desde: Object.fromEntries(Object.entries(p.desde).map(([k, v]) => [k, s(v)])), hasta: s(p.hasta - (p.hasta % 60000)), esperados: p.esperados, presentes: p.presentes, sin_dato: p.sinDato,
+        ...(p.listadoIncompleto ? { listado_incompleto: p.listadoIncompleto } : {}),
         ...(p.sinInicio ? { sin_inicio: true, error: 'la torre no tiene alta en TORRES_CONFIG ni archivos: no se sabe desde cuándo pedir' } : {}) }, ahoraMs);
     }
     if (pedido.metodo === 'POST' && ruta === '/torre/v1/sin-dato') {

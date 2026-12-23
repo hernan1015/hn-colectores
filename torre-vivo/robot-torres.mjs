@@ -6,6 +6,7 @@
 //   node torre-vivo/robot-torres.mjs evaluar [--salida ronda.json]   (lee TORRES_R2_* y TORRES_CONFIG; NO manda mails)
 // El registro de Actions es PÚBLICO: se imprimen sólo cantidades (nunca ids de torre).
 import fs from 'node:fs';
+import { listarAcotado } from './lib/inventario.mjs';
 import { fileURLToPath } from 'node:url';
 import { leerResumen, deClave, diaUTC, H } from './lib/formato.mjs';
 import { evaluarTorre, lineaDeBase, porDia } from './lib/fallas.mjs';
@@ -31,7 +32,11 @@ export async function leerFilas(almacen, torre, desdeMs, hastaMs, cache = new Ma
   const filas = [];
   let ultimoMs = null, ilegibles = 0;
   for (let d = Date.parse(diaUTC(desdeMs)); d <= hastaMs; d += DIA) {
-    for (const k of await almacen.listar(`torres/${torre}/resumen/${diaUTC(d)}/`)) {
+    // (v15) listado acotado: un día legítimo tiene 48 resúmenes; si hay más de MAX_LISTADO, lo que sobra no se lee y se
+    // cuenta como ilegible (así el resumen del robot lo dice)
+    const l = await listarAcotado(almacen, `torres/${torre}/resumen/${diaUTC(d)}/`);
+    if (l.incompleto) ilegibles++;
+    for (const k of l.claves) {
       const n = deClave(k);
       if (!n || n.ms <= desdeMs || n.ms > hastaMs) continue;
       if (!cache.has(k)) { const b = await almacen.leer(k); const r = b ? leerResumen(b, n) : { ok: false }; cache.set(k, r.ok ? r.filas : null); }

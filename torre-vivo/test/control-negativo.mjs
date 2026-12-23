@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'revision-n3-v14', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'revision-n3-v14', 'revision-n3-v15', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -145,6 +145,16 @@ const MUTANTES = [
   ['v14 · Netlify lee el cuerpo entero', 'torre-vivo/receptor-netlify.mjs', 'if (n > max) { try', 'if (false) { try', RAPIDOS],
   ['v14 · sin tope de días por pedido', 'torre-vivo/lib/inventario.mjs', 'const dMax = Math.min(DIAS_MAX_PEDIDO_TOPE, ', 'const dMax = (', RAPIDOS],
   ['v14 · /pendientes arranca antes de la cota', 'torre-vivo/lib/inventario.mjs', 'if (!conCursor) desde = Math.max(desde, cotaInferior(altaMs, ahoraMs));', '', RAPIDOS],
+  ['v15 · parcial con el sha en la clave', 'torre-vivo/lib/receptor.mjs', 'const kp = `torres/${torre}/crudo-parcial/${diaUTC(n.ms)}/${n.sello}.csv.gz`', 'const kp = `torres/${torre}/crudo-parcial/${diaUTC(n.ms)}/${n.sello}.${shaC.slice(0, 12)}.csv.gz`', RAPIDOS],
+  ['v15 · el parcial repetido no es duplicado', 'torre-vivo/lib/receptor.mjs', 'const nuevoP = !(shaPrevio && shaPrevio.toString() === shaC);', 'const nuevoP = true;', RAPIDOS],
+  ['v15 · listado sin tope', 'torre-vivo/lib/inventario.mjs', 'const ks = await almacen.listar(prefijo, { max: max + 1 });', 'const ks = await almacen.listar(prefijo);', RAPIDOS],
+  ['v15 · el listado cortado no se avisa', 'torre-vivo/lib/inventario.mjs', 'if (inc.length) { out.completo = false;', 'if (false) { out.completo = false;', RAPIDOS],
+  ['v15 · R2 ignora el tope', 'torre-vivo/lib/almacen.mjs', 'if (!(Number.isInteger(max) && max > 0)) return listarTodo(prefijo);', 'return listarTodo(prefijo);', RAPIDOS],
+  ['v15 · sin tope de subidas vivas', 'torre-vivo/lib/receptor.mjs', 'if (!yaEsta && vivas >= MAX_SUBIDAS_PENDIENTES) return', 'if (false) return', RAPIDOS],
+  ['v15 · las subidas vencidas no se borran', 'torre-vivo/lib/receptor.mjs', 'if (venceMs + MARGEN_SUBIDA_S * 1000 < ahoraMs) {', 'if (false) {', RAPIDOS],
+  ['v15 · /confirmar no limpia las vencidas', 'torre-vivo/lib/receptor.mjs', 'await limpiarSubidas(almacen, torre, ahoraMs);     // (v15)', '// (v15)', RAPIDOS],
+  ['v15 · la cota es el alta aunque sea vieja', 'torre-vivo/lib/inventario.mjs', 'Math.max(Number.isFinite(altaMs) ? altaMs : -Infinity, ahoraMs - DIAS_HISTORIA_MAX * 24 * H)', '(Number.isFinite(altaMs) ? altaMs : ahoraMs - DIAS_HISTORIA_MAX * 24 * H)', RAPIDOS],
+  ['v15 · la cota sólo en la última fila', 'torre-vivo/lib/receptor.mjs', 'if (viejas) { await anotarRechazo', 'if (false) { await anotarRechazo', RAPIDOS],
   ['v9 · pendiente por los extremos (sin la mediana)', 'torre-vivo/lib/fallas.mjs', '  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;', '  return (ys[ys.length - 1] - ys[0]) / (ys.length - 1);', RAPIDOS],
 ];
 

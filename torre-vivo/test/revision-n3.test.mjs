@@ -76,7 +76,7 @@ test('#37-2 CRUDO INCOMPLETO: 40 muestras que declaran filas=40 entran como PARC
     assert.ok(p.cuerpo.faltan.includes(nc) && p.cuerpo.parciales.includes(nc), JSON.stringify(p.cuerpo.parciales));
     // el mismo parcial otra vez: duplicado, no suma objetos
     assert.equal((await manejar(post('torre-a', nc, corto), { almacen: c.almacen, env, ahoraMs: ini + 2 * H })).cuerpo.duplicado, true);
-    assert.equal((await c.almacen.listar('torres/torre-a/crudo-parcial/')).length, 1);
+    assert.equal((await c.almacen.listar('torres/torre-a/crudo-parcial/')).filter((k) => k.endsWith('.csv.gz')).length, 1);   // (v15: más su .sha)
     // control: llega el completo → 201 y deja de faltar
     const r2 = await manejar(post('torre-a', nc, crudo('torre-a', ini)), { almacen: c.almacen, env, ahoraMs: ini + 2 * H });
     assert.equal(r2.status, 201, JSON.stringify(r2.cuerpo));
