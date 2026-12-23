@@ -380,3 +380,10 @@ test('⑥ instanteUtc: un día que no existe en el mes no se normaliza al mes si
   assert.equal(instanteUtc('2028-02-29 10:00'), Date.UTC(2028, 1, 29, 10));
   assert.equal(instanteUtc('2026-12-31 23:59'), Date.UTC(2026, 11, 31, 23, 59));
 });
+
+test('⑥ la CE sola no hace útil una lectura (igual que el mapa, hn-agro#160): hace falta humedad o temperatura', () => {
+  const t0 = LEIDO - H;
+  assert.equal(controlar({ instante: t0, ce: 0.05 }, LEIDO).util, false);
+  assert.equal(controlar({ instante: t0, ce: 0.05, hum_vol: 0.2 }, LEIDO).util, true);
+  assert.equal(controlar({ instante: t0, ce: 0.05, temp_suelo_c: 20 }, LEIDO).util, true);
+});

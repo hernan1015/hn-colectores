@@ -81,7 +81,8 @@ export function controlar(l, leidoMs) {
   // una lectura con ALGUNA variable imposible no se usa entera: la sonda corrige la humedad con su temperatura, así que una
   // T imposible deja dudosa la humedad de la misma lectura (el caso de −31,7 °C del 22/12, con humedad 0,26)
   const imposible = out.marcas.some((m) => /_imposible$/.test(m));
-  out.util = horaOk && !imposible && (out.temp_suelo_c != null || out.hum_vol != null || out.ce != null);
+  // la CE sola no alcanza: la frescura exige humedad o temperatura válidas (revisión n3, igual que el mapa)
+  out.util = horaOk && !imposible && (out.temp_suelo_c != null || out.hum_vol != null);
   return out;
 }
 
