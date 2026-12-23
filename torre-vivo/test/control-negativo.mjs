@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'revision-n3-v14', 'revision-n3-v15', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'revision-n3-v14', 'revision-n3-v15', 'revision-n3-v16', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -155,6 +155,9 @@ const MUTANTES = [
   ['v15 · /confirmar no limpia las vencidas', 'torre-vivo/lib/receptor.mjs', 'await limpiarSubidas(almacen, torre, ahoraMs);     // (v15)', '// (v15)', RAPIDOS],
   ['v15 · la cota es el alta aunque sea vieja', 'torre-vivo/lib/inventario.mjs', 'Math.max(Number.isFinite(altaMs) ? altaMs : -Infinity, ahoraMs - DIAS_HISTORIA_MAX * 24 * H)', '(Number.isFinite(altaMs) ? altaMs : ahoraMs - DIAS_HISTORIA_MAX * 24 * H)', RAPIDOS],
   ['v15 · la cota sólo en la última fila', 'torre-vivo/lib/receptor.mjs', 'if (viejas) { await anotarRechazo', 'if (false) { await anotarRechazo', RAPIDOS],
+  ['v16 · esperados cuenta antes del corte', 'torre-vivo/lib/inventario.mjs', '      if (falta && n >= lim) { cortado = true; break; }  // (v16) ANTES de contar: esperados = sólo lo procesado en esta página\n      out.esperados++;', '      out.esperados++;\n      if (falta && n >= lim) { cortado = true; break; }', RAPIDOS],
+  ['v16 · el robot evalúa con el listado cortado', 'torre-vivo/robot-torres.mjs', '    if (listadoIncompleto.length) {', '    if (false) {', RAPIDOS],
+  ['v16 · el resumen no dice «listado incompleto»', 'torre-vivo/lib/avisos.mjs', '    if (listadoIncompleto) {\n      p.push', '    if (false) {\n      p.push', RAPIDOS],
   ['v9 · pendiente por los extremos (sin la mediana)', 'torre-vivo/lib/fallas.mjs', '  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;', '  return (ys[ys.length - 1] - ys[0]) / (ys.length - 1);', RAPIDOS],
 ];
 

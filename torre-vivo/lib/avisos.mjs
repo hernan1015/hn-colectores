@@ -38,8 +38,15 @@ export function rotuloQc(q) {
 /** Las líneas de la sección TORRES del resumen diario: por torre, estado, QC y la lista de tareas para la visita. */
 export function lineasResumen(resultados, { qc = {} } = {}) {
   const p = ['TORRES DE FLUJO (lo urgente ya salió por mail; esto es para la próxima visita)'];
-  for (const { torre, fallas, noEvaluadas = [], retenidas = [], ilegibles = 0, callada = false } of resultados) {
+  for (const { torre, fallas, noEvaluadas = [], retenidas = [], ilegibles = 0, callada = false, listadoIncompleto = null } of resultados) {
     const q = qc[torre];
+    // (v16) con el listado CORTADO no se dice nada de la torre más que eso: ni «sin urgencias» ni QC
+    if (listadoIncompleto) {
+      p.push(`· ${torre}: NO EVALUADA: ${listadoIncompleto}${retenidas.length ? ` · ${retenidas.length} sigue(n) abierta(s)` : ''} · QC: no calculado`);
+      p.push(`  NO EVALUADAS (no se sabe si están bien): todas (${listadoIncompleto}: revisar el depósito)`);
+      if (retenidas.length) p.push(`  SIGUE ABIERTA (sin recuperación demostrada): ${retenidas.map((x) => x.codigo).join(', ')}`);
+      continue;
+    }
     const urg = fallas.filter((f) => f.severidad === 'urgente'), vis = fallas.filter((f) => f.severidad === 'visita'), com = fallas.filter((f) => f.severidad === 'comunicacion');
     // revisión n3 v2 de Codex (#38-2): de una torre CALLADA nunca se dice «sin urgencias»: no se pudo mirar nada físico
     const fCallada = fallas.find((f) => f.codigo === 'callada' || f.codigo === 'perdida-datos');

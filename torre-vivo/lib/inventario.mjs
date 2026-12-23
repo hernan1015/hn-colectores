@@ -169,11 +169,12 @@ export async function pendientes(almacen, torre, { ahoraMs, crudo = true, altaMs
     if (inc.length) { out.completo = false; (out.listadoIncompleto ||= []).push(...inc.map((x) => `más de ${MAX_LISTADO} objetos en ${x.split('/').slice(2).join('/')}`)); }
     let primerFaltante = null, ultimoMirado = desde, n = 0, cortado = false;
     for (const t of esp) {
+      const falta = !hay.has(t) && !sd.has(sello(t));
+      if (falta && n >= lim) { cortado = true; break; }  // (v16) ANTES de contar: esperados = sólo lo procesado en esta página
       out.esperados++;
       if (hay.has(t)) out.presentes++;
       else if (sd.has(sello(t))) out.sinDato++;          // hueco real declarado por la torre: deja de pedirse
       else {
-        if (n >= lim) { cortado = true; break; }
         if (primerFaltante == null) primerFaltante = t;
         out.faltan.push(nombreDe(torre, tipo, t)); n++;
         if (par.has(t)) out.parciales.push(nombreDe(torre, tipo, t));

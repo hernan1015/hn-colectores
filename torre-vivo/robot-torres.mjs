@@ -6,7 +6,7 @@
 //   node torre-vivo/robot-torres.mjs evaluar [--salida ronda.json]   (lee TORRES_R2_* y TORRES_CONFIG; NO manda mails)
 // El registro de Actions es PÚBLICO: se imprimen sólo cantidades (nunca ids de torre).
 import fs from 'node:fs';
-import { listarAcotado } from './lib/inventario.mjs';
+import { listarAcotado, MAX_LISTADO } from './lib/inventario.mjs';
 import { fileURLToPath } from 'node:url';
 import { leerResumen, deClave, diaUTC, H } from './lib/formato.mjs';
 import { evaluarTorre, lineaDeBase, porDia } from './lib/fallas.mjs';
@@ -31,11 +31,12 @@ export const conMedicion = (f) => MEDICIONES.some((c) => f[c] != null && Number.
 export async function leerFilas(almacen, torre, desdeMs, hastaMs, cache = new Map()) {
   const filas = [];
   let ultimoMs = null, ilegibles = 0;
+  const incompletos = [];
   for (let d = Date.parse(diaUTC(desdeMs)); d <= hastaMs; d += DIA) {
-    // (v15) listado acotado: un día legítimo tiene 48 resúmenes; si hay más de MAX_LISTADO, lo que sobra no se lee y se
-    // cuenta como ilegible (así el resumen del robot lo dice)
+    // (v15/v16) listado acotado: un día legítimo tiene 48 resúmenes; si hay más de MAX_LISTADO, el listado se CORTÓ y la
+    // torre queda NO EVALUADA (ronda): con datos parciales no se cierra nada ni se dice «sin urgencias» ni se calcula el QC
     const l = await listarAcotado(almacen, `torres/${torre}/resumen/${diaUTC(d)}/`);
-    if (l.incompleto) ilegibles++;
+    if (l.incompleto) incompletos.push(diaUTC(d));
     for (const k of l.claves) {
       const n = deClave(k);
       if (!n || n.ms <= desdeMs || n.ms > hastaMs) continue;
@@ -53,7 +54,7 @@ export async function leerFilas(almacen, torre, desdeMs, hastaMs, cache = new Ma
   const porSello = new Map();
   for (const f of filas) if (!porSello.has(f.ms) || (!conMedicion(porSello.get(f.ms)) && conMedicion(f))) porSello.set(f.ms, f);
   const unicas = [...porSello.values()].sort((a, b) => a.ms - b.ms);
-  return { filas: unicas, ultimoMs, ilegibles };
+  return { filas: unicas, ultimoMs, ilegibles, listadoIncompleto: incompletos };
 }
 
 /**
@@ -69,7 +70,7 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
     let lat = null;
     // (v7) un ERROR al leer el latido no es «torre sin latido configurado»: no deja cerrar callada ni perdida-datos
     try { const b = await almacen.leer(`torres/${torre}/latido.json`); lat = b ? JSON.parse(b.toString()) : null; } catch { lat = { error: 'no se pudo leer latido.json' }; }
-    const { filas, ultimoMs, ilegibles } = await leerFilas(almacen, torre, ahoraMs - DIAS_VENTANA * DIA, ahoraMs, cache);
+    const { filas, ultimoMs, ilegibles, listadoIncompleto } = await leerFilas(almacen, torre, ahoraMs - DIAS_VENTANA * DIA, ahoraMs, cache);
     const visita = cfg.visita || cfg.alta;
     const b = bases[torre];
     if (!b || (visita && b.desde && Date.parse(visita) > Date.parse(b.desde))) {
@@ -77,11 +78,18 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
       const primeros = filas.filter((f) => f.ms > desde && f.ms <= desde + DIAS_BASE * DIA);
       if (desde != null && ahoraMs - desde >= DIAS_BASE * DIA && primeros.length >= DIAS_BASE * 40) bases[torre] = lineaDeBase(primeros);
     }
-    datos[torre] = { cfg, lat, filas, ultimoMs, ilegibles };
+    datos[torre] = { cfg, lat, filas, ultimoMs, ilegibles, listadoIncompleto };
   }
   const resultados = [], qc = {};
   for (const torre of lista) {
-    const { cfg, lat, filas, ultimoMs, ilegibles } = datos[torre];
+    const { cfg, lat, filas, ultimoMs, ilegibles, listadoIncompleto } = datos[torre];
+    // (v16) LISTADO CORTADO: la torre entera queda no evaluada; sus abiertas siguen abiertas (evaluadas vacío no cierra nada)
+    if (listadoIncompleto.length) {
+      const abiertas = (memoria.abiertas || {})[torre] || [];
+      const motivo = `listado incompleto (más de ${MAX_LISTADO} objetos en ${listadoIncompleto.join(', ')})`;
+      resultados.push({ torre, fallas: [], evaluadas: [], noEvaluadas: [], retenidas: abiertas.map((c) => ({ codigo: c, motivo: 'sin recuperación demostrada: ' + motivo })), ilegibles, listadoIncompleto: motivo });
+      continue;                                       // sin QC: no se calcula con datos parciales
+    }
     const otros = lista.filter((t) => t !== torre).map((t) => med(datos[t].filas.filter((f) => f.ms > ahoraMs - 48 * H && mediodiaLocal(f.ms)).map((f) => f.CO2))).filter((x) => x != null);
     const r = evaluarTorre({ filas, ahoraMs, ultimoArchivoMs: ultimoMs, latido: lat, base: bases[torre] || {}, red: { co2Mediodia: med(otros) }, abiertas: (memoria.abiertas || {})[torre] || [],
       estaciones: (afuera[torre] && afuera[torre].estaciones) || [], satelite: (afuera[torre] && afuera[torre].satelite) || [] });
