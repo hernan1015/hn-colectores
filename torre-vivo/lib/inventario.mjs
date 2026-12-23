@@ -16,7 +16,8 @@ import { MEDIA, H, diaUTC, deClave, nombreResumen, nombreCrudo, sello, deSello }
 
 export const MARGEN_MIN = 10;     // un período recién cerrado tiene 10 min para llegar antes de contar como faltante
 export const LIMITE_PENDIENTES = 500, LIMITE_PENDIENTES_MAX = 2000;
-export const DIAS_MAX_PEDIDO = 62;   // tope OPERATIVO de días listados por tipo y por pedido (con «hay_mas» si no alcanza)
+export const DIAS_MAX_PEDIDO = 62;
+export const TERMINADO = 'terminado';   // cursor de un tipo ya recorrido entero en esta paginación   // tope OPERATIVO de días listados por tipo y por pedido (con «hay_mas» si no alcanza)
 const DIA = 24 * H;
 const TIPOS = ['resumen', 'crudo'];
 const PASO = { resumen: MEDIA, crudo: H };
@@ -90,7 +91,9 @@ async function primerObjeto(almacen, torre) {
 /**
  * LOS PENDIENTES DE UNA TORRE, PAGINADOS (el GET /pendientes).
  *   opciones = { ahoraMs, crudo, altaMs, limite, diasMax, cursor: { resumen?: ms, crudo?: ms } }
- *   cursor[tipo] = seguir DESPUÉS de ese período (lo devuelve `siguiente` de la página anterior).
+ *   cursor[tipo] = seguir DESPUÉS de ese período (lo devuelve `siguiente` de la página anterior), o TERMINADO: ese tipo ya
+ *   se recorrió entero en esta paginación y no se vuelve a mirar (revisión n3 v2 de Codex, #37-3: así la paginación de los
+ *   dos tipos siempre termina; sin eso, el tipo ya terminado volvía a arrancar desde su punto y repetía sus faltantes).
  * Sin cursor, cada tipo arranca en max(alta, punto confirmado) y, al terminar, ADELANTA el punto hasta justo antes del
  * primer faltante (o hasta donde miró, si no faltó nada). El punto nunca pasa por encima de un faltante ni de un parcial.
  * → { completo, hay_mas, faltan: [nombre] | null, parciales: [nombre], siguiente: { resumen, crudo } (ms o null),
@@ -103,6 +106,7 @@ export async function pendientes(almacen, torre, { ahoraMs, crudo = true, altaMs
   const out = { completo: true, hay_mas: false, faltan: [], parciales: [], siguiente: { resumen: null, crudo: null }, desde: {}, hasta, sinDato: 0, esperados: 0, presentes: 0 };
   let inicioSinPunto;      // se calcula una sola vez, si hace falta
   for (const tipo of crudo ? TIPOS : ['resumen']) {
+    if (cursor && cursor[tipo] === TERMINADO) { out.siguiente[tipo] = TERMINADO; continue; }
     const conCursor = cursor && Number.isFinite(cursor[tipo]);
     const punto = await leerPunto(almacen, torre, tipo);
     let desde;
@@ -139,6 +143,7 @@ export async function pendientes(almacen, torre, { ahoraMs, crudo = true, altaMs
     // ¿quedó algo de este tipo sin mirar? (por el límite de faltantes o por el tope de días)
     const faltaMirar = cortado || (tope < hasta && esperados(tipo, ultimoMirado, hasta).length > 0);
     if (faltaMirar) { out.completo = false; out.hay_mas = true; out.siguiente[tipo] = ultimoMirado; }
+    else out.siguiente[tipo] = TERMINADO;
     // el PUNTO CONFIRMADO: sólo sin cursor (desde el punto mismo), y sólo hasta antes del primer faltante
     if (!conCursor) {
       const nuevo = primerFaltante != null ? (tipo === 'resumen' ? primerFaltante - MEDIA : primerFaltante) : ultimoMirado;

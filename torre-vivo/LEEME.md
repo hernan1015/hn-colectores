@@ -30,9 +30,21 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3.test.mjs (bloqueantes de la revisión n3 de Codex)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2).test.mjs (bloqueantes de las dos vueltas de Codex)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
+
+Lo que fijó la segunda vuelta de la revisión n3 (cada punto con su test y su mutante):
+
+- Ventana entera sin mediciones (todo -9999): la torre está **callada**, aunque los archivos lleguen puntuales.
+- Una falla se evalúa sólo con **todas** sus columnas; si no, queda «no evaluada» (ni se abre ni se cierra). La batería
+  pide V_BAT en el último dato y 3 días para proyectar.
+- `/pendientes` pagina los dos tipos con un cursor por tipo; un tipo recorrido entero vuelve como `terminado`, y la torre
+  lo manda tal cual en la página siguiente: la paginación siempre termina y nada se pide dos veces.
+- Un resumen con varias medias horas se guarda partido, una clave por sello; `leerFilas` deduplica por sello.
+- El log del receptor: método, ruta normalizada y estado; nunca el pathname ni un id.
+- Torre callada: sus fallas físicas van a «no evaluadas» y el resumen nunca dice «sin urgencias».
+- Tokens: sólo los del generador (`hnt1.<43 al azar>.<8 de verificación>`).
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

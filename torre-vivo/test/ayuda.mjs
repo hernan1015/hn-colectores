@@ -4,10 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { almacenCarpetaConSubida } from '../lib/almacen.mjs';
-import { nombreVariable } from '../lib/credenciales.mjs';
+import { nombreVariable, armarToken } from '../lib/credenciales.mjs';
 
-// tokens de PRUEBA con la entropía mínima que exige el receptor (lib/credenciales.mjs tokenFuerte); no son de ninguna torre real
-export const TOKENS = { 'torre-a': 'Pq7vX2nLm9RzT4wK8bYc3HdF6jGs1QeAuZo5', 'torre-b': 'mW3rT8yQ1pZx6cVb4nH9gJ2kL7fD5sAeRiU0' };
+// tokens de PRUEBA con el formato del generador (lib/credenciales.mjs armarToken), fijos para los tests: no son de ninguna torre real
+export const TOKENS = { 'torre-a': armarToken(crypto.createHash('sha256').update('prueba-torre-a').digest()), 'torre-b': armarToken(crypto.createHash('sha256').update('prueba-torre-b').digest()) };
 export const hex = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
 export function entorno(config = {}) {
