@@ -245,9 +245,12 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
       // (v14) como mucho MAX_SIN_DATO nombres por pedido, y sólo períodos entre la cota y ahora (ni el año 100 ni el 9999)
       if (lista.length > MAX_SIN_DATO) return r(413, { error: `más de ${MAX_SIN_DATO} nombres por pedido`, reenviar: false }, ahoraMs);
       const cota = cotaInferior(altaDe(cfg), ahoraMs);
-      const ns = lista.map((x) => (typeof x === 'string' ? leerNombre(x) : null)).filter((n) => n && n.torre === torre && n.ms >= cota && n.ms <= ahoraMs);
-      for (const n of ns) await almacen.escribir(`torres/${torre}/sin-dato/${n.tipo}/${n.sello}`, JSON.stringify({ cuando: new Date(ahoraMs).toISOString() }), { soloSiNoExiste: true });
-      return r(200, { ok: true, anotados: ns.length }, ahoraMs);
+      const validos = lista.map((x) => (typeof x === 'string' ? leerNombre(x) : null)).filter((n) => n && n.torre === torre && n.ms >= cota && n.ms <= ahoraMs);
+      // (v17) los CONTADORES cuentan lo efectivamente hecho: repetidos del pedido una vez, y «anotados» sólo si se escribió
+      const ns = [...new Map(validos.map((n) => [`${n.tipo}/${n.sello}`, n])).values()];
+      let anotados = 0;
+      for (const n of ns) if (await almacen.escribir(`torres/${torre}/sin-dato/${n.tipo}/${n.sello}`, JSON.stringify({ cuando: new Date(ahoraMs).toISOString() }), { soloSiNoExiste: true })) anotados++;
+      return r(200, { ok: true, anotados, ya_existian: ns.length - anotados, repetidos: validos.length - ns.length, descartados: lista.length - validos.length }, ahoraMs);
     }
     if (pedido.metodo === 'POST' && ruta === '/torre/v1/latido') {
       const b = json(cuerpo) || {};
