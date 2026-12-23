@@ -122,13 +122,21 @@ export function escribirResumen(torre, filas) {
  * Valida y lee un resumen. `esperado` = leerNombre(nombre) (para cruzar torre y hora).
  * → { ok: true, filas: [obj] } | { ok: false, motivo }
  */
-// (v13) el resumen llega por /archivo (≤ MAX_DIRECTO, 4 MB, sin comprimir): antes del split se CUENTAN los fines de línea
-// sobre los bytes. Una fila real tiene todas las columnas (bastante más de 40 bytes), así que un resumen legítimo de 4 MB
-// tiene menos de 100 000 líneas; 4 millones de saltos de línea se rechazan sin armar el arreglo.
-export const MAX_LINEAS_RESUMEN = 100000;
+// (v13/v14) el resumen llega por /archivo (≤ MAX_DIRECTO, 4 MB, sin comprimir): antes del split se CUENTAN los fines de
+// línea y se MIDE cada línea sobre los bytes. Topes con la cuenta: un resumen trae como mucho 62 días de medias horas
+// (MAX_FILAS_RESUMEN = 48 × 62 = 2976, lo mismo que un pedido de /pendientes) más 2 líneas de cabecera; la fila más larga
+// posible son 2 sellos de 12 + 25 números de hasta 24 caracteres + 26 comas = 650 bytes → MAX_LINEA_RESUMEN = 1024 (la
+// cabecera, con la torre de hasta 100, y la línea de columnas, de 204, también entran). Pasado: 422 sin reenvío.
+export const MAX_FILAS_RESUMEN = 48 * 62;
+export const MAX_LINEAS_RESUMEN = MAX_FILAS_RESUMEN + 2;
+export const MAX_LINEA_RESUMEN = 1024;
 export function leerResumen(buf, esperado = null) {
-  let saltos = 0;
-  for (let i = buf.indexOf(0x0a); i !== -1; i = buf.indexOf(0x0a, i + 1)) if (++saltos > MAX_LINEAS_RESUMEN) return { ok: false, definitivo: true, motivo: `el resumen pasa de ${MAX_LINEAS_RESUMEN} líneas (MAX_LINEAS_RESUMEN)` };
+  let saltos = 0, ant = -1;
+  for (let i = buf.indexOf(0x0a); i !== -1; ant = i, i = buf.indexOf(0x0a, i + 1)) {
+    if (++saltos > MAX_LINEAS_RESUMEN) return { ok: false, definitivo: true, motivo: `el resumen pasa de ${MAX_LINEAS_RESUMEN} líneas (MAX_LINEAS_RESUMEN)` };
+    if (i - ant - 1 > MAX_LINEA_RESUMEN) return { ok: false, definitivo: true, motivo: `la línea ${saltos} del resumen pasa de ${MAX_LINEA_RESUMEN} bytes (MAX_LINEA_RESUMEN)` };
+  }
+  if (buf.length - ant - 1 > MAX_LINEA_RESUMEN) return { ok: false, definitivo: true, motivo: `la última línea del resumen pasa de ${MAX_LINEA_RESUMEN} bytes (MAX_LINEA_RESUMEN)` };
   let txt;
   try { txt = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return { ok: false, motivo: 'no es UTF-8' }; }
   if (!txt.endsWith('\n')) return { ok: false, motivo: 'cortado (sin fin de línea final)' };
@@ -138,6 +146,7 @@ export function leerResumen(buf, esperado = null) {
   if (esperado && cab.torre !== esperado.torre) return { ok: false, motivo: 'la torre de la cabecera no es la del nombre' };
   const n = Number(cab.filas);
   if (!Number.isInteger(n) || n < 1) return { ok: false, motivo: 'filas= inválido' };
+  if (n > MAX_FILAS_RESUMEN) return { ok: false, definitivo: true, motivo: `filas=${n} pasa de ${MAX_FILAS_RESUMEN} (MAX_FILAS_RESUMEN)` };
   const cols = (lineas[1] || '').split(',');
   for (const c of OBLIGATORIAS_RESUMEN) if (!cols.includes(c)) return { ok: false, motivo: `falta la columna ${c}` };
   const datos = lineas.slice(2);

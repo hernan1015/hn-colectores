@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v13).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v14).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -161,6 +161,43 @@ Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público)
 ```
 node torre-vivo/simulador/simular.mjs --ameriflux <AMF_AR-CCa_FLUXNET_FLUXMET_HH_2012-2020_v1.3_r1.csv> --desde 2018-12-01T03:00:00Z --dias 120
 ```
+
+## Topes de entrada
+
+Barrido de la 14.ª vuelta: cada entrada que controla la torre o el cliente, con su tope y el test que lo prueba (los
+marcados con † fallan con 3d6034a). Pasado un tope: 413 o 422 con motivo y, si reenviar no lo arregla, `reenviar: false`.
+
+| Entrada | Dónde | Tope | Test |
+|---|---|---|---|
+| Cuerpo del pedido (Netlify) | `receptor-netlify.mjs:29` | se lee en trozos y se corta pasado MAX_DIRECTO (4 MB), también si mienten el Content-Length | revision-n3-v14 † |
+| Cuerpo JSON (subida, confirmar, sin-dato, latido) | `lib/receptor.mjs:159` | MAX_JSON = 256 KB antes de `JSON.parse` | revision-n3-v14 † |
+| Cuerpo de /archivo | `lib/receptor.mjs:163` | MAX_DIRECTO (4 MB); más, a /subida | receptor |
+| x-torre, Authorization | `lib/credenciales.mjs:54-55` | ID_TORRE (regex) y token de 1 a 256 caracteres | receptor, revision-n3 |
+| Nombre original (?nombre=) | `lib/receptor.mjs:46` | lista blanca, hasta 100 caracteres | revision-n3 |
+| x-formato | `lib/receptor.mjs:55` | sólo adaptadores propios (`Object.hasOwn`) | revision-n3-v14 (endurecimiento: con 3d6034a ya daba 400) |
+| Fecha del archivo | `lib/receptor.mjs:66` | entre la cota (alta, o hoy − 1100 días; 1 día de tolerancia) y ahora + 2 h | revision-n3-v14 † |
+| Adaptadores (CSV de datalogger) | `adaptadores/index.mjs:20` | antes del split: MAX_FILAS_RESUMEN + encabezados líneas y MAX_LINEA_ADAPTADOR = 8192 bytes | revision-n3-v14 † |
+| Resumen canónico | `lib/formato.mjs:136-149` | antes del split: 2976 + 2 líneas (62 días de medias horas), 1024 bytes por línea, filas= ≤ 2976 | revision-n3-v13, revision-n3-v14 † |
+| Escrituras de un resumen múltiple | `lib/receptor.mjs:111` | una por media hora: como mucho 2976 por pedido (por el tope de filas) | revision-n3-v14 † |
+| /subida: bytes | `lib/receptor.mjs:170` | entero en (0, MAX_CRUDO = 200 MB] | receptor |
+| PUT firmado | `lib/almacen.mjs:48` | la URL firma el Content-Length declarado | revision-n3-v12 |
+| /confirmar | `lib/receptor.mjs:185` | HEAD antes de leer: ≤ MAX_CRUDO e igual a lo declarado | revision-n3-v12 |
+| gzip del crudo | `lib/formato.mjs:221` | maxOutputLength = MAX_DESCOMPRIMIDO (96 MiB) | revision-n3-v12, -v13 |
+| Parseo del crudo | `lib/formato.mjs:230-251` | línea por línea; MAX_LINEA = 256, MAX_FILAS = 363 600, corta al pasar filas= | revision-n3-v13 |
+| /pendientes: desde_resumen, desde_crudo | `lib/receptor.mjs:202` | sello válido y no anterior a la cota | revision-n3-v14 † |
+| /pendientes: ¿queda algo por mirar? | `lib/inventario.mjs:40` | aritmético (`hayEsperado`), sin armar los períodos | revision-n3-v14 † |
+| /pendientes: días por pedido | `lib/inventario.mjs:117` | 62 por defecto; ni TORRES_PENDIENTES_DIAS_MAX pasa de 366 | revision-n3-v14 † |
+| /pendientes: limite | `lib/inventario.mjs:116` | 1 a 2000 faltantes | revision-n3 |
+| /pendientes: arranque sin cursor | `lib/inventario.mjs:135` | nunca antes de la cota (así «siguiente» siempre se puede volver a pedir) | revision-n3-v14 |
+| /sin-dato: nombres | `lib/receptor.mjs:215-217` | ≤ 2000 por pedido y sólo entre la cota y ahora | revision-n3-v14 † |
+| /latido | `lib/receptor.mjs:225` | 3 campos numéricos y la deriva; el resto se descarta | receptor |
+
+Quedan acotados por pedido pero NO entre pedidos (falta un límite de tasa, que va en la plataforma, no en este código):
+cada rechazo escribe un objeto en `rechazos/` (`lib/receptor.mjs:138`), y `conflictos/`, `crudo-parcial/` y
+`original/` guardan una copia por contenido distinto. `primerObjeto` (`lib/inventario.mjs:95`, sólo para una torre sin
+alta y sin punto) lista todos sus objetos: como mucho 1100 días × 72 por día, porque lo anterior a la cota ya no entra. El
+robot (`robot-torres.mjs`) lee lo que el receptor ya validó y una ventana de días que elige él. El simulador no va a
+producción.
 
 ## Variables del receptor
 
