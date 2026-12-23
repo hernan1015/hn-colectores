@@ -61,10 +61,14 @@ export function cierreDia(filas, u = UMBRALES_QC) {
   return { cierre: Math.round(c * 1000) / 1000, disponibleMJ: Math.round(disp * 10) / 10, evaluado: true, ok: c >= u.cierre[0] && c <= u.cierre[1] };
 }
 
-/** QC de una serie (ordenada): una entrada por media hora y el resumen del porcentaje de datos buenos. */
-export function qcSerie(filas, cfg = {}) {
+/**
+ * QC de una serie (ordenada): una entrada por media hora y el resumen del porcentaje de datos buenos.
+ * `esperadas` (revisión n3 v3 de Codex, #37-3): las medias horas que DEBÍAN estar (48 en un día); las que faltan cuentan
+ * como no buenas, así 44 buenas + 4 faltantes = 91,7 % y no 100 %.
+ */
+export function qcSerie(filas, cfg = {}, { esperadas = 0 } = {}) {
   const out = filas.map((f, i) => ({ ms: f.ms, ...qcMediaHora(f, { anterior: i ? filas[i - 1] : null, cfg }) }));
-  const n = out.length || 1;
+  const n = Math.max(out.length, esperadas) || 1;
   const bueno = (v) => Math.round(out.filter((q) => !q.marcados[v]).length / n * 1000) / 10;
   const motivos = {};
   for (const q of out) for (const b of q.banderas) motivos[b] = (motivos[b] || 0) + 1;

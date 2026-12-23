@@ -86,10 +86,16 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
     const completos = porDia(filas.filter(conMedicion), { completos: true }).filter((d) => d.dia <= diaAyer);
     const deAyer = completos.find((d) => d.dia === diaAyer);
     const ultimo = deAyer || completos[completos.length - 1];
-    qc[torre] = ultimo ? { dia: ultimo.dia, esAyer: !!deAyer, ...qcSerie(ultimo.filas, cfg).buenosPct } : { dia: null, esAyer: false };
+    qc[torre] = ultimo ? { dia: ultimo.dia, esAyer: !!deAyer, ...qcSerie(ultimo.filas, cfg, { esperadas: 48 }).buenosPct } : { dia: null, esAyer: false };
   }
   const externos = externosDeTorres(resultados);
-  const abiertas = Object.fromEntries(resultados.map((x) => [x.torre, x.fallas.map((f) => f.codigo)]));
+  // revisión n3 v3 de Codex (#37-2): una falla abierta que esta ronda NO pudo evaluar sigue abierta en la memoria
+  // (si no, la histéresis —p. ej. la batería, que cierra recién con más de 5 días proyectados— se perdía tras una ronda ciega)
+  const abiertas = Object.fromEntries(resultados.map((x) => {
+    const antes = (memoria.abiertas || {})[x.torre] || [];
+    const siguen = antes.filter((c) => !x.evaluadas.includes(c));
+    return [x.torre, [...new Set([...x.fallas.map((f) => f.codigo), ...siguen])]];
+  }));
   return { resultados, externos, lineas: lineasResumen(resultados, { qc }), memoria: { ...memoria, bases, abiertas },
     conteos: { torres: lista.length, urgentes: externos.abiertas.filter((a) => a.avisar).length, visita: externos.abiertas.filter((a) => a.severidad === 'visita').length } };
 }
