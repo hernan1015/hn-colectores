@@ -144,7 +144,10 @@ async function principal() {
   if (o.carpeta && !o.seco) throw new Error('--carpeta va sólo con --seco');
   const almacen = o.carpeta ? almacenDeCarpeta(o.carpeta) : almacenDeR2();
   const db = o.seco ? await conectarPglite() : await conectarPg({ url: process.env.PARSEO_PG_URL });
-  const fuentes = o.fuentes ? FUENTES.filter((f) => o.fuentes.includes(f.id)) : FUENTES;
+  /* [22/12 · CONAE] la CONAE va APARTE (fuentes/conae.mjs): sólo con --fuentes conae, y se carga recién acá para que la cadena
+     de estaciones-privadas (que no baja conae-sondas/) no la importe nunca. Necesita la migración XXXX aplicada (número a asignar por local). */
+  const extra = o.fuentes && o.fuentes.includes('conae') ? [(await import('./fuentes/conae.mjs')).default] : [];
+  const fuentes = o.fuentes ? [...FUENTES, ...extra].filter((f) => o.fuentes.includes(f.id)) : FUENTES;
   try {
     const r = await correr({ almacen, db, ahora: o.ahora, horas: o.horas, fuentes });
     console.log(JSON.stringify({ modo: o.seco ? 'seco' : 'real', ...r }));

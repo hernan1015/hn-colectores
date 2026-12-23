@@ -21,5 +21,6 @@ Lo que bajan se guarda en un repositorio privado (permiso limitado a ese reposit
 | colector-gremlin | cada 10 min (apagado hasta que la variable GREMLIN_ON sea «si»; ver gremlin/LEEME.md) | GREMLIN (CIRA/RAMMB SLIDER, GOES-19): radar sintético, no es radar. Las 9 teselas de la Argentina al zoom nativo (2 km), a R2 privado, para validarlo contra el granizo y el radar |
 | colector-metar | cada 30 min (apagado hasta que la variable METAR_ON sea «si»; ver metar/LEEME.md) | METAR/SPECI de los 93 aeropuertos argentinos (aviationweather.gov, NOAA), un pedido por corrida: el crudo y el granizo (GR/GS) parseado a R2 privado, y las últimas 24 h a un depósito público para SATCHI. Idea de familygw/chusmeteo (MIT) |
 | metar-validacion | a mano | la tabla del ojo del granizo contra los METAR con GR/GS (≤ 30 km, ±30 min), a R2 privado |
+| colector-conae-sondas | cada hora (apagado hasta que la variable CONAE_SONDAS_ON sea «si»; el workflow va como conae-sondas/conae-sondas.workflow.yml.txt; ver conae-sondas/LEEME.md) | Red Telemétrica de Humedad y Temperatura del Suelo (SAOCOM, ©CONAE; datos públicos, se cita «CONAE»): la tabla de la última lectura de cada sensor, cada hora, y una vez por día la serie de los activos, de a un pedido, a R2 privado, con el QC (imposibles marcados, nunca usados) |
 
 Los registros de cada corrida muestran sólo cantidades.
