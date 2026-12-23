@@ -122,7 +122,13 @@ export function escribirResumen(torre, filas) {
  * Valida y lee un resumen. `esperado` = leerNombre(nombre) (para cruzar torre y hora).
  * → { ok: true, filas: [obj] } | { ok: false, motivo }
  */
+// (v13) el resumen llega por /archivo (≤ MAX_DIRECTO, 4 MB, sin comprimir): antes del split se CUENTAN los fines de línea
+// sobre los bytes. Una fila real tiene todas las columnas (bastante más de 40 bytes), así que un resumen legítimo de 4 MB
+// tiene menos de 100 000 líneas; 4 millones de saltos de línea se rechazan sin armar el arreglo.
+export const MAX_LINEAS_RESUMEN = 100000;
 export function leerResumen(buf, esperado = null) {
+  let saltos = 0;
+  for (let i = buf.indexOf(0x0a); i !== -1; i = buf.indexOf(0x0a, i + 1)) if (++saltos > MAX_LINEAS_RESUMEN) return { ok: false, definitivo: true, motivo: `el resumen pasa de ${MAX_LINEAS_RESUMEN} líneas (MAX_LINEAS_RESUMEN)` };
   let txt;
   try { txt = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return { ok: false, motivo: 'no es UTF-8' }; }
   if (!txt.endsWith('\n')) return { ok: false, motivo: 'cortado (sin fin de línea final)' };
@@ -180,9 +186,16 @@ export function escribirCrudo(torre, inicioMs, hz, filas, nivel = 6) {
 // distinto del declarado para la torre) se acepta como PARCIAL: se guarda aparte (crudo-parcial/) y el inventario lo sigue
 // contando como FALTANTE (y lo lista en «parciales»), nunca como presente.
 export const COBERTURA_MIN = 0.99;
-// (v12) tope de lo DESCOMPRIMIDO de un crudo: una hora a 100 Hz (el máximo de hz=) son 360 000 filas de ~70 bytes, ~25 MB;
-// 64 MiB deja margen. Un gzip que se expande más (bomba de descompresión) se corta al llegar al tope y se rechaza sin reenvío.
-export const MAX_DESCOMPRIMIDO = 64 * 1024 * 1024;
+// (v12/v13) TOPES del crudo, con la cuenta (revisión n3 v13 de Codex). El crudo canónico lo escribe escribirCrudo con
+// `join(',')` de números de JS: el número más largo que puede salir es de 24 caracteres (-1.7976931348623157e+308), SEG va
+// con 3 decimales (hasta 3599.999, 8) y son 10 columnas: la fila más larga posible es 8 + 9 × 24 + 9 comas = 233 bytes
+// (+ el fin de línea). MAX_LINEA = 256 (también alcanza para la cabecera: ~60 bytes + la torre, que tiene hasta 100).
+// MAX_FILAS = la frecuencia máxima (100 Hz, el tope de hz=) × la hora (3600 s) + 1 % de margen = 363 600.
+// MAX_DESCOMPRIMIDO ≥ (MAX_FILAS + 2 de cabecera) × (MAX_LINEA + 1 del fin de línea) = 93 445 714 bytes → 96 MiB (con 64 MiB, un crudo
+// válido de 100 Hz con números largos se rechazaba). Pasado cualquiera de los tres: 422 con motivo, sin pedir reenvío.
+export const MAX_LINEA = 256;
+export const MAX_FILAS = Math.round(100 * 3600 * 1.01);
+export const MAX_DESCOMPRIMIDO = 96 * 1024 * 1024;
 // CO2 y H2O: las unidades cambian con el instrumento (densidad o fracción molar) y el ruido puede dar valores apenas negativos:
 // para ellos sólo se exige un número finito, distinto de -9999 y de magnitud razonable.
 export const RANGO_CRUDO = Object.freeze({ U: [-60, 60], V: [-60, 60], W: [-20, 20], TS: [-60, 70], CO2: [-1e5, 1e5], H2O: [-1e5, 1e5] });
@@ -195,29 +208,43 @@ const I_MED = ['U', 'V', 'W', 'TS', 'CO2', 'H2O'].map((c) => [c, COLUMNAS_CRUDO.
  * | { ok: true, hz, filas, esperadas, validas, cobertura, parcial, motivoParcial, datos }
  */
 export function leerCrudo(buf, esperado = null, { conFilas = false, segundos = 3600, hz: hzDeclarado = null } = {}) {
-  let txt;
-  try { txt = zlib.gunzipSync(buf, { maxOutputLength: MAX_DESCOMPRIMIDO }).toString('utf8'); } catch (e) {
+  let raw;
+  try { raw = zlib.gunzipSync(buf, { maxOutputLength: MAX_DESCOMPRIMIDO }); } catch (e) {
     if (e && (e.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError)) return { ok: false, definitivo: true, motivo: `descomprimido pasa de ${MAX_DESCOMPRIMIDO} bytes (¿bomba de gzip?)` };
     return { ok: false, motivo: 'gzip roto o cortado' };
   }
-  if (!txt.endsWith('\n')) return { ok: false, motivo: 'cortado (sin fin de línea final)' };
-  const lineas = txt.split('\n').slice(0, -1);
-  const cab = leerCabecera(lineas[0], 'crudo');
+  if (!raw.length || raw[raw.length - 1] !== 0x0a) return { ok: false, motivo: 'cortado (sin fin de línea final)' };
+  // (v13) parseo INCREMENTAL: línea por línea sobre el búfer, sin un split global ni el texto entero en memoria; cada línea
+  // se mide ANTES de convertirla a texto
+  let pos = 0, nro = 0;
+  const LARGA = Symbol('larga');
+  const sigLinea = () => { const fin = raw.indexOf(0x0a, pos); nro++; if (fin - pos > MAX_LINEA) return LARGA; const l = raw.toString('utf8', pos, fin); pos = fin + 1; return l; };
+  const larga = () => ({ ok: false, definitivo: true, motivo: `la línea ${nro} pasa de ${MAX_LINEA} bytes (MAX_LINEA)` });
+  const l0 = sigLinea();
+  if (l0 === LARGA) return larga();
+  const cab = leerCabecera(l0, 'crudo');
   if (!cab) return { ok: false, motivo: 'sin cabecera hn-torre crudo v1' };
   if (esperado && (cab.torre !== esperado.torre || deSello(cab.inicio) !== esperado.ms)) return { ok: false, motivo: 'la cabecera no coincide con el nombre' };
   const n = Number(cab.filas), hz = Number(cab.hz);
   if (!Number.isInteger(n) || n < 1 || !(hz >= 1 && hz <= 100)) return { ok: false, motivo: 'filas= o hz= inválido' };
-  if ((lineas[1] || '') !== COLUMNAS_CRUDO.join(',')) return { ok: false, motivo: 'columnas del crudo distintas de las del formato' };
-  if (lineas.length - 2 !== n) return { ok: false, motivo: `filas: dice ${n}, trae ${lineas.length - 2}` };
+  if (n > MAX_FILAS) return { ok: false, definitivo: true, motivo: `filas=${n} pasa de ${MAX_FILAS} (MAX_FILAS: 100 Hz × 3600 s + 1 %)` };
+  const l1 = pos < raw.length ? sigLinea() : '';
+  if (l1 === LARGA) return larga();
+  if (l1 !== COLUMNAS_CRUDO.join(',')) return { ok: false, motivo: 'columnas del crudo distintas de las del formato' };
   const nc = COLUMNAS_CRUDO.length;
   const filas = conFilas ? [] : null;
   const dur = Number(segundos) > 0 ? Number(segundos) : 3600;
   const esperadas = Math.max(1, Math.round(hz * dur));
   const ranuras = new Uint8Array(esperadas);
   let validas = 0, antSeg = -Infinity, fueraHora = 0, atras = 0, invalidos = 0;
-  for (let i = 2; i < lineas.length; i++) {
-    const v = lineas[i].split(',');
-    if (v.length !== nc) return { ok: false, motivo: 'una fila con otra cantidad de columnas' };
+  let leidas = 0;
+  while (pos < raw.length) {
+    if (leidas === n) return { ok: false, motivo: `filas: dice ${n}, trae más` };   // se corta acá: nunca se recorre lo que sobra
+    const l = sigLinea();
+    if (l === LARGA) return larga();
+    leidas++;
+    const v = l.split(',');
+    if (v.length !== nc) return { ok: false, motivo: `una fila con otra cantidad de columnas (línea ${nro})` };
     if (conFilas) filas.push(v.map(Number));
     const seg = v[0] === '' ? NaN : Number(v[0]);
     if (!Number.isFinite(seg) || seg < 0 || seg >= dur) { fueraHora++; continue; }
@@ -232,6 +259,7 @@ export function leerCrudo(buf, esperado = null, { conFilas = false, segundos = 3
     const k = Math.min(esperadas - 1, Math.floor(seg * hz + 1e-6));
     if (!ranuras[k]) { ranuras[k] = 1; validas++; }
   }
+  if (leidas !== n) return { ok: false, motivo: `filas: dice ${n}, trae ${leidas}` };
   const cobertura = validas / esperadas;
   const otroHz = hzDeclarado != null && Number(hzDeclarado) !== hz;
   const motivos = [];

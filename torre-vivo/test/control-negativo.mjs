@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -18,7 +18,7 @@ const MUTANTES = [
   ['receptor · escribe aunque exista (pisa duplicados)', 'torre-vivo/lib/receptor.mjs', '{ soloSiNoExiste: true, tipo:', '{ soloSiNoExiste: false, tipo:', RAPIDOS],
   ['receptor · acepta archivos de otra torre', 'torre-vivo/lib/receptor.mjs', "if (n.torre !== torre) return r(403", "if (false) return r(403", RAPIDOS],
   ['credencial · no compara el token', 'torre-vivo/lib/credenciales.mjs', 'if (!crypto.timingSafeEqual(a, b))', 'if (false)', RAPIDOS],
-  ['formato · no cuenta las filas del crudo', 'torre-vivo/lib/formato.mjs', "if (lineas.length - 2 !== n) return { ok: false", "if (false) return { ok: false", RAPIDOS],
+  ['formato · no cuenta las filas del crudo', 'torre-vivo/lib/formato.mjs', "if (leidas !== n) return { ok: false", "if (false) return { ok: false", RAPIDOS],
   ['inventario · ignora los «sin dato» (la cuenta del CAN)', 'torre-vivo/lib/inventario.mjs', 'else if (sd.has(sello(t))) out.sinDato++;\n      else { out.faltan.push(', 'else { out.faltan.push(', RAPIDOS],
   ['inventario · ignora los «sin dato» (los pendientes)', 'torre-vivo/lib/inventario.mjs', 'else if (sd.has(sello(t))) out.sinDato++;          // hueco real', '// hueco real', RAPIDOS],
   ['qc · sin la regla de lluvia', 'torre-vivo/lib/qc.mjs', "marca(['FC', 'LE'], 'lluvia');", ';', RAPIDOS],
@@ -126,6 +126,12 @@ const MUTANTES = [
   ['v12 · /confirmar lee el cuerpo para medir', 'torre-vivo/lib/receptor.mjs', 'const tam = await almacen.tamano(kEntrada);', 'const tam = (await almacen.leer(kEntrada))?.length ?? null;', RAPIDOS],
   ['v12 · gzip sin tope de salida', 'torre-vivo/lib/formato.mjs', 'zlib.gunzipSync(buf, { maxOutputLength: MAX_DESCOMPRIMIDO })', 'zlib.gunzipSync(buf)', RAPIDOS],
   ['v12 · la bomba se pide reenviar', 'torre-vivo/lib/receptor.mjs', 'reenviar: !v.definitivo', 'reenviar: true', RAPIDOS],
+  ['v13 · sin tope de largo de línea', 'torre-vivo/lib/formato.mjs', 'if (fin - pos > MAX_LINEA) return LARGA;', '', RAPIDOS],
+  ['v13 · sin tope de filas', 'torre-vivo/lib/formato.mjs', 'if (n > MAX_FILAS) return', 'if (false) return', RAPIDOS],
+  ['v13 · no corta al pasar las filas declaradas', 'torre-vivo/lib/formato.mjs', 'if (leidas === n) return', 'if (false) return', RAPIDOS],
+  ['v13 · tope de 64 MiB (no alcanza a 100 Hz)', 'torre-vivo/lib/formato.mjs', 'export const MAX_DESCOMPRIMIDO = 96 * 1024 * 1024;', 'export const MAX_DESCOMPRIMIDO = 64 * 1024 * 1024;', RAPIDOS],
+  ['v13 · el resumen no cuenta sus líneas', 'torre-vivo/lib/formato.mjs', 'if (++saltos > MAX_LINEAS_RESUMEN)', 'if (false)', RAPIDOS],
+  ['v13 · el tope de línea pide reenvío', 'torre-vivo/lib/formato.mjs', '({ ok: false, definitivo: true, motivo: `la línea', '({ ok: false, motivo: `la línea', RAPIDOS],
   ['v9 · pendiente por los extremos (sin la mediana)', 'torre-vivo/lib/fallas.mjs', '  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;', '  return (ys[ys.length - 1] - ys[0]) / (ys.length - 1);', RAPIDOS],
 ];
 

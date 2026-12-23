@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v12).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v13).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -145,6 +145,16 @@ Duodécima vuelta (seguridad de la subida directa):
   borra sin bajar el cuerpo.
 - El gzip se descomprime con tope (`MAX_DESCOMPRIMIDO` = 64 MiB, `maxOutputLength` de zlib): una bomba de descompresión se
   corta al llegar al tope y se rechaza (422) sin pedir reenvío.
+
+Decimotercera vuelta (seguridad del parseo):
+
+- El crudo se parsea LÍNEA POR LÍNEA sobre el búfer descomprimido, sin un split global ni el texto entero: la cabecera se
+  valida primero (inválida: 422 sin seguir), y se corta apenas pasa las filas declaradas o una fila no tiene las columnas.
+- Topes con la cuenta: la fila más larga posible del crudo canónico es de 233 bytes (SEG con 3 decimales y 9 números de JS
+  de hasta 24 caracteres) → `MAX_LINEA` = 256; `MAX_FILAS` = 100 Hz × 3600 s + 1 % = 363 600; `MAX_DESCOMPRIMIDO` ≥
+  363 602 × 257 = 93,4 MB → 96 MiB (64 MiB no alcanzaba para un crudo válido de 100 Hz con números largos). Pasado
+  cualquiera: 422 con motivo, sin pedir reenvío.
+- El resumen (≤ 4 MB por /archivo) cuenta sus fines de línea sobre los bytes antes de partirlo: más de 100 000 → 422.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 
