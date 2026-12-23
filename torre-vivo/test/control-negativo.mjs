@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -90,7 +90,7 @@ const MUTANTES = [
   ['v6 (a) · se recupera sin latido', 'torre-vivo/lib/fallas.mjs', "if (!latidoOk) for (const c of ['callada', 'perdida-datos'])", "if (false) for (const c of ['callada', 'perdida-datos'])", RAPIDOS],
   ['v6 (b) · las filas de sólo P no entran al QC del día', 'torre-vivo/robot-torres.mjs', "diaLocal(f.ms - 1) === d && (conMedicion(f) || Number.isFinite(f.P))", "diaLocal(f.ms - 1) === d && conMedicion(f)", RAPIDOS],
   ['v6 (c) · ruido suma tríos de segmentos distintos', 'torre-vivo/lib/fallas.mjs', 'racha++; trios = Math.max(trios, racha);', 'racha++; trios++;', RAPIDOS],
-  ['v6 (d) · la carga sola anula la proyección', 'torre-vivo/lib/fallas.mjs', "const tensionRecupera = !abiertas.has('bateria') ||", 'const tensionRecupera = true ||', RAPIDOS],
+  ['v6 (d) · la carga sola anula la proyección', 'torre-vivo/lib/fallas.mjs', 'const tensionRecupera = bateriaSana({ u, ult, u24 }) === true;', 'const tensionRecupera = true;', RAPIDOS],
   ['v6 (e) · cierre-cae con el último día lluvioso', 'torre-vivo/lib/fallas.mjs', "noEval.add('cierre-cae'); sinColumnas.set('cierre-cae', 'el último día completo fue lluvioso o sin cierre medible: no hay evidencia');", '', RAPIDOS],
   ['v6 propiedades · NaN en el último V_BAT', 'torre-vivo/lib/fallas.mjs', "if (!Number.isFinite(ult.V_BAT)) for (const c of ['bateria', 'bateria-baja'])", "if (ult.V_BAT == null) for (const c of ['bateria', 'bateria-baja'])", RAPIDOS],
   ['v6 propiedades · NaN como deriva del reloj', 'torre-vivo/lib/fallas.mjs', 'const deriva = Number.isFinite(derivaCruda) ? derivaCruda : null;', 'const deriva = derivaCruda ?? null;', RAPIDOS],
@@ -105,6 +105,10 @@ const MUTANTES = [
   ['v7 propiedades · días completos con filas de sólo lluvia', 'torre-vivo/lib/fallas.mjs', 'd.filas.filter((f) => MED_COLS.some((c) => Number.isFinite(f[c]))).length >= 44', 'd.filas.length >= 44', RAPIDOS],
   ['v7 · el pluviómetro se recupera sin lluvia', 'torre-vivo/lib/fallas.mjs', "'pluviometro': (x) => si(x.ayerD && x.ayerD.filas.some((f) => fin(f.P) && f.P > 0)", "'pluviometro': (x) => si(x.ayerD", RAPIDOS],
   ['v7 · cierre-cae se recupera fuera de la banda', 'torre-vivo/lib/fallas.mjs', '&& d.cierre <= UMBRALES_QC.cierre[1])', ')', RAPIDOS],
+  // revisión n3 v8 de Codex: la misma exigencia para abrir que para no cerrar; las retenidas en el resumen
+  ['v8 · sin incidente abierto la carga breve anula la proyección', 'torre-vivo/lib/fallas.mjs', 'const tensionRecupera = bateriaSana({ u, ult, u24 }) === true;', "const tensionRecupera = !abiertas.has('bateria') || bateriaSana({ u, ult, u24 }) === true;", RAPIDOS],
+  ['v8 · el resumen calla las retenidas', 'torre-vivo/lib/avisos.mjs', ': urg.length || retenidas.length ?', ': urg.length ?', RAPIDOS],
+  ['v8 · la ronda no devuelve las retenidas', 'torre-vivo/lib/fallas.mjs', '  return { fallas, evaluadas, retenidas, incluidas', '  return { fallas, evaluadas, retenidas: [], incluidas', RAPIDOS],
 ];
 
 const COPIAR = ['torre-vivo', 'sipan-alto-valle/lib'];

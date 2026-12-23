@@ -127,7 +127,9 @@ test('#37-3 SIN COLUMNAS: si dejan de venir SIGNAL_IRGA, DIAG_IRGA_FRAC y DESCAR
   assert.ok(!v.mails.some((m) => m.tipo === 'resuelto'));
   const lineas = lineasResumen([{ torre: 'torre-a', ...r }]).join('\n');
   assert.match(lineas, /NO EVALUADAS[^\n]*analizador-ciego \(faltan las columnas SIGNAL_IRGA y DIAG_IRGA_FRAC\)/);
-  assert.match(lineas, /nada urgente en lo evaluado, pero \d+ SIN EVALUAR/);   // (desde la revisión v3, nunca «sin urgencias»)
+  // (v8) lo abierto que no se pudo mirar sigue abierto y el resumen lo dice: nunca «nada urgente» ni «sin urgencias»
+  assert.match(lineas, /2 sigue\(n\) abierta\(s\): sin recuperación demostrada/);
+  assert.doesNotMatch(lineas, /nada urgente|sin urgencias/);
   // CONTROL: las mismas horas con las columnas (sanas) → evaluadas, y el incidente se cierra con «resuelto»
   const sanas = serieSana(6, T0);
   const r2 = evalua(sanas, ['analizador-ciego']);
