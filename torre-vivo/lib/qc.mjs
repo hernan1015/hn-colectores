@@ -61,6 +61,10 @@ export function cierreDia(filas, u = UMBRALES_QC) {
   return { cierre: Math.round(c * 1000) / 1000, disponibleMJ: Math.round(disp * 10) / 10, evaluado: true, ok: c >= u.cierre[0] && c <= u.cierre[1] };
 }
 
+// I2 (revisión n3 v5 de Codex): la fila anterior sólo es contexto si es la media hora INMEDIATAMENTE anterior
+// (el mismo criterio que `consecutivas` de fallas.mjs; acá sin importarlo para no hacer un ciclo de módulos)
+const consecutivas = (a, b) => !!(a && b) && b.ms - a.ms === 1800e3;
+
 /**
  * QC de una serie (ordenada): una entrada por media hora y el resumen del porcentaje de datos buenos.
  * `esperadas` (revisión n3 v3 de Codex, #37-3): las medias horas que DEBÍAN estar (48 en un día); las que faltan cuentan
@@ -69,7 +73,7 @@ export function cierreDia(filas, u = UMBRALES_QC) {
 export function qcSerie(filas, cfg = {}, { esperadas = 0, anterior = null } = {}) {
   // `anterior` (revisión n3 v4 de Codex): la media hora INMEDIATAMENTE anterior a la serie, sólo como contexto (lluvia
   // previa): marca a la primera, pero no entra en el denominador
-  const out = filas.map((f, i) => ({ ms: f.ms, ...qcMediaHora(f, { anterior: i ? filas[i - 1] : (anterior && anterior.ms === f.ms - 1800e3 ? anterior : null), cfg }) }));
+  const out = filas.map((f, i) => ({ ms: f.ms, ...qcMediaHora(f, { anterior: i ? (consecutivas(filas[i - 1], f) ? filas[i - 1] : null) : (consecutivas(anterior, f) ? anterior : null), cfg }) }));
   const n = Math.max(out.length, esperadas) || 1;
   const bueno = (v) => Math.round(out.filter((q) => !q.marcados[v]).length / n * 1000) / 10;
   const motivos = {};

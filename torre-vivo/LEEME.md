@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2, -v3, -v4).test.mjs (bloqueantes de las cuatro vueltas de Codex)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v5).test.mjs y propiedades-fallas.test.mjs (2000 rondas al azar, semilla fija)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -61,6 +61,18 @@ Cuarta vuelta:
   mediciones VÁLIDAS de cada una en su ventana (≥3; más donde la cuenta lo pide). Sin eso, «no evaluada» con motivo y la
   abierta no se cierra. Fuera de la tabla, con su regla: clavada-<v>, reloj, cierre-cae, incoherente-satelite.
 - El QC de ayer recibe la media hora anterior al día como contexto (lluvia previa), sin contarla.
+
+Quinta vuelta, por invariantes (`test/propiedades-fallas.test.mjs` los comprueba en 2000 rondas al azar con huecos, NaN,
+lluvia y escalamientos; los oráculos recalculan todo sin usar `lib/fallas.mjs`):
+
+- I1: un código se cierra sólo si se lo miró y dio ausente. Al escalar (lente-sucia/banderas → analizador-ciego,
+  sonico-descartes → sonico-ciego, bateria-baja → bateria, gabinete-humedo → gabinete-agua, reloj-deriva → reloj) el
+  menor se mira igual; presente y abierto sigue abierto, presente y cerrado queda `incluidas` en el mayor. RH saturada
+  no prueba que el sensor ande: clavada-RH queda no evaluada.
+- I2: lo que se declara continuo exige sellos seguidos de 30 min (`consecutivas`/`continua`): contexto del QC, clavada-*,
+  tríos del ruido de TA (6 tríos seguidos). La lluvia previa vale aunque la fila traiga sólo P.
+- I3: la carga que anula la proyección de la batería tiene que ser posterior al último mínimo de tensión.
+- I4: el satélite sólo con días de LE entero (≥44 de 48); un LE faltante nunca cuenta como cero.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

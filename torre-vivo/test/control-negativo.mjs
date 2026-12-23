@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -26,12 +26,12 @@ const MUTANTES = [
   ['fallas · sin lente sucia', 'torre-vivo/lib/fallas.mjs', 'senal24 < u.senalSuciaPct)', 'senal24 < 0)', RAPIDOS],
   ['fallas · las banderas con lluvia cuentan', 'torre-vivo/lib/fallas.mjs', 'secas6 = u6.filter((f) => !llovio(filas, f.ms, 3));', 'secas6 = u6;', RAPIDOS],
   ['fallas · sin torre inclinada', 'torre-vivo/lib/fallas.mjs', 'Math.abs(incl - base.inclinacionDeg) > u.inclinacionDeg)', 'false)', RAPIDOS],
-  ['fallas · sin proyección de batería', 'torre-vivo/lib/fallas.mjs', 'if (m > u.bateriaPendienteVdia || !bajando) return { dias: null, minimos };', 'return { dias: null, minimos };', RAPIDOS],
+  ['fallas · sin proyección de batería', 'torre-vivo/lib/fallas.mjs', 'if (m > u.bateriaPendienteVdia || !bajando) return { dias: null, minimos, msUltimoMinimo };', 'return { dias: null, minimos, msUltimoMinimo };', RAPIDOS],
   ['fallas · sin histéresis de batería', 'torre-vivo/lib/fallas.mjs', "abiertas.has('bateria') ? u.bateriaCierreDias : u.bateriaUrgenteDias", 'u.bateriaUrgenteDias', SIM],
   ['fallas · sin agua en el gabinete', 'torre-vivo/lib/fallas.mjs', 'rh2 > u.gabineteAguaRh)', 'rh2 > 999)', RAPIDOS],
   ['fallas · el reloj no se mira', 'torre-vivo/lib/fallas.mjs', 'Math.abs(deriva) > u.relojVisitaS)', 'false)', RAPIDOS],
-  ['fallas · RH saturado cuenta como clavado', 'torre-vivo/lib/fallas.mjs', "if (v === 'RH' && xs[0] >= 99.5) continue;", '', RAPIDOS],
-  ['fallas · lo no evaluable se da por sano (cierra)', 'torre-vivo/lib/fallas.mjs', 'const evaluadas = CODIGOS.filter((c) => !noEval.has(c));', 'const evaluadas = [...CODIGOS];', RAPIDOS],
+  ['fallas · RH saturado cuenta como clavado', 'torre-vivo/lib/fallas.mjs', "if (v === 'RH' && xs[0] >= 99.5) {", 'if (false) {', RAPIDOS],
+  ['fallas · lo no evaluable se da por sano (cierra)', 'torre-vivo/lib/fallas.mjs', 'const evaluadas = CODIGOS.filter((c) => !noEval.has(c) && !subsumidas.has(c));', 'const evaluadas = [...CODIGOS];', RAPIDOS],
   ['incidentes · el aviso se repite', 'torre-vivo/lib/incidentes.mjs', 'if (a.avisar && !i.avisado) {', 'if (a.avisar) {', RAPIDOS],
   ['incidentes · lo no evaluado se cierra', 'torre-vivo/lib/incidentes.mjs', 'if (abiertasPorClave.has(clave) || !ev.has(clave)) continue;', 'if (abiertasPorClave.has(clave)) continue;', RAPIDOS],
   // revisión n3 de Codex (NO ENTRA de #37 y bloqueantes 2 y 4 de #38)
@@ -65,7 +65,7 @@ const MUTANTES = [
   ['v3 #37-1 · el analizador cierra con un solo valor', 'torre-vivo/lib/fallas.mjs', "'analizador-ciego': { cols: ['SIGNAL_IRGA', 'DIAG_IRGA_FRAC'], min: 3,", "'analizador-ciego': { cols: ['SIGNAL_IRGA', 'DIAG_IRGA_FRAC'], min: 1,", RAPIDOS],
   ['v3 #37-2 · la ronda ciega borra la abierta', 'torre-vivo/robot-torres.mjs', 'const siguen = antes.filter((c) => !x.evaluadas.includes(c));', 'const siguen = [];', RAPIDOS],
   ['v3 #37-3 · QC sobre las recibidas', 'torre-vivo/lib/qc.mjs', 'const n = Math.max(out.length, esperadas) || 1;', 'const n = out.length || 1;', RAPIDOS],
-  ['v3 #38 · noEvaluadas sólo con columnas faltantes', 'torre-vivo/lib/fallas.mjs', 'CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c))', 'CODIGOS.filter((c) => sinColumnas.has(c) && !abiertasAhora.has(c))', RAPIDOS],
+  ['v3 #38 · noEvaluadas sólo con columnas faltantes', 'torre-vivo/lib/fallas.mjs', 'CODIGOS.filter((c) => noEval.has(c) && !abiertasAhora.has(c) && !subsumidas.has(c))', 'CODIGOS.filter((c) => sinColumnas.has(c) && !abiertasAhora.has(c) && !subsumidas.has(c))', RAPIDOS],
   ['v3 #38 · con no evaluadas dice «sin urgencias»', 'torre-vivo/lib/avisos.mjs', "noEvaluadas.length ? `nada urgente en lo evaluado", "false ? `nada urgente en lo evaluado", RAPIDOS],
   // revisión n3 v4 de Codex: una sola regla de cobertura (alcanza con que una cuente filas en vez de válidas para que muera)
   ['v4 cobertura · cuenta filas, no mediciones válidas', 'torre-vivo/lib/fallas.mjs', 'const validas = (fs, c) => fs.filter((f) => f[c] != null && Number.isFinite(f[c])).length;', 'const validas = (fs, c) => (fs.some((f) => f[c] != null) ? fs.length : 0);', RAPIDOS],
@@ -73,8 +73,18 @@ const MUTANTES = [
   ['v4 cobertura · gabinete-agua con 1 válida', 'torre-vivo/lib/fallas.mjs', "'gabinete-agua': { cols: ['RH_GABINETE'], min: 3,", "'gabinete-agua': { cols: ['RH_GABINETE'], min: 1,", RAPIDOS],
   ['v4 cobertura · gabinete-calor sin cobertura', 'torre-vivo/lib/fallas.mjs', 'cubre(\'gabinete-calor\', u24);', '', RAPIDOS],
   ['v4 cobertura · pluviómetro con 1 válida', 'torre-vivo/lib/fallas.mjs', "'pluviometro': { cols: ['P'], min: 40,", "'pluviometro': { cols: ['P'], min: 1,", RAPIDOS],
-  ['v4 QC · sin la media hora previa', 'torre-vivo/lib/qc.mjs', "(anterior && anterior.ms === f.ms - 1800e3 ? anterior : null)", 'null', RAPIDOS],
+  ['v4 QC · sin la media hora previa', 'torre-vivo/lib/qc.mjs', '(consecutivas(anterior, f) ? anterior : null)', 'null', RAPIDOS],
   ['v4 QC · la previa entra al denominador', 'torre-vivo/robot-torres.mjs', "{ esperadas: 48, anterior: filas.find(", "{ esperadas: 48, anterior: null && filas.find(", RAPIDOS],
+  // revisión n3 v5 de Codex: un mutante por invariante (los matan los tests dirigidos y las propiedades al azar)
+  ['v5 I1 · el menor no se mira al escalar (else if)', 'torre-vivo/lib/fallas.mjs', "const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor) || abiertas.has(f.codigo)) fallas.push(f); else subsumidas.add(f.codigo); };", "const pushMenor = (mayor, f) => { if (!fallas.some((x) => x.codigo === mayor)) fallas.push(f); };", RAPIDOS],
+  ['v5 I1 · RH saturada da clavada-RH por ausente', 'torre-vivo/lib/fallas.mjs', "{ noEval.add('clavada-RH'); sinColumnas.set('clavada-RH', 'RH saturada (niebla o rocío): no se puede saber'); continue; }", 'continue;', RAPIDOS],
+  ['v5 I2 · QC con contexto de una fila que no es la anterior', 'torre-vivo/lib/qc.mjs', 'anterior: i ? (consecutivas(filas[i - 1], f) ? filas[i - 1] : null)', 'anterior: i ? filas[i - 1]', RAPIDOS],
+  ['v5 I2 · clavada con huecos', 'torre-vivo/lib/fallas.mjs', 'const ventanaOk = ventanaLlena && continua(ventana);', 'const ventanaOk = ventanaLlena;', RAPIDOS],
+  ['v5 I2 · clavada con NaN', 'torre-vivo/lib/fallas.mjs', 'ventana.some((f) => !Number.isFinite(f[v]))', 'ventana.some((f) => f[v] == null)', RAPIDOS],
+  ['v5 I2 · ruido con tríos no seguidos', 'torre-vivo/lib/fallas.mjs', 'if (!consecutivas(uR[i - 1], uR[i]) || !consecutivas(uR[i], uR[i + 1])) continue;', '', RAPIDOS],
+  ['v5 I2 · lluvia previa sólo con mediciones', 'torre-vivo/robot-torres.mjs', '(conMedicion(f) || Number.isFinite(f.P))', 'conMedicion(f)', RAPIDOS],
+  ['v5 I3 · cualquier carga anula la proyección', 'torre-vivo/lib/fallas.mjs', 'filas.some((f) => f.ms > proyCruda.msUltimoMinimo && f.ms <= ahoraMs && cargaNormal(f))', 'filas.some((f) => f.ms > ahoraMs - 72 * H && f.ms <= ahoraMs && cargaNormal(f))', RAPIDOS],
+  ['v5 I4 · LE faltante cuenta como cero', 'torre-vivo/lib/fallas.mjs', 'if (val.length < 44) return null;', '', RAPIDOS],
 ];
 
 const COPIAR = ['torre-vivo', 'sipan-alto-valle/lib'];
