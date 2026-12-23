@@ -252,7 +252,7 @@ test('#38 v7 batería urgente abierta y estabilizada BAJA (mínimos 12,2 → 12,
   const { serieSana } = await import('../../torre-vivo/test/ayuda.mjs');
   const t = AHORA_RESUMEN, DIA = 24 * H, desde = t - 30 * 60e3 - 6 * DIA, fin = t - 30 * 60e3;
   const base = { ...lineaDeBase(serieSana(3, desde)), cargaMax: 6 };
-  const minimo = (x) => [11.9, 11.9, 12.1, 12.2, 12.3, 12.4][Math.min(Math.floor((fin - x) / DIA), 5)];
+  const minimo = (x) => [11.9, 11.9, 11.9, 11.9, 12.2, 12.4][Math.min(Math.floor((fin - x) / DIA), 5)];   // (v9: con Theil-Sen la caída con meseta se proyecta; acá quedó plana en 11,9 V)
   const evalua = (vuelve) => evaluarTorre({ filas: serieSana(6, desde, (f, x) => { f.V_BAT = vuelve && x > fin - 25 * H ? 12.6 : minimo(x); f.I_CARGA = vuelve && x > fin - 25 * H ? 6 : 0; }),
     ahoraMs: t, base, red: { co2Mediodia: 402 }, latido: null, abiertas: ['bateria'] });
   const r = evalua(false);
