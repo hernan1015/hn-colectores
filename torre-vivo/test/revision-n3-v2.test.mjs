@@ -171,8 +171,8 @@ test('v2 #38-2 con la torre CALLADA, las fallas físicas van a «no evaluadas» 
   assert.ok(r.noEvaluadas.length > 20 && r.noEvaluadas.some((x) => x.codigo === 'bateria') && r.noEvaluadas.every((x) => /callada/.test(x.motivo)));
   const txt = lineasResumen([{ torre: 'torre-a', ...r }]).join('\n');
   assert.doesNotMatch(txt, /sin urgencias/);
-  assert.match(txt, /CALLADA \(comunicacion\) · no se pudieron evaluar sus fallas físicas/);
-  assert.match(txt, /NO EVALUADAS[^\n]*fallas físicas \(torre callada/);
+  assert.match(txt, /CALLADA \(comunicacion\) · \d+ SIN EVALUAR \(no se pudo mirar nada\)/);
+  assert.match(txt, /NO EVALUADAS[^\n]*las \d+ \(torre callada/);
   // CONTROL: una torre con TODO evaluado (desde v3, «sin urgencias» sólo si no queda nada sin evaluar)
   assert.match(lineasResumen([{ torre: 'torre-a', fallas: [], evaluadas: [], noEvaluadas: [] }]).join('\n'), /torre-a: sin urgencias/);
 });

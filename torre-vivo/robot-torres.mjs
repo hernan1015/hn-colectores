@@ -86,7 +86,7 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
     const completos = porDia(filas.filter(conMedicion), { completos: true }).filter((d) => d.dia <= diaAyer);
     const deAyer = completos.find((d) => d.dia === diaAyer);
     const ultimo = deAyer || completos[completos.length - 1];
-    qc[torre] = ultimo ? { dia: ultimo.dia, esAyer: !!deAyer, ...qcSerie(ultimo.filas, cfg, { esperadas: 48 }).buenosPct } : { dia: null, esAyer: false };
+    qc[torre] = ultimo ? { dia: ultimo.dia, esAyer: !!deAyer, ...qcSerie(ultimo.filas, cfg, { esperadas: 48, anterior: filas.find((f) => f.ms === ultimo.filas[0].ms - 1800e3 && conMedicion(f)) || null }).buenosPct } : { dia: null, esAyer: false };
   }
   const externos = externosDeTorres(resultados);
   // revisión n3 v3 de Codex (#37-2): una falla abierta que esta ronda NO pudo evaluar sigue abierta en la memoria
