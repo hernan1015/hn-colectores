@@ -221,7 +221,10 @@ async function main() {
     const f = arg('--evaluacion');
     if (!f) throw new Error('mandar necesita --evaluacion (la de evaluar): no se vuelve a leer');
     const { mandar, desdeEntorno } = await import('../vigia/lib/correo.mjs');
-    const r = await ejecutarMandar(JSON.parse(fs.readFileSync(f, 'utf8')), { enviar: mandar, cfg: desdeEntorno(), dirEstado, almacen: await almacenDeEntorno(env), claveCache: claveDeCache(env.R2_SECRET_ACCESS_KEY) });
+    const ev = JSON.parse(fs.readFileSync(f, 'utf8'));
+    // Decisión del maker (22/12, 21:3x): UN solo aviso por día, el resumen de las 9. Los inmediatos sólo con ROBOT_INMEDIATOS=si.
+    if (ev && Array.isArray(ev.mails) && env.ROBOT_INMEDIATOS !== 'si') ev.mails = ev.mails.filter((m) => m.tipo !== 'inmediato');
+    const r = await ejecutarMandar(ev, { enviar: mandar, cfg: desdeEntorno(), dirEstado, almacen: await almacenDeEntorno(env), claveCache: claveDeCache(env.R2_SECRET_ACCESS_KEY) });
     console.log('robot-avisos:', r.enviados ? r.enviados + ' mail(s) enviado(s)' : r.motivo);
     return;
   }
