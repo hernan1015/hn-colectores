@@ -180,6 +180,9 @@ export function escribirCrudo(torre, inicioMs, hz, filas, nivel = 6) {
 // distinto del declarado para la torre) se acepta como PARCIAL: se guarda aparte (crudo-parcial/) y el inventario lo sigue
 // contando como FALTANTE (y lo lista en «parciales»), nunca como presente.
 export const COBERTURA_MIN = 0.99;
+// (v12) tope de lo DESCOMPRIMIDO de un crudo: una hora a 100 Hz (el máximo de hz=) son 360 000 filas de ~70 bytes, ~25 MB;
+// 64 MiB deja margen. Un gzip que se expande más (bomba de descompresión) se corta al llegar al tope y se rechaza sin reenvío.
+export const MAX_DESCOMPRIMIDO = 64 * 1024 * 1024;
 // CO2 y H2O: las unidades cambian con el instrumento (densidad o fracción molar) y el ruido puede dar valores apenas negativos:
 // para ellos sólo se exige un número finito, distinto de -9999 y de magnitud razonable.
 export const RANGO_CRUDO = Object.freeze({ U: [-60, 60], V: [-60, 60], W: [-20, 20], TS: [-60, 70], CO2: [-1e5, 1e5], H2O: [-1e5, 1e5] });
@@ -193,7 +196,10 @@ const I_MED = ['U', 'V', 'W', 'TS', 'CO2', 'H2O'].map((c) => [c, COLUMNAS_CRUDO.
  */
 export function leerCrudo(buf, esperado = null, { conFilas = false, segundos = 3600, hz: hzDeclarado = null } = {}) {
   let txt;
-  try { txt = zlib.gunzipSync(buf).toString('utf8'); } catch { return { ok: false, motivo: 'gzip roto o cortado' }; }
+  try { txt = zlib.gunzipSync(buf, { maxOutputLength: MAX_DESCOMPRIMIDO }).toString('utf8'); } catch (e) {
+    if (e && (e.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError)) return { ok: false, definitivo: true, motivo: `descomprimido pasa de ${MAX_DESCOMPRIMIDO} bytes (¿bomba de gzip?)` };
+    return { ok: false, motivo: 'gzip roto o cortado' };
+  }
   if (!txt.endsWith('\n')) return { ok: false, motivo: 'cortado (sin fin de línea final)' };
   const lineas = txt.split('\n').slice(0, -1);
   const cab = leerCabecera(lineas[0], 'crudo');

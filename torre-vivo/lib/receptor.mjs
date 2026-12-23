@@ -15,8 +15,8 @@
 //   · el crudo grande (más de MAX_DIRECTO) va DIRECTO a R2 con una URL firmada (subida → PUT → confirmar).
 // Rutas (todas con x-torre + Authorization: Bearer <token>; toda respuesta lleva hora_servidor):
 //   POST /torre/v1/archivo?nombre=<n>       cuerpo = el archivo · x-sha256 · x-formato (opcional; si no, el de la torre)
-//   POST /torre/v1/subida   {nombre, sha256, bytes}   → { url, vence }
-//   POST /torre/v1/confirmar {nombre, sha256}          → como archivo
+//   POST /torre/v1/subida   {nombre, sha256, bytes}   → { url, vence, headers } (la URL FIRMA el Content-Length: otro tamaño, R2 lo rechaza)
+//   POST /torre/v1/confirmar {nombre, sha256}          → como archivo (antes de leer: HEAD, tamaño = declarado y ≤ MAX_CRUDO)
 //   GET  /torre/v1/pendientes[?limite=500][&desde_resumen=<sello>][&desde_crudo=<sello>]
 //        → { completo, hay_mas, faltan: [nombre] | null, parciales, siguiente: { resumen, crudo } (sello o null), ... }
 //        Si `hay_mas`, la torre vuelve a pedir con desde_<tipo>=siguiente.<tipo> (TODOS los tipos, también los «terminado»)
@@ -58,7 +58,7 @@ async function guardar({ almacen, torre, nombre, buf, shaDeclarado, formato, cfg
   if (n.torre !== torre) return r(403, { error: 'el archivo es de otra torre' }, ahoraMs);
   if (n.ms > ahoraMs + 2 * H) return r(422, { error: 'archivo del futuro (¿reloj de la torre?)', reenviar: false }, ahoraMs);
   const v = validar(nombreCanon, bufCanon, { segundos: cfg.crudoSegundos, hz: cfg.crudoHz });
-  if (!v.ok) { await anotarRechazo(almacen, torre, v.motivo, ahoraMs, bufCanon); return r(422, { error: v.motivo, reenviar: true }, ahoraMs); }
+  if (!v.ok) { await anotarRechazo(almacen, torre, v.motivo, ahoraMs, bufCanon); return r(422, { error: v.motivo, reenviar: !v.definitivo }, ahoraMs); }
   const shaC = sha256(bufCanon);
   if (v.parcial) {
     // entero pero NO cubre la hora: se guarda aparte; el inventario lo sigue contando como FALTANTE (y lo lista en «parciales»)
@@ -123,6 +123,11 @@ async function guardarVarias({ almacen, torre, filas, buf, nombre, fmt, nombreCa
     ...(status === 409 ? { error: 'esas medias horas ya estaban con otro contenido: quedaron aparte para revisar', reenviar: false } : {}) }, ahoraMs);
 }
 
+const claveDeclarada = (torre, sha) => `torres/${torre}/subida-declarada/${sha}.json`;
+async function leerDeclarado(almacen, k) {
+  const b = await almacen.leer(k);
+  try { const j = b ? JSON.parse(b.toString()) : null; return j && Number.isInteger(j.bytes) ? j : null; } catch { return null; }
+}
 async function anotarRechazo(almacen, torre, motivo, ahoraMs, buf) {
   try {
     await almacen.escribir(`torres/${torre}/rechazos/${diaUTC(ahoraMs)}/${ahoraMs}-${sha256(buf || '').slice(0, 12)}.json`, JSON.stringify({ motivo: String(motivo).slice(0, 120), cuando: new Date(ahoraMs).toISOString() }));
@@ -154,21 +159,32 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
       const b = json(cuerpo);
       const n = b && leerNombre(b.nombre);
       if (!n || n.torre !== torre || n.tipo !== 'crudo') return r(400, { error: 'la subida directa es sólo para crudos de esta torre' }, ahoraMs);
-      if (!(b.bytes > 0 && b.bytes <= MAX_CRUDO) || !/^[0-9a-f]{64}$/.test(String(b.sha256))) return r(400, { error: 'bytes o sha256 inválidos' }, ahoraMs);
-      if (!almacen.prefirmarSubida) return r(503, { error: 'el almacén no firma subidas' }, ahoraMs);
-      const url = almacen.prefirmarSubida(`torres/${torre}/entrada/${b.sha256}`, VENCE_SUBIDA_S, new Date(ahoraMs));
-      return r(200, { url, vence: new Date(ahoraMs + VENCE_SUBIDA_S * 1000).toISOString() }, ahoraMs);
+      if (!(Number.isInteger(b.bytes) && b.bytes > 0 && b.bytes <= MAX_CRUDO) || !/^[0-9a-f]{64}$/.test(String(b.sha256))) return r(400, { error: 'bytes o sha256 inválidos' }, ahoraMs);
+      if (!almacen.prefirmarSubida || !almacen.tamano) return r(503, { error: 'el almacén no firma subidas' }, ahoraMs);
+      // (v12) la URL FIRMA el Content-Length declarado (R2 rechaza otro tamaño) y el receptor anota lo declarado para
+      // /confirmar, que mide el objeto (HEAD) antes de leerlo
+      await almacen.escribir(claveDeclarada(torre, b.sha256), JSON.stringify({ bytes: b.bytes, cuando: new Date(ahoraMs).toISOString() }));
+      const url = almacen.prefirmarSubida(`torres/${torre}/entrada/${b.sha256}`, VENCE_SUBIDA_S, new Date(ahoraMs), b.bytes);
+      return r(200, { url, vence: new Date(ahoraMs + VENCE_SUBIDA_S * 1000).toISOString(), headers: { 'content-length': String(b.bytes) } }, ahoraMs);
     }
     if (pedido.metodo === 'POST' && ruta === '/torre/v1/confirmar') {
       const b = json(cuerpo);
       if (!b || !/^[0-9a-f]{64}$/.test(String(b.sha256))) return r(400, { error: 'falta sha256' }, ahoraMs);
-      const kEntrada = `torres/${torre}/entrada/${b.sha256}`;
+      const kEntrada = `torres/${torre}/entrada/${b.sha256}`, kDecl = claveDeclarada(torre, b.sha256);
+      if (!almacen.tamano) return r(503, { error: 'el almacén no mide objetos' }, ahoraMs);
+      // (v12) el tamaño REAL (HEAD, sin leer el cuerpo) contra el DECLARADO en /subida y contra MAX_CRUDO, ANTES de leer
+      const decl = await leerDeclarado(almacen, kDecl);
+      const tam = await almacen.tamano(kEntrada);
+      if (tam == null) return r(404, { error: 'no llegó la subida: volver a pedir /subida', reenviar: true }, ahoraMs);
+      const descartar = async (motivo) => { await almacen.borrar(kEntrada); await almacen.borrar(kDecl); await anotarRechazo(almacen, torre, motivo, ahoraMs, Buffer.from(b.sha256)); };
+      if (tam > MAX_CRUDO) { await descartar('subida de más de MAX_CRUDO'); return r(413, { error: `más de ${MAX_CRUDO} bytes`, reenviar: false }, ahoraMs); }
+      if (!decl) { await descartar('subida sin /subida previa'); return r(404, { error: 'no hay /subida previa para ese sha256: volver a pedir /subida', reenviar: true }, ahoraMs); }
+      if (tam !== decl.bytes) { await descartar(`tamaño subido ${tam} ≠ declarado ${decl.bytes}`); return r(422, { error: `tamaño subido (${tam} bytes) distinto del declarado (${decl.bytes})`, reenviar: true }, ahoraMs); }
       const buf = await almacen.leer(kEntrada);
       if (!buf) return r(404, { error: 'no llegó la subida: volver a pedir /subida', reenviar: true }, ahoraMs);
-      // el tamaño REAL de lo que llegó (la URL firmada no ata el tamaño): más del tope no se procesa
-      if (buf.length > MAX_CRUDO) { await almacen.borrar(kEntrada); await anotarRechazo(almacen, torre, 'subida de más de MAX_CRUDO', ahoraMs, Buffer.from(b.sha256)); return r(413, { error: `más de ${MAX_CRUDO} bytes`, reenviar: false }, ahoraMs); }
+      if (buf.length !== tam) { await descartar('el objeto cambió entre HEAD y la lectura'); return r(422, { error: 'el objeto cambió durante la confirmación', reenviar: true }, ahoraMs); }
       const res = await guardar({ almacen, torre, nombre: typeof b.nombre === 'string' ? b.nombre : '', buf, shaDeclarado: b.sha256, formato: 'canonico', cfg, ahoraMs });
-      if (res.status < 500) await almacen.borrar(kEntrada);
+      if (res.status < 500) { await almacen.borrar(kEntrada); await almacen.borrar(kDecl); }
       return res;
     }
     if (pedido.metodo === 'GET' && ruta === '/torre/v1/pendientes') {

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -43,7 +43,7 @@ const MUTANTES = [
   ['inventario · «faltan: []» aunque no miró todo', 'torre-vivo/lib/inventario.mjs', 'if (!out.completo && !out.faltan.length) out.faltan = null;', '', RAPIDOS],
   ['inventario · el punto pasa por encima del faltante', 'torre-vivo/lib/inventario.mjs', "const nuevo = primerFaltante != null ? (tipo === 'resumen' ? primerFaltante - MEDIA : primerFaltante) : ultimoMirado;", 'const nuevo = ultimoMirado;', RAPIDOS],
   ['inventario · sin tope operativo avisado (corta callado)', 'torre-vivo/lib/inventario.mjs', 'if (faltaMirar) { out.completo = false;', 'if (false) { out.completo = false;', RAPIDOS],
-  ['receptor · /confirmar no mira el tamaño real', 'torre-vivo/lib/receptor.mjs', 'if (buf.length > MAX_CRUDO) {', 'if (false) {', RAPIDOS],
+  ['receptor · /confirmar no mira el tamaño real', 'torre-vivo/lib/receptor.mjs', 'if (tam > MAX_CRUDO) {', 'if (false) {', RAPIDOS],
   ['credencial · acepta tokens débiles', 'torre-vivo/lib/credenciales.mjs', 'if (!tokenFuerte(m[1])) return', 'if (false) return', RAPIDOS],
   ['ronda · un objeto ilegible cuenta como «la torre habló»', 'torre-vivo/robot-torres.mjs', 'if (!fs) { ilegibles++; continue; }', 'if (!fs) { if (ultimoMs == null || n.ms > ultimoMs) ultimoMs = n.ms; continue; }', RAPIDOS],
   ['ronda · el último día completo sale como «ayer»', 'torre-vivo/robot-torres.mjs', 'esAyer: !!deAyer', 'esAyer: true', RAPIDOS],
@@ -121,6 +121,11 @@ const MUTANTES = [
   ['v11 · proyecta desde el último mínimo completo (viejo)', 'torre-vivo/lib/fallas.mjs', 'Math.max(0, (partida - u.bateriaCorteV) / -m)', 'Math.max(0, (minimos[minimos.length - 1] - u.bateriaCorteV) / -m)', RAPIDOS],
   ['v11 · la partida exige la ventana completa', 'torre-vivo/lib/fallas.mjs', 'const partida = recientes.length ?', 'const partida = recientes.length >= 12 ?', RAPIDOS],
   ['v11 · sin lecturas en 24 h: null sin motivo', 'torre-vivo/lib/fallas.mjs', 'if (partida == null) return { ...nada, motivo: \'sin lecturas de V_BAT en las últimas 24 h: no hay desde dónde proyectar\' };', 'if (partida == null) return nada;', RAPIDOS],
+  ['v12 · la URL de R2 no firma el Content-Length', 'torre-vivo/lib/almacen.mjs', 'vence, headers: { \'content-length\': bytes } }).url;', 'vence }).url;', RAPIDOS],
+  ['v12 · /confirmar no compara con lo declarado', 'torre-vivo/lib/receptor.mjs', 'if (tam !== decl.bytes) {', 'if (false) {', RAPIDOS],
+  ['v12 · /confirmar lee el cuerpo para medir', 'torre-vivo/lib/receptor.mjs', 'const tam = await almacen.tamano(kEntrada);', 'const tam = (await almacen.leer(kEntrada))?.length ?? null;', RAPIDOS],
+  ['v12 · gzip sin tope de salida', 'torre-vivo/lib/formato.mjs', 'zlib.gunzipSync(buf, { maxOutputLength: MAX_DESCOMPRIMIDO })', 'zlib.gunzipSync(buf)', RAPIDOS],
+  ['v12 · la bomba se pide reenviar', 'torre-vivo/lib/receptor.mjs', 'reenviar: !v.definitivo', 'reenviar: true', RAPIDOS],
   ['v9 · pendiente por los extremos (sin la mediana)', 'torre-vivo/lib/fallas.mjs', '  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;', '  return (ys[ys.length - 1] - ys[0]) / (ys.length - 1);', RAPIDOS],
 ];
 
