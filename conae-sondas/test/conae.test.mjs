@@ -278,3 +278,105 @@ test('⑤ el workflow: cada hora, con llave, sin imprimir secretos y con lo just
   for (const d of ['conae-sondas', 'estaciones-privadas', 'sipan-alto-valle/lib', 'estaciones-parseo']) assert.match(t, new RegExp('^\\s+' + d + '$', 'm'));
   assert.ok(!fs.existsSync(path.join(DIR, '..', '.github', 'workflows', 'conae-sondas.yml')));   // lo instala el maker
 });
+
+// ── ⑥ arreglos de la revisión n3 de Codex (NO ENTRA de c0426f2) ──
+const leerSerieDia = async (al) => JSON.parse((await al.leer(PREF_SERIE + '2026-12-22.json')).toString());
+
+test('⑥ un 5xx aislado en la serie: NO queda terminada; la próxima corrida pide SÓLO el que falta', async () => {
+  const al = almacenCarpeta(temporal());
+  const F = fetchFalso({ serie: (n) => (n === 3 ? 503 : 200) });     // el 2.º sensor falla, los demás andan
+  const r = await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO });
+  assert.equal(r.serie.fallidos, 1);
+  const s = await leerSerieDia(al);
+  assert.equal(s.completa, false);
+  assert.equal(s.faltan.length, 1);
+  assert.equal(s.sensores.length, 3);
+  const falta = s.faltan[0];
+  const F2 = fetchFalso();
+  const r2 = await correr({ almacen: al, fetchFn: F2.fn, dormir: sinPausa().fn, ahora: LEIDO + H });
+  assert.equal(F2.pedidos.length, 2);                                  // la tabla + el que faltaba
+  assert.equal(F2.pedidos[1].url, urlSerie(falta.sitio, falta.prof_cm, s.desde, s.hasta));
+  assert.equal(r2.serie.pendientes, 1);
+  const s2 = await leerSerieDia(al);
+  assert.equal(s2.completa, true);
+  assert.deepEqual(s2.faltan, []);
+  assert.equal(s2.sensores.length, 4);
+  const F3 = fetchFalso();
+  await correr({ almacen: al, fetchFn: F3.fn, dormir: sinPausa().fn, ahora: LEIDO + 2 * H });
+  assert.equal(F3.pedidos.length, 1);                                  // ahora sí está terminada
+});
+
+test('⑥ el tope de 30 recorta la serie: los que quedan se piden después, sin pasar el tope', async () => {
+  const al = almacenCarpeta(temporal());
+  const F = fetchFalso();
+  await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO, tope: 3 });
+  const s = await leerSerieDia(al);
+  assert.equal(s.completa, false);
+  assert.equal(s.sensores.length, 2);
+  assert.equal(s.faltan.length, 2);
+  const F2 = fetchFalso();
+  await correr({ almacen: al, fetchFn: F2.fn, dormir: sinPausa().fn, ahora: LEIDO + H, tope: 2 });
+  assert.equal(F2.pedidos.length, 2);                                  // tabla + 1: respeta el tope
+  assert.equal((await leerSerieDia(al)).faltan.length, 1);
+  const F3 = fetchFalso();
+  await correr({ almacen: al, fetchFn: F3.fn, dormir: sinPausa().fn, ahora: LEIDO + 2 * H, tope: 3 });
+  assert.equal(F3.pedidos.length, 2);
+  const s3 = await leerSerieDia(al);
+  assert.equal(s3.completa, true);
+  assert.equal(new Set(s3.sensores.map((x) => x.sitio + '|' + x.prof_cm)).size, 4);
+});
+
+test('⑥ lineaResumen recalcula la frescura con ahoraMs (nunca la guardada)', () => {
+  const e = estadoNuevo(null, { ahoraMs: LEIDO, tabla: { ok: true, firma: 'f', conteo: contar(leerTabla(TABLA, LEIDO).sensores) } });
+  assert.equal(e.frescura, 'al_dia');
+  assert.match(lineaResumen(e, LEIDO + H), /^CONAE \(sondas de suelo\): al día/);
+  assert.match(lineaResumen(e, LEIDO + 4 * H), /^CONAE \(sondas de suelo\): sin tabla/);   // el colector dejó de correr
+  const viejo = { ...e, tabla: { ...e.tabla, ultima_ok: new Date(LEIDO + 40 * H).toISOString() } };
+  assert.match(lineaResumen(viejo, LEIDO + 41 * H), /: (atrasada|callada)/);
+  assert.match(lineaResumen({ ...e, frescura: 'al_dia', tabla: { ...e.tabla, ultima_util: null } }, LEIDO), /: callada/);
+});
+
+test('⑥ los cortes de la serie se acumulan aparte: la tabla con 200 no los borra; a la 3.ª, la serie frena', async () => {
+  const al = almacenCarpeta(temporal());
+  for (let i = 0; i < 3; i++) {
+    const F = fetchFalso({ serie: () => 429 });
+    const r = await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO + i * H });
+    assert.equal(F.pedidos.length, 2);                                 // la tabla + el primer 429
+    assert.equal(r.serie.cortes_seguidos, i + 1);
+  }
+  const m = JSON.parse((await al.leer(PREF + '_cortes-serie.json')).toString());
+  assert.equal(m.seguidos, 3);
+  assert.equal(await al.leer(PREF + '_cortes.json'), null);           // la tabla está sana: su marca, limpia
+  const F = fetchFalso();
+  const r = await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO + 3 * H });
+  assert.equal(F.pedidos.length, 1);                                   // sólo la tabla: la serie está frenada
+  assert.equal(r.serie_estado, 'frenada');
+  // a las 6 h de la última prueba: UN pedido de serie, y si contesta bien la marca se levanta
+  const Fp = fetchFalso();
+  const rp = await correr({ almacen: al, fetchFn: Fp.fn, dormir: sinPausa().fn, ahora: LEIDO + 2 * H + 6 * H });
+  assert.equal(Fp.pedidos.length, 2);                                  // tabla + UNA serie de prueba
+  assert.equal(rp.serie.prueba_marca, true);
+  assert.equal(JSON.parse((await al.leer(PREF + '_cortes-serie.json')).toString()).seguidos, 0);
+});
+
+test('⑥ prueba de la marca de la tabla: la corrida hace UN pedido y nada más, aunque la tabla conteste bien', async () => {
+  const al = almacenCarpeta(temporal());
+  for (let i = 0; i < 3; i++) await correr({ almacen: al, fetchFn: fetchFalso({ tabla: () => 403 }).fn, dormir: sinPausa().fn, ahora: LEIDO + i * H });
+  const F = fetchFalso();
+  const r = await correr({ almacen: al, fetchFn: F.fn, dormir: sinPausa().fn, ahora: LEIDO + 2 * H + 6 * H });
+  assert.equal(F.pedidos.length, 1);
+  assert.equal(r.prueba_marca, true);
+  assert.equal(r.serie, undefined);
+  assert.equal(JSON.parse((await al.leer(PREF + '_cortes.json')).toString()).seguidos, 0);   // levantada
+  const F2 = fetchFalso();
+  await correr({ almacen: al, fetchFn: F2.fn, dormir: sinPausa().fn, ahora: LEIDO + 9 * H });
+  assert.equal(F2.pedidos.length, 5);                                  // la siguiente ya es normal
+});
+
+test('⑥ instanteUtc: un día que no existe en el mes no se normaliza al mes siguiente', () => {
+  assert.ok(Number.isNaN(instanteUtc('2026-02-31 10:00')));
+  assert.ok(Number.isNaN(instanteUtc('2026-04-31 10:00')));
+  assert.ok(Number.isNaN(instanteUtc('2027-02-29 10:00')));
+  assert.equal(instanteUtc('2028-02-29 10:00'), Date.UTC(2028, 1, 29, 10));
+  assert.equal(instanteUtc('2026-12-31 23:59'), Date.UTC(2026, 11, 31, 23, 59));
+});

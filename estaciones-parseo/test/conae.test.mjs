@@ -67,9 +67,65 @@ test('CONAE va APARTE de FUENTES: la cadena de estaciones-privadas no la importa
   assert.match(p, /await import\('\.\/fuentes\/conae\.mjs'\)/);
 });
 
-test('CONAE: la red está en la política del rol de la 0178 (propuesta)', () => {
-  const sql = fs.readFileSync(path.join(RAIZ, 'esquema', '0178_estaciones_conae_sh_PROPUESTA_COPIA.sql'), 'utf8');
+// La migración NO tiene número todavía (el 0178 ya está usado y aplicado): XXXX, lo asigna local.
+const SQL_MIGRACION = path.join(RAIZ, 'esquema', 'XXXX_estaciones_conae_sh_PROPUESTA_COPIA.sql');
+
+test('CONAE: la red está en la propuesta de migración (sin número: XXXX)', () => {
+  assert.ok(!fs.existsSync(path.join(RAIZ, 'esquema', '0178_estaciones_conae_sh_PROPUESTA_COPIA.sql')));
+  const sql = fs.readFileSync(SQL_MIGRACION, 'utf8');
   const nuevas = /nuevas constant text\[\] := array\[([^\]]+)\]/.exec(sql)[1];
   assert.ok(nuevas.includes("'CONAE_SH'"));
   assert.match(sql, /insert into public\.estaciones_redes[\s\S]*'CONAE_SH'/);
+  assert.doesNotMatch(sql, /'0178:/);
+  // cada expresión por separado: ningún arreglo acumulado entre políticas ni un mismo expr para USING y WITH CHECK
+  assert.doesNotMatch(sql, /redes := redes \|\| actual/);
+  assert.doesNotMatch(sql, /using \(%s\) with check \(%s\)', expr, expr/);
+});
+
+// El SQL RESULTANTE, sobre un Postgres de verdad (PGlite). Si no está instalado se saltea con aviso: se corre con
+// PGLITE_DIR=<carpeta con node_modules/@electric-sql/pglite> (no es dependencia del repo).
+async function cargarPglite() {
+  try { return (await import('@electric-sql/pglite')).PGlite; } catch {}
+  if (process.env.PGLITE_DIR) {
+    const { pathToFileURL } = await import('node:url');
+    const p = path.join(process.env.PGLITE_DIR, 'node_modules', '@electric-sql', 'pglite', 'dist', 'index.js');
+    return (await import(pathToFileURL(p).href)).PGlite;
+  }
+  return null;
+}
+
+test('CONAE: la migración extiende POR SEPARADO cada política y cada expresión (USING / WITH CHECK), sin mezclar tablas', async (t) => {
+  const PGlite = await cargarPglite();
+  if (!PGlite) { t.skip('sin PGlite (PGLITE_DIR)'); return; }
+  const db = new PGlite();
+  await db.exec(`
+    create role colector_estaciones;
+    create table public.estaciones_redes (red text primary key, nombre text, terminos text, terminos_url text, prioridad int);
+    create table public.estaciones (red text, estacion_id text);
+    create table public.estaciones_lecturas (red text, estacion_id text);
+    alter table public.estaciones enable row level security;
+    alter table public.estaciones_lecturas enable row level security;
+    -- a propósito DISTINTAS: USING ≠ WITH CHECK en estaciones; lecturas con otra red y sin WITH CHECK
+    create policy colector_estaciones_sus_redes on public.estaciones for all to colector_estaciones
+      using (red = any (array['SIGA','EEAOC'])) with check (red = any (array['SIGA']));
+    create policy colector_estaciones_sus_redes on public.estaciones_lecturas for all to colector_estaciones
+      using (red = any (array['MENDOZA']));
+  `);
+  await db.exec(fs.readFileSync(SQL_MIGRACION, 'utf8'));
+  // Postgres la guarda como ARRAY['a'::text, …] o como '{a,b}'::text[]: se leen las dos formas
+  const redes = (e) => (e == null ? null : (/'\{([^}]*)\}'/.test(e) ? /'\{([^}]*)\}'/.exec(e)[1].split(',') : [...e.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1])).sort());
+  const { rows } = await db.query(`select tablename, qual, with_check from pg_policies
+     where policyname = 'colector_estaciones_sus_redes' order by tablename`);
+  const por = Object.fromEntries(rows.map((r) => [r.tablename, r]));
+  assert.deepEqual(redes(por.estaciones.qual), ['CONAE_SH', 'EEAOC', 'SIGA']);
+  assert.deepEqual(redes(por.estaciones.with_check), ['CONAE_SH', 'SIGA']);            // NO gana EEAOC
+  assert.deepEqual(redes(por.estaciones_lecturas.qual), ['CONAE_SH', 'MENDOZA']);       // NO gana SIGA ni EEAOC
+  assert.equal(por.estaciones_lecturas.with_check, null);                               // ausente sigue ausente
+  const red = await db.query("select red, prioridad from public.estaciones_redes");
+  assert.deepEqual(red.rows, [{ red: 'CONAE_SH', prioridad: 95 }]);
+  // aplicarla dos veces no duplica nada
+  await db.exec(fs.readFileSync(SQL_MIGRACION, 'utf8'));
+  const r2 = await db.query("select qual from pg_policies where tablename = 'estaciones' and policyname = 'colector_estaciones_sus_redes'");
+  assert.deepEqual(redes(r2.rows[0].qual), ['CONAE_SH', 'EEAOC', 'SIGA']);
+  await db.close();
 });

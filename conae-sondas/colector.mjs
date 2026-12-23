@@ -7,10 +7,13 @@
 //     escribe si cambió (firma) o si la última escrita tiene más de 6 h (así el parseo, que mira 8 h, siempre la ve).
 //   · UNA VEZ POR DÍA (desde las 06 ART, la primera corrida que la encuentre sin hacer): la serie de «Info. por Sitio»
 //     (`api/download_csv_sitio/`, el CSV que arma static/js/sitioDepth.js) de los sensores ACTIVOS, 3 días hacia atrás,
-//     a estaciones-internas/conae-serie/<día ART>.json, con el QC aplicado (qc.mjs) y el crudo al lado.
+//     a estaciones-internas/conae-serie/<día ART>.json, con el QC aplicado (qc.mjs) y el crudo al lado. El archivo lleva
+//     `completa` y `faltan`: si un pedido falló, hubo corte o se llegó al tope, el día NO queda hecho y la próxima corrida
+//     pide sólo los que faltan (siempre dentro del tope).
 //   · LOS PEDIDOS: de a UNO, con PASO_MS (3 s) entre uno y otro, User-Agent genérico (sin nombres ni mails), TOPE_PEDIDOS
 //     por corrida. 403 o 429 → se corta en el acto; 5xx o timeout → al 2.º seguido se corta. La marca de cortes es la de
-//     estaciones-privadas (cortes.mjs): con 3 corridas seguidas cortadas no se pide más, y cada 6 h se prueba UN pedido.
+//     estaciones-privadas (cortes.mjs), UNA PARA LA TABLA (_cortes.json) Y OTRA PARA LA SERIE (_cortes-serie.json): con 3
+//     corridas seguidas cortadas no se pide más, y cada 6 h se prueba UN pedido (la corrida de prueba de la tabla no pide serie).
 //   · EL ESTADO PROPIO de la red (estaciones-internas/conae/_estado.json, estado.mjs): la frescura nuestra y, aparte, los
 //     conteos por estado CONAE. Lo lee la propuesta para robot-avisos (sólo el resumen de las 9; ver LEEME.md).
 //   · EL LOG DE ACTIONS ES PÚBLICO: sólo cantidades y categorías (nunca sitios, ids ni coordenadas). `soloCantidades` lo
@@ -101,12 +104,18 @@ async function leerJson(almacen, k) {
   try { return JSON.parse(b.toString()); } catch { return null; }
 }
 
-/** Una corrida. → el resumen (sólo cantidades). */
+const clave = (s) => s.sitio + '|' + s.prof_cm;
+
+/** Una corrida. → el resumen (sólo cantidades).
+ *  Dos marcas de cortes SEPARADAS (revisión n3): `_cortes.json` (la tabla) y `_cortes-serie.json` (la serie). Que la tabla
+ *  conteste 200 no borra los cortes de la serie. Cuando la marca de la tabla está en «probar», la corrida hace UN pedido
+ *  (la tabla) y nada más; cuando la de la serie está en «probar», la serie hace UN pedido. */
 export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.now(), tope = TOPE_PEDIDOS, pasoMs = PASO_MS,
   forzarSerie = false, sinSerie = false } = {}) {
   const resumen = { pedidos: 0 };
-  const kCortes = PREF + '_cortes.json', kEstado = PREF + '_estado.json';
+  const kCortes = PREF + '_cortes.json', kCortesSerie = PREF + '_cortes-serie.json', kEstado = PREF + '_estado.json';
   const marca = await leerJson(almacen, kCortes);
+  const marcaSerie = await leerJson(almacen, kCortesSerie);
   const prev = await leerJson(almacen, kEstado);
   const est = estadoMarca(marca, ahora);
   if (est === 'frenada') {
@@ -114,14 +123,17 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
     await almacen.escribir(kEstado, JSON.stringify(estadoNuevo(prev, { ahoraMs: ahora, corte: { seguidos: Number(marca.seguidos) || 0, frenada: true } })));
     return resumen;
   }
-  if (est === 'probar') resumen.prueba_marca = true;
+  const pruebaTabla = est === 'probar';
+  if (pruebaTabla) resumen.prueba_marca = true;
 
   const P = pedidor({ fetchFn, dormir, tope, pasoMs });
-  const guardarMarca = async (resultado) => {
-    const { marca: m, escribir } = marcaNueva(marca, resultado, new Date(ahora).toISOString());
-    if (escribir) await almacen.escribir(kCortes, JSON.stringify(m));
+  const guardar = (k, previa) => async (resultado) => {
+    const { marca: m, escribir } = marcaNueva(previa, resultado, new Date(ahora).toISOString());
+    if (escribir) await almacen.escribir(k, JSON.stringify(m));
     return m;
   };
+  const guardarMarca = guardar(kCortes, marca);
+  const guardarMarcaSerie = guardar(kCortesSerie, marcaSerie);
 
   // ── la tabla ──
   const r = await P.pedir(URL_TABLA);
@@ -156,37 +168,55 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
     activos_imposibles: conteo.activos_imposibles, escrita: escribir };
 
   // ── la serie diaria de los activos ──
+  // El archivo del día lleva `completa` y `faltan` (los sensores que no se pudieron pedir: fallo aislado, corte o tope).
+  // Sólo con `completa: true` el día queda hecho; si no, la próxima corrida pide SÓLO los que faltan (dentro del tope).
   let serie = null;
   const dia = diaArg(ahora);
   const kSerie = `${PREF_SERIE}${dia}.json`;
-  const toca = !sinSerie && (forzarSerie || horaArg(ahora) >= HORA_SERIE_ART) && !(await almacen.leer(kSerie));
-  if (toca) {
-    const lista = sensoresParaSerie(sensores);
-    const desde = diaArg(ahora - (DIAS_SERIE - 1) * 864e5);
-    const out = [];
-    let filas = 0, imposibles = 0, utiles = 0, fallidos = 0, recortada = false;
+  const estSerie = estadoMarca(marcaSerie, ahora);
+  const previa = await leerJson(almacen, kSerie);
+  const hecha = previa && previa.completa !== false;
+  const toca = !sinSerie && !pruebaTabla && (forzarSerie || horaArg(ahora) >= HORA_SERIE_ART) && !hecha;
+  if (toca && estSerie === 'frenada') resumen.serie_estado = 'frenada';
+  else if (toca) {
+    const pruebaSerie = estSerie === 'probar';
+    const desde = previa?.desde || diaArg(ahora - (DIAS_SERIE - 1) * 864e5);
+    const hasta = previa?.hasta || dia;
+    const lista = previa ? (Array.isArray(previa.faltan) ? previa.faltan : []) : sensoresParaSerie(sensores).map((s) => ({ rid: s.rid, sitio: s.sitio, prof_cm: s.prof_cm }));
+    const out = [], faltan = [];
+    let filas = 0, imposibles = 0, utiles = 0, fallidos = 0, recortada = false, pedidosSerie = 0, cortada = false;
     for (const s of lista) {
-      const x = await P.pedir(urlSerie(s.sitio, s.prof_cm, desde, dia));
-      if (x.tope) { recortada = true; break; }
-      if (x.corte) break;
-      if (!x.cuerpo || x.status !== 200) { fallidos++; continue; }
+      if (cortada || recortada || (pruebaSerie && pedidosSerie >= 1)) { faltan.push(s); continue; }
+      const x = await P.pedir(urlSerie(s.sitio, s.prof_cm, desde, hasta));
+      if (x.tope) { recortada = true; faltan.push(s); continue; }
+      pedidosSerie++;
+      if (x.corte) { cortada = true; faltan.push(s); continue; }
+      if (!x.cuerpo || x.status !== 200) { fallidos++; faltan.push(s); continue; }
       const l = leerSerieCsv(x.cuerpo, ahora);
       filas += l.lecturas.length;
       imposibles += l.lecturas.filter((y) => y.marcas.some((m) => /_imposible$/.test(m))).length;
       utiles += l.lecturas.filter((y) => y.util).length;
       out.push({ rid: s.rid, sitio: s.sitio, prof_cm: s.prof_cm, formato: l.formato, lecturas: l.lecturas, crudo: x.cuerpo.slice(0, 200000) });
     }
-    const corte = P.cuenta.corte;
-    if (corte) await guardarMarca('corte');
-    // una serie cortada a la mitad no se da por hecha: la próxima corrida la vuelve a intentar (si la marca lo deja)
-    if (out.length && !corte) await almacen.escribir(kSerie, JSON.stringify({ leido: iso, atribucion: ATRIBUCION, desde, hasta: dia, sensores: out }));
-    serie = { pedidos: out.length + fallidos, sensores_activos: lista.length, con_serie: out.length, fallidos, filas, utiles, imposibles,
-      recortada, corte: corte ? 'corte' : null };
+    let mSerie = marcaSerie;
+    if (cortada) mSerie = await guardarMarcaSerie('corte');
+    else if (out.length) mSerie = await guardarMarcaSerie('ok');
+    else if (pedidosSerie) mSerie = await guardarMarcaSerie('error');
+    const recibidos = new Set(out.map(clave));
+    const sensoresDia = [...(previa?.sensores || []).filter((x) => !recibidos.has(clave(x))), ...out];
+    const completa = faltan.length === 0;
+    if (out.length || previa) {
+      await almacen.escribir(kSerie, JSON.stringify({ leido: previa?.leido || iso, actualizado: iso, atribucion: ATRIBUCION, desde, hasta,
+        completa, faltan, sensores: sensoresDia }));
+    }
+    serie = { pedidos: pedidosSerie, sensores_activos: previa ? sensoresDia.length + faltan.length : lista.length, pendientes: previa ? lista.length : 0,
+      con_serie: out.length, fallidos, filas, utiles, imposibles, recortada, completa, faltan: faltan.length, corte: cortada ? 'corte' : null,
+      cortes_seguidos: Number(mSerie?.seguidos) || 0, ...(pruebaSerie ? { prueba_marca: true } : {}) };
     resumen.serie = serie;
   }
   resumen.pedidos = P.cuenta.pedidos;
-  const e = estadoNuevo(prev, { ahoraMs: ahora, tabla: { ok: true, conteo, firma: f }, serie: serie && !serie.corte ? serie : null,
-    corte: P.cuenta.corte ? { seguidos: 1 } : null });
+  const e = estadoNuevo(prev, { ahoraMs: ahora, tabla: { ok: true, conteo, firma: f }, serie,
+    corte: { seguidos: 0 } });
   e.tabla.escrita = escribir ? iso : (prev?.tabla?.escrita || null);
   await almacen.escribir(kEstado, JSON.stringify(e));
   resumen.frescura = e.frescura;

@@ -54,7 +54,10 @@ export function instanteUtc(s) {
   if (!m) return NaN;
   const [a, mes, d, h, mi, se] = [m[1], m[2], m[3], m[4], m[5], m[6] || '0'].map(Number);
   if (mes < 1 || mes > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 59) return NaN;
-  return Date.UTC(a, mes - 1, d, h, mi, se);
+  const t = Date.UTC(a, mes - 1, d, h, mi, se);
+  // el día tiene que existir en ese mes: Date.UTC normaliza (31/02 → 03/03) y eso daría otro instante
+  if (new Date(t).getUTCDate() !== d) return NaN;
+  return t;
 }
 
 const redondear = (x, d) => (x == null ? null : Math.round(x * 10 ** d) / 10 ** d);

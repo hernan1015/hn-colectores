@@ -10,7 +10,7 @@
 //     el selector de fuentes). Una T de suelo ahí sería un número equivocado. Los sensores, con su última lectura YA
 //     CONTROLADA (qc.mjs: los imposibles en null con su marca y el valor en crudo), van en metadatos.conae.
 //   · activa = el sitio tiene algún sensor instalado (activo, en espera o inactivo según la CONAE). Sólo desinstalados → false.
-// Va APARTE de FUENTES (fuentes/index.mjs): se pide con `--fuentes conae` y necesita la 0178 (la red en la política del rol).
+// Va APARTE de FUENTES (fuentes/index.mjs): se pide con `--fuentes conae` y necesita la migración XXXX (la red en la política del rol; número a asignar).
 import { parte, sumar } from '../lib/comun.mjs';
 import { leerTabla, ATRIBUCION } from '../../conae-sondas/lib/qc.mjs';
 

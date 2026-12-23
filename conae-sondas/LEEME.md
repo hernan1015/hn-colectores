@@ -17,7 +17,8 @@
 - de a uno, con 3 s entre pedidos y como mucho 30 pedidos por corrida;
 - con un User-Agent genérico (`colector-datos-abiertos/1.0`, sin nombres ni mails);
 - ante un 403 o un 429 corta en el acto; ante un 5xx o un timeout, al segundo seguido;
-- la marca de cortes es la de `estaciones-privadas/cortes.mjs`: con 3 corridas seguidas cortadas no pide más, y cada 6 h prueba un solo pedido.
+- la marca de cortes es la de `estaciones-privadas/cortes.mjs`, por separado para la tabla (`_cortes.json`) y para la serie (`_cortes-serie.json`): con 3 corridas seguidas cortadas no pide más, y cada 6 h prueba un solo pedido. La corrida que prueba la marca de la tabla hace ese único pedido y nada más;
+- la serie del día queda hecha sólo con `completa: true`. Si un pedido falló, hubo corte o se llegó al tope, `faltan` guarda qué sensores quedaron y la próxima corrida pide sólo esos, sin pasar el tope.
 
 ## El QC (`lib/qc.mjs`)
 
@@ -48,7 +49,7 @@ Las lecturas imposibles **se marcan con su motivo y nunca se usan**. El valor ta
 - El parseo (`estaciones-parseo/fuentes/conae.mjs`, red `CONAE_SH`) arma **una estación por sitio**. Los sensores, con su última lectura ya controlada, van en `metadatos.conae`.
 - **A `estaciones_lecturas` no escribe nada.** Esa tabla es del aire: una T de suelo en `temp_c` sería un número equivocado para las heladas, la ET o el selector de fuentes.
 - Va **aparte** de las 9 fuentes de la ronda: sólo corre con `--fuentes conae`.
-- Necesita la migración **0178** (la red en la política del rol), que todavía está **SIN APLICAR**.
+- Necesita la migración **XXXX** (`XXXX_estaciones_conae_sh_PROPUESTA.sql`; el número lo asigna local, el 0178 ya está usado), que todavía está **SIN APLICAR**.
 - Llaves: `ESTACIONES_PARSEO_ON = si` y `CONAE_PARSEO_ON = si`.
 - El mapa de estaciones de HN AGRO (`_v1939`) lo lee de ahí.
 
@@ -72,7 +73,7 @@ Para sumarla, en `robot-avisos/lib/resumen.mjs` (o donde arme el resumen) hay qu
 
 1. Copiar `conae-sondas.workflow.yml.txt` a `.github/workflows/conae-sondas.yml`. Lo hace el maker: el token de pc-nanci no tiene el permiso `workflow`.
 2. Poner la variable del repo `CONAE_SONDAS_ON = si`.
-3. Para la base: aplicar la 0178 y después poner `CONAE_PARSEO_ON = si`.
+3. Para la base: aplicar la XXXX y después poner `CONAE_PARSEO_ON = si`.
 
 ## Tests
 

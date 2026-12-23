@@ -145,7 +145,7 @@ async function principal() {
   const almacen = o.carpeta ? almacenDeCarpeta(o.carpeta) : almacenDeR2();
   const db = o.seco ? await conectarPglite() : await conectarPg({ url: process.env.PARSEO_PG_URL });
   /* [22/12 · CONAE] la CONAE va APARTE (fuentes/conae.mjs): sólo con --fuentes conae, y se carga recién acá para que la cadena
-     de estaciones-privadas (que no baja conae-sondas/) no la importe nunca. Necesita la 0178 aplicada. */
+     de estaciones-privadas (que no baja conae-sondas/) no la importe nunca. Necesita la migración XXXX aplicada (número a asignar por local). */
   const extra = o.fuentes && o.fuentes.includes('conae') ? [(await import('./fuentes/conae.mjs')).default] : [];
   const fuentes = o.fuentes ? [...FUENTES, ...extra].filter((f) => o.fuentes.includes(f.id)) : FUENTES;
   try {

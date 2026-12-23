@@ -73,7 +73,9 @@ const hs = (ms) => (Number.isFinite(ms) ? Math.round(ms / H) : null);
 export function lineaResumen(estado, ahoraMs) {
   if (!estado || !estado.tabla) return 'CONAE (sondas de suelo): sin estado todavía (el colector no corrió).';
   const t = estado.tabla, pe = t.por_estado || {};
-  const fr = estado.frescura || 'sin_tabla';
+  // la frescura se RECALCULA con el reloj de quien lee (nunca la guardada: si el colector dejó de correr, la guardada miente)
+  const okMs = Date.parse(t.ultima_ok || ''), utilMs = Date.parse(t.ultima_util || '');
+  const fr = frescuraRed({ ultima_util_ms: Number.isFinite(utilMs) ? utilMs : null, tablaOkMs: okMs }, ahoraMs);
   const txtFr = { al_dia: 'al día', atrasada: 'atrasada', callada: 'callada', sin_tabla: 'sin tabla' }[fr] || fr;
   const partes = [`CONAE (sondas de suelo): ${txtFr}`];
   const edadTabla = hs(ahoraMs - Date.parse(t.ultima_ok || ''));
@@ -83,5 +85,7 @@ export function lineaResumen(estado, ahoraMs) {
   if (t.sensores != null) partes.push(`estado CONAE: ${pe.activo || 0} activos, ${pe.espera || 0} en espera, ${pe.inactivo || 0} inactivos, ${pe.desinstalado || 0} desinstalados`);
   if (t.activos_imposibles) partes.push(`${t.activos_imposibles} activo(s) con lecturas imposibles (marcadas, no se usan)`);
   if (estado.corte && estado.corte.seguidos) partes.push(`${estado.corte.seguidos} corrida(s) seguidas con corte del servidor`);
+  if (estado.serie && estado.serie.cortes_seguidos) partes.push(`la serie lleva ${estado.serie.cortes_seguidos} corrida(s) seguidas con corte`);
+  if (estado.serie && estado.serie.completa === false) partes.push(`la serie de hoy está incompleta (faltan ${estado.serie.faltan || 0})`);
   return partes.join(' · ') + '.';
 }
