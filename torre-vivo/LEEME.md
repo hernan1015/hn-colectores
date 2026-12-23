@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v5).test.mjs y propiedades-fallas.test.mjs (2000 rondas al azar, semilla fija)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v6).test.mjs y propiedades-fallas.test.mjs (2000 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -73,6 +73,19 @@ lluvia y escalamientos; los oráculos recalculan todo sin usar `lib/fallas.mjs`)
   tríos del ruido de TA (6 tríos seguidos). La lluvia previa vale aunque la fila traiga sólo P.
 - I3: la carga que anula la proyección de la batería tiene que ser posterior al último mínimo de tensión.
 - I4: el satélite sólo con días de LE entero (≥44 de 48); un LE faltante nunca cuenta como cero.
+
+Sexta vuelta:
+
+- perdida-datos ↔ callada: cambiar de un estado de comunicación al otro no es recuperación; las dos se cierran recién
+  con mediciones Y latido (una torre sin latido configurado, sólo con mediciones).
+- El QC del día recibe también las filas con sólo P (contexto de lluvia; no cuentan como buenas).
+- ruido-TA: los 6 tríos, seguidos en un solo segmento.
+- Batería urgente abierta: la carga anula la proyección sólo si además la tensión se recupera (mínimo diario que sube o
+  `bateriaCierreV` = 12,4 V).
+- cierre-cae: con el último día completo lluvioso, no evaluada.
+- Un NaN no es un valor (último V_BAT, deriva del reloj, inclinación, deriva de H₂O): lo encontró la propiedad.
+- Las propiedades tienen oráculos propios por fuerza bruta (casilleros de media hora) y el QC se prueba a través de la
+  ronda; al final exigen que cada rama se haya ejercitado.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

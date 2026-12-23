@@ -168,7 +168,7 @@ test('v2 #38-2 con la torre CALLADA, las fallas físicas van a «no evaluadas» 
   const ahora = filas[filas.length - 1].ms + 5 * H;          // 5 h sin archivo, batería y gabinete bien → comunicación
   const r = evaluarTorre({ filas, ahoraMs: ahora, base: BASE, latido: null });
   assert.deepEqual(r.fallas.map((f) => `${f.codigo}:${f.severidad}`), ['callada:comunicacion']);
-  assert.ok(r.noEvaluadas.length > 20 && r.noEvaluadas.some((x) => x.codigo === 'bateria') && r.noEvaluadas.every((x) => /callada/.test(x.motivo)));
+  assert.ok(r.noEvaluadas.length > 20 && r.noEvaluadas.some((x) => x.codigo === 'bateria') && r.noEvaluadas.every((x) => /callada|comunicación/.test(x.motivo)));
   const txt = lineasResumen([{ torre: 'torre-a', ...r }]).join('\n');
   assert.doesNotMatch(txt, /sin urgencias/);
   assert.match(txt, /CALLADA \(comunicacion\) · \d+ SIN EVALUAR \(no se pudo mirar nada\)/);

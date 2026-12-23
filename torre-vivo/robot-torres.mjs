@@ -83,10 +83,12 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
     // revisión n3 de Codex (#38, bloqueante 4): «datos buenos AYER» sólo si el día es efectivamente ayer (día local de la torre);
     // si ayer no está completo, se rotula la fecha real del último día completo, o «ayer: sin datos»
     const diaAyer = diaLocal(ahoraMs - DIA);
+    // I2 (v6): al QC entran también las filas con sólo P del día (son contexto de lluvia para la siguiente; no cuentan como buenas)
+    const delDia = (d) => filas.filter((f) => diaLocal(f.ms - 1) === d && (conMedicion(f) || Number.isFinite(f.P)));
     const completos = porDia(filas.filter(conMedicion), { completos: true }).filter((d) => d.dia <= diaAyer);
     const deAyer = completos.find((d) => d.dia === diaAyer);
     const ultimo = deAyer || completos[completos.length - 1];
-    qc[torre] = ultimo ? { dia: ultimo.dia, esAyer: !!deAyer, ...qcSerie(ultimo.filas, cfg, { esperadas: 48, anterior: filas.find((f) => f.ms === ultimo.filas[0].ms - 1800e3 && (conMedicion(f) || Number.isFinite(f.P))) || null }).buenosPct } : { dia: null, esAyer: false };
+    qc[torre] = ultimo ? { dia: ultimo.dia, esAyer: !!deAyer, ...qcSerie(delDia(ultimo.dia), cfg, { esperadas: 48, anterior: filas.find((f) => f.ms === ultimo.filas[0].ms - 1800e3 && (conMedicion(f) || Number.isFinite(f.P))) || null }).buenosPct } : { dia: null, esAyer: false };
   }
   const externos = externosDeTorres(resultados);
   // revisión n3 v3 de Codex (#37-2): una falla abierta que esta ronda NO pudo evaluar sigue abierta en la memoria
