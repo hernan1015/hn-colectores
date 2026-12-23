@@ -39,6 +39,7 @@ export const SEGUIDOS_5XX = 2;
 export const DIAS_SERIE = 3;
 export const HORA_SERIE_ART = 6;
 export const REESCRIBIR_H = 6;
+export const MAX_PEDIDOS_SENSOR_DIA = 2;   // no saturar: como mucho 2 pedidos de serie por sensor y por día (fecha AR)
 export const PREF = 'estaciones-internas/conae/';
 export const PREF_SERIE = 'estaciones-internas/conae-serie/';
 export const COLUMNAS = ['Fecha', 'Humedad', 'Temperatura', 'Conductividad Electrica'];
@@ -187,21 +188,29 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
     const out = [], faltan = [];
     let filas = 0, imposibles = 0, utiles = 0, fallidos = 0, formatoInvalido = 0, recortada = false, pedidosSerie = 0, cortada = false;
     for (const s of lista) {
-      const pendiente = (motivo) => faltan.push({ rid: s.rid, sitio: s.sitio, prof_cm: s.prof_cm, motivo });
+      const intentos = Number(s.intentos) || 0;
+      // sin pedido: queda como estaba (con sus intentos); con pedido fallido: suma uno y, al llegar al tope, se agota por hoy
+      const pendiente = (motivo, pedido = false) => {
+        const n = intentos + (pedido ? 1 : 0);
+        faltan.push(n >= MAX_PEDIDOS_SENSOR_DIA
+          ? { rid: s.rid, sitio: s.sitio, prof_cm: s.prof_cm, motivo: 'sin_lectura_util_hoy', ultimo_motivo: pedido ? motivo : (s.ultimo_motivo || motivo), intentos: n, reintentos_agotados: true }
+          : { rid: s.rid, sitio: s.sitio, prof_cm: s.prof_cm, motivo, intentos: n });
+      };
+      if (s.reintentos_agotados || intentos >= MAX_PEDIDOS_SENSOR_DIA) { pendiente(s.ultimo_motivo || s.motivo || 'sin_lectura_util_hoy'); continue; }
       if (cortada) { pendiente('corte'); continue; }
       if (recortada) { pendiente('tope'); continue; }
       if (pruebaSerie && pedidosSerie >= 1) { pendiente('prueba_marca'); continue; }
       const x = await P.pedir(urlSerie(s.sitio, s.prof_cm, desde, hasta));
       if (x.tope) { recortada = true; pendiente('tope'); continue; }
       pedidosSerie++;
-      if (x.corte) { cortada = true; pendiente('corte'); continue; }
-      if (!x.cuerpo || x.status !== 200) { fallidos++; pendiente(x.error || 'http ' + x.status); continue; }
+      if (x.corte) { cortada = true; pendiente('corte', true); continue; }
+      if (!x.cuerpo || x.status !== 200) { fallidos++; pendiente(x.error || 'http ' + x.status, true); continue; }
       const l = leerSerieCsv(x.cuerpo, ahora);
       // un 200 con otra forma (página de mantenimiento, vacía) NO es una serie recibida: sigue pendiente
-      if (l.formato !== 'ok') { formatoInvalido++; pendiente(l.formato); continue; }
+      if (l.formato !== 'ok') { formatoInvalido++; pendiente(l.formato, true); continue; }
       // REGLA INVERSA (revisión n3 v4): un sensor sale de `faltan` SÓLO si su serie trae ≥1 lectura útil (humedad o temperatura
       // válidas que pasan el QC). Filas vacías, sólo CE, todo imposible u hora adelantada → sigue pendiente.
-      if (!l.lecturas.some((y) => y.util)) { formatoInvalido++; pendiente('sin_lecturas_utiles'); continue; }
+      if (!l.lecturas.some((y) => y.util)) { formatoInvalido++; pendiente('sin_lecturas_utiles', true); continue; }
       filas += l.lecturas.length;
       imposibles += l.lecturas.filter((y) => y.marcas.some((m) => /_imposible$/.test(m))).length;
       utiles += l.lecturas.filter((y) => y.util).length;
@@ -214,7 +223,7 @@ export async function correr({ almacen, fetchFn = fetch, dormir, ahora = Date.no
     const recibidos = new Set(out.map(clave));
     const sensoresDia = [...(previa?.sensores || []).filter((x) => !recibidos.has(clave(x))), ...out];
     const completa = faltan.length === 0;
-    if (out.length || previa || pedidosSerie) {   // aunque no ande ningún pedido, queda guardado qué falta
+    if (out.length || pedidosSerie || (!previa && faltan.length)) {   // aunque no ande ningún pedido, queda guardado qué falta
       await almacen.escribir(kSerie, JSON.stringify({ leido: previa?.leido || iso, actualizado: iso, atribucion: ATRIBUCION, desde, hasta,
         completa, faltan, sensores: sensoresDia }));
     }

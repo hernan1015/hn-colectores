@@ -528,3 +528,29 @@ test('⑨ lineaResumen dice «serie de hoy» sólo si la serie es de hoy (fecha 
   const tarde = Date.parse('2026-12-23T02:30:00Z');
   assert.match(lineaResumen({ ...base, tabla: { ...base.tabla, ultima_ok: new Date(tarde).toISOString() } }, tarde), /serie de hoy/);
 });
+
+// ── ⑩ no saturar: como mucho 2 pedidos de serie por sensor y por día (fecha AR) ──
+test('⑩ un sensor con todo imposible se pide 2 veces en el día y no más; la serie no queda completa', async () => {
+  const cab = SERIE.split(/\r?\n/)[0];
+  const ROTO = cab + '\n2026-12-22 10:00:00+00:00,-0.03,-31.7,0.1\n';
+  const al = almacenCarpeta(temporal());
+  const urlRoto = urlSerie('Sitio Prueba 1', 5, 'D', 'H').split('&start=')[0];   // el sensor roto, cualquier ventana de días
+  let pedidosRoto = 0;
+  const fn = async (url) => {
+    if (url === URL_TABLA) return new Response(TABLA, { status: 200 });
+    if (url.startsWith(urlRoto + '&start=')) { pedidosRoto++; return new Response(ROTO, { status: 200 }); }
+    return new Response(SERIE, { status: 200 });
+  };
+  for (let i = 0; i < 6; i++) await correr({ almacen: al, fetchFn: fn, dormir: sinPausa().fn, ahora: LEIDO + i * H });
+  assert.equal(pedidosRoto, 2);
+  const s = await leerSerieDia(al);
+  assert.equal(s.completa, false);
+  assert.equal(s.faltan.length, 1);
+  assert.equal(s.faltan[0].motivo, 'sin_lectura_util_hoy');
+  assert.equal(s.faltan[0].reintentos_agotados, true);
+  assert.equal(s.faltan[0].intentos, 2);
+  assert.equal(s.sensores.length, 3);
+  // al día siguiente (fecha AR) se vuelve a pedir
+  await correr({ almacen: al, fetchFn: fn, dormir: sinPausa().fn, ahora: LEIDO + 24 * H });
+  assert.equal(pedidosRoto, 3);
+});
