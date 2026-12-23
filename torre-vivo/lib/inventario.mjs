@@ -21,7 +21,17 @@ export const DIAS_MAX_PEDIDO_TOPE = 366;   // (v14) ni TORRES_PENDIENTES_DIAS_MA
 // (v14) la COTA INFERIOR de todo lo que la torre puede nombrar (cursores, archivos, sin-dato): el alta de la torre, o, si no
 // tiene alta en TORRES_CONFIG, hoy − DIAS_HISTORIA_MAX. Un sello anterior (p. ej. el año 100) se rechaza con 422.
 export const DIAS_HISTORIA_MAX = 1100;
-export const cotaInferior = (altaMs, ahoraMs) => (Number.isFinite(altaMs) ? altaMs : ahoraMs - DIAS_HISTORIA_MAX * 24 * H);
+// (v15) SIEMPRE max(alta, hoy − DIAS_HISTORIA_MAX): un alta de hace más de 1100 días tampoco abre la historia entera.
+export const cotaInferior = (altaMs, ahoraMs) => Math.max(Number.isFinite(altaMs) ? altaMs : -Infinity, ahoraMs - DIAS_HISTORIA_MAX * 24 * H);
+
+// (v15) TODO listado de un prefijo durante un pedido pide como mucho MAX_LISTADO + 1 objetos (el almacén de R2 lo corta con
+// max-keys): si hay más, devuelve los primeros MAX_LISTADO y `incompleto`, nunca materializa sin tope. Un día legítimo
+// tiene como mucho 48 resúmenes, 24 crudos, 24 parciales (uno por sello) y 48 + 24 sin-dato.
+export const MAX_LISTADO = 500;
+export async function listarAcotado(almacen, prefijo, max = MAX_LISTADO) {
+  const ks = await almacen.listar(prefijo, { max: max + 1 });
+  return ks.length > max ? { claves: ks.slice(0, max), incompleto: true } : { claves: ks, incompleto: false };
+}
 export const TERMINADO = 'terminado';   // cursor de un tipo ya recorrido entero en esta paginación   // tope OPERATIVO de días listados por tipo y por pedido (con «hay_mas» si no alcanza)
 const DIA = 24 * H;
 const TIPOS = ['resumen', 'crudo'];
@@ -42,21 +52,34 @@ export function hayEsperado(tipo, desdeMs, hastaMs) {
   return Math.ceil(desdeMs / H) * H + H <= hastaMs;
 }
 
-/** Los presentes de un tipo entre dos fechas (lista día por día). `carpeta` = 'resumen' | 'crudo' | 'crudo-parcial'. → Set de ms */
-export async function presentes(almacen, torre, tipo, desdeMs, hastaMs, carpeta = tipo) {
+/**
+ * Los presentes de un tipo entre dos fechas (lista día por día, cada día con listarAcotado). `carpeta` = 'resumen' |
+ * 'crudo' | 'crudo-parcial'. `incompletos` (opcional) junta los prefijos que pasaron de MAX_LISTADO. → Set de ms
+ */
+export async function presentes(almacen, torre, tipo, desdeMs, hastaMs, carpeta = tipo, incompletos = []) {
   const s = new Set();
   for (let d = Date.parse(diaUTC(desdeMs - MEDIA)); d <= hastaMs; d += DIA) {
-    for (const k of await almacen.listar(`torres/${torre}/${carpeta}/${diaUTC(d)}/`)) {
-      if (carpeta === 'crudo-parcial') { const m = /\/(\d{12})\.[0-9a-f]{12}\.csv\.gz$/.exec(k); const ms = m && deSello(m[1]); if (ms != null) s.add(ms); continue; }
+    const pre = `torres/${torre}/${carpeta}/${diaUTC(d)}/`;
+    const l = await listarAcotado(almacen, pre);
+    if (l.incompleto) incompletos.push(pre);
+    for (const k of l.claves) {
+      // (v15) el parcial es UNO por sello (`<sello>.csv.gz`); se aceptan también los viejos con el sha en la clave
+      if (carpeta === 'crudo-parcial') { const m = /\/(\d{12})(?:\.[0-9a-f]{12})?\.csv\.gz$/.exec(k); const ms = m && deSello(m[1]); if (ms != null) s.add(ms); continue; }
       const n = deClave(k); if (n) s.add(n.ms);
     }
   }
   return s;
 }
 
-export async function sinDato(almacen, torre, tipo) {
+/** (v15) Los sin-dato de un tipo entre dos fechas: un listado por DÍA (el sello empieza con AAAAMMDD), cada uno acotado. */
+export async function sinDato(almacen, torre, tipo, desdeMs, hastaMs, incompletos = []) {
   const s = new Set();
-  for (const k of await almacen.listar(`torres/${torre}/sin-dato/${tipo}/`)) { const m = /\/(\d{12})$/.exec(k); if (m) s.add(m[1]); }
+  for (let d = Date.parse(diaUTC(desdeMs - MEDIA)); d <= hastaMs; d += DIA) {
+    const pre = `torres/${torre}/sin-dato/${tipo}/${diaUTC(d).replace(/-/g, '')}`;
+    const l = await listarAcotado(almacen, pre);
+    if (l.incompleto) incompletos.push(pre);
+    for (const k of l.claves) { const m = /\/(\d{12})$/.exec(k); if (m) s.add(m[1]); }
+  }
   return s;
 }
 
@@ -74,7 +97,7 @@ export async function faltantes(almacen, torre, { desdeMs, ahoraMs, crudo = true
     const esp = esperados(tipo, desde, hasta);
     const hay = await presentes(almacen, torre, tipo, desde, hasta);
     const par = tipo === 'crudo' ? await presentes(almacen, torre, tipo, desde, hasta, 'crudo-parcial') : new Set();
-    const sd = await sinDato(almacen, torre, tipo);
+    const sd = await sinDato(almacen, torre, tipo, desde, hasta);
     out.esperados += esp.length;
     for (const t of esp) {
       if (hay.has(t)) out.presentes++;
@@ -95,7 +118,8 @@ async function leerPunto(almacen, torre, tipo) {
 async function primerObjeto(almacen, torre) {
   let min = null;
   for (const tipo of TIPOS) {
-    for (const k of await almacen.listar(`torres/${torre}/${tipo}/`)) { const n = deClave(k); if (n) { const ini = tipo === 'resumen' ? n.ms - MEDIA : n.ms; if (min == null || ini < min) min = ini; } }
+    // (v15) los listados vienen ORDENADOS (las carpetas son AAAA-MM-DD): alcanza con los primeros, nunca la historia entera
+    for (const k of (await listarAcotado(almacen, `torres/${torre}/${tipo}/`, 10)).claves) { const n = deClave(k); if (n) { const ini = tipo === 'resumen' ? n.ms - MEDIA : n.ms; if (min == null || ini < min) min = ini; } }
   }
   return min;
 }
@@ -137,9 +161,12 @@ export async function pendientes(almacen, torre, { ahoraMs, crudo = true, altaMs
     // tope operativo: como mucho dMax días listados de este tipo en este pedido
     const tope = Math.min(hasta, Date.parse(diaUTC(desde)) + dMax * DIA);
     const esp = esperados(tipo, desde, tope);
-    const hay = await presentes(almacen, torre, tipo, desde, tope);
-    const par = tipo === 'crudo' ? await presentes(almacen, torre, tipo, desde, tope, 'crudo-parcial') : new Set();
-    const sd = await sinDato(almacen, torre, tipo);
+    const inc = [];
+    const hay = await presentes(almacen, torre, tipo, desde, tope, tipo, inc);
+    const par = tipo === 'crudo' ? await presentes(almacen, torre, tipo, desde, tope, 'crudo-parcial', inc) : new Set();
+    const sd = await sinDato(almacen, torre, tipo, desde, tope, inc);
+    // (v15) un listado cortado: lo no listado cuenta como faltante (la torre lo reenvía y es «duplicado»), y se avisa
+    if (inc.length) { out.completo = false; (out.listadoIncompleto ||= []).push(...inc.map((x) => `más de ${MAX_LISTADO} objetos en ${x.split('/').slice(2).join('/')}`)); }
     let primerFaltante = null, ultimoMirado = desde, n = 0, cortado = false;
     for (const t of esp) {
       out.esperados++;

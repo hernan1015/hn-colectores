@@ -19,13 +19,13 @@ const enc = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.char
  * URL prefirmada S3/R2 (SigV4 por query, carga sin firmar). Exportada para el test con el ejemplo publicado por AWS.
  * `ruta` = '/<depósito>/<clave>' (estilo ruta) o '/<clave>' (estilo host virtual).
  */
-export function prefirmar({ metodo = 'PUT', host, ruta, clave, secreto, region = 'auto', fecha = new Date(), vence = 900, headers = {} }) {
+export function prefirmar({ metodo = 'PUT', host, ruta, clave, secreto, region = 'auto', fecha = new Date(), vence = 900, headers = {}, query = {} }) {
   const amz = fecha.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
   const dia = amz.slice(0, 8);
   const alcance = `${dia}/${region}/s3/aws4_request`;
   const h = { host, ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)])) };
   const nombres = Object.keys(h).sort();
-  const q = { 'X-Amz-Algorithm': 'AWS4-HMAC-SHA256', 'X-Amz-Credential': `${clave}/${alcance}`, 'X-Amz-Date': amz, 'X-Amz-Expires': String(vence), 'X-Amz-SignedHeaders': nombres.join(';') };
+  const q = { ...Object.fromEntries(Object.entries(query).map(([k, v]) => [k, String(v)])), 'X-Amz-Algorithm': 'AWS4-HMAC-SHA256', 'X-Amz-Credential': `${clave}/${alcance}`, 'X-Amz-Date': amz, 'X-Amz-Expires': String(vence), 'X-Amz-SignedHeaders': nombres.join(';') };
   const canonQ = Object.keys(q).sort().map((k) => `${enc(k)}=${enc(q[k])}`).join('&');
   const canonRuta = ruta.split('/').map(enc).join('/');
   const canonH = nombres.map((n) => `${n}:${h[n].trim()}\n`).join('');
@@ -46,6 +46,25 @@ export function almacenDeEntorno(env, { fetchFn = fetch } = {}) {
   a.prefirmarSubida = (k, vence = 900, ahora = new Date(), bytes) => {
     if (!(Number.isInteger(bytes) && bytes > 0)) throw new Error('prefirmarSubida: falta el tamaño declarado');
     return prefirmar({ host, ruta: `/${c.deposito}/${k}`, clave: c.clave, secreto: c.secreto, fecha: ahora, vence, headers: { 'content-length': bytes } }).url;
+  };
+  // (v15) LISTADO CON TOPE: `max` objetos como mucho (max-keys de S3/R2 por página, hasta 1000), ordenados; nunca baja el
+  // prefijo entero si no se lo pide. Sin `max`, el listado de siempre del repo (sólo fuera de un pedido).
+  const listarTodo = a.listar;
+  a.listar = async (prefijo = '', { max } = {}) => {
+    if (!(Number.isInteger(max) && max > 0)) return listarTodo(prefijo);
+    const out = []; let token = null;
+    while (out.length < max) {
+      const query = { 'list-type': '2', prefix: prefijo, 'max-keys': Math.min(1000, max - out.length), ...(token ? { 'continuation-token': token } : {}) };
+      const { url } = prefirmar({ metodo: 'GET', host, ruta: `/${c.deposito}`, clave: c.clave, secreto: c.secreto, vence: 60, query });
+      const res = await fetchFn(url, { method: 'GET', signal: AbortSignal.timeout(30000) });
+      if (!res.ok) throw new Error(`R2 listar: HTTP ${res.status}`);
+      const xml = await res.text();
+      for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) { if (out.length >= max) break; out.push(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')); }
+      if (!/<IsTruncated>true<\/IsTruncated>/.test(xml)) break;
+      token = (xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/) || [])[1];
+      if (!token) break;
+    }
+    return out;
   };
   // (v12) el tamaño de un objeto con HEAD (prefirmado, sin bajar el cuerpo); null si no existe
   a.tamano = async (k) => {
@@ -68,7 +87,7 @@ export function almacenCarpetaConSubida(raiz) {
   const a = almacenCarpeta(raiz);
   // listar sólo bajo la carpeta del prefijo (la del repo recorre todo: con miles de archivos el simulador se arrastra)
   const base = path.resolve(raiz);
-  a.listar = async (prefijo = '') => {
+  a.listar = async (prefijo = '', { max } = {}) => {
     const corte = prefijo.lastIndexOf('/');
     const dir = path.resolve(base, ...(corte >= 0 ? prefijo.slice(0, corte) : '').split('/').filter(Boolean));
     if (!dir.startsWith(base)) throw new Error('clave fuera de la carpeta');
@@ -78,7 +97,8 @@ export function almacenCarpetaConSubida(raiz) {
       for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) recorrer(p); else if (!e.name.includes('.tmp')) out.push(path.relative(base, p).split(path.sep).join('/')); }
     };
     recorrer(dir);
-    return out.filter((k) => k.startsWith(prefijo)).sort();
+    const ks = out.filter((k) => k.startsWith(prefijo)).sort();
+    return Number.isInteger(max) && max > 0 ? ks.slice(0, max) : ks;   // (v15) como R2 con max-keys (sólo tests y simulador)
   };
   a.prefirmarSubida = (k, vence = 900, ahora = new Date(), bytes) => {
     if (!(Number.isInteger(bytes) && bytes > 0)) throw new Error('prefirmarSubida: falta el tamaño declarado');
