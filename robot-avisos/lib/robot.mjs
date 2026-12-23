@@ -131,12 +131,12 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
       const hechos = await juntarHechos(fuente, { ahoraMs, ...deps, sondear: c.tipo === 'fuente' ? deps.sondear : null, cache: ctx.lecturas });
       // [fix/robot-trabada] la vuelta siguiente a un relanzamiento: ¿la corrida nueva corre (no en cola) y dejó marca?
       if (p && p.verificar) {
-        verif = verificarArreglo(p.verificar, hechos, { ahoraMs, trabadaMin: ctx.cfg.trabadaMin });
+        verif = verificarArreglo(p.verificar, hechos, { ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin });
         if (verif.ok !== null) { i.verificar = null; i.verificado = verif.ok; }
         if (verif.ok === false) i.urgente = verif.motivo;
         else if (verif.ok) i.urgente = null;
       }
-      const d = c.tipo === 'fuente' ? diagnosticar(fuente, hechos, { nuestroMs: c.nuestroMs, ahoraMs, trabadaMin: ctx.cfg.trabadaMin })
+      const d = c.tipo === 'fuente' ? diagnosticar(fuente, hechos, { nuestroMs: c.nuestroMs, ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin })
         : { causa: 'lectura', hallazgos: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? [`El RADAR_TOKEN ${hechos.token === 'vencido' ? 'está vencido o revocado' : 'no tiene permiso sobre hn-radar'}.`] : ['No se pudo leer hn-radar (¿la API de GitHub?).'],
           acciones: [], queHacer: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? 'renovar el secreto RADAR_TOKEN de hn-colectores (Settings → Secrets → Actions)' : null };
       i.causa = d.causa; i.hallazgos = d.hallazgos; i.queHacer = d.queHacer; i.ultimoDiag = iso;

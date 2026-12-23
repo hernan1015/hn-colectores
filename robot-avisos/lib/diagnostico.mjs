@@ -49,6 +49,26 @@ export async function ultimaMarcaRonda(almacen, prefijo, ahoraMs) {
   } catch { return undefined; }
 }
 
+/** [fix/robot-trabada] El latido de la cadena (estaciones-privadas/latido.mjs): ms | null (no hay: la ronda vieja) | undefined (R2 no se pudo leer). */
+export async function leerLatido(almacen, clave) {
+  try {
+    const b = await almacen.leer(clave);
+    if (!b) return null;
+    try { const t = Date.parse(JSON.parse(b.toString()).t); return Number.isFinite(t) ? t : null; } catch { return null; }
+  } catch { return undefined; }
+}
+
+/**
+ * [fix/robot-trabada] PURA. La señal de vida de la cadena: con latido, el más nuevo de latido y marca, contra trabadaMin; sin
+ * latido (la ronda vieja), la marca contra trabadaMarcaMin (contempla la hora salteada). → { ms, cual, umbralMin } | null
+ * (null = no se pudo leer R2: no se decide nada por la vida).
+ */
+export function senalDeVida(hechos, { trabadaMin = TRABADA.trabadaMin, trabadaMarcaMin = TRABADA.trabadaMarcaMin } = {}) {
+  if (hechos.latidoMs === undefined || hechos.ultimaRondaMs === undefined) return null;
+  if (hechos.latidoMs != null) return { ms: Math.max(hechos.latidoMs, hechos.ultimaRondaMs || 0), cual: 'latido', umbralMin: trabadaMin };
+  return { ms: hechos.ultimaRondaMs, cual: 'marca de ronda', umbralMin: trabadaMarcaMin };
+}
+
 /** Lee lo que hace falta para diagnosticar UNA fuente. Cada parte que falla queda en null (no corta el resto). */
 // [fix/robot-trabada] `cache` (el de la vuelta): las redes de la ronda comparten la MISMA lectura de corridas y de marcas, así
 // diagnostican lo mismo ANTES de cualquier arreglo (y la cancelación / el relanzamiento se hacen una vez, ver ejecutar).
@@ -64,6 +84,7 @@ export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen,
     } catch (e) { hechos.corridas = null; hechos.actionsError = (e && e.http) || 'error'; }
   }
   if (almacen && fuente.marcaRonda) hechos.ultimaRondaMs = await deCache('ronda:' + fuente.marcaRonda, () => ultimaMarcaRonda(almacen, fuente.marcaRonda, ahoraMs));
+  if (almacen && fuente.latido) hechos.latidoMs = await deCache('latido:' + fuente.latido, () => leerLatido(almacen, fuente.latido));
   if (repoVisible && (fuente.tipo === 'granizo' || fuente.tipo === 'radar')) {
     try { hechos.token = (await repoVisible()) ? 'ok' : 'sin-permiso'; } catch (e) { hechos.token = (e && e.http) === 401 || /HTTP 401\b/.test(String(e && e.message)) ? 'vencido' : 'error'; }
   }
@@ -87,7 +108,7 @@ export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen,
  *   acciones: { tipo: 'cancelar', run } · { tipo: 'relanzar', workflow, inputs } · { tipo: 'levantar-marca' } ·
  *             { tipo: 'parseo', horas } · { tipo: 'rellenar', workflow, inputs }
  */
-export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs, trabadaMin = TRABADA.trabadaMin }) {
+export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs, trabadaMin = TRABADA.trabadaMin, trabadaMarcaMin = TRABADA.trabadaMarcaMin }) {
   const hallazgos = [], acciones = [];
   let queHacer = null;
   const o = hechos.origen || { estado: 'sin-sonda' };
@@ -120,13 +141,14 @@ export function diagnosticar(fuente, hechos, { nuestroMs, ahoraMs, trabadaMin = 
     const enCurso = cs.find((c) => c.status === 'in_progress') || cs.find((c) => c.status === 'queued' || c.status === 'pending' || c.status === 'waiting');
     const ult = cs.find((c) => c.status === 'completed');
     const viva = enCurso ? Math.round((ahoraMs - enCurso.creada) / MIN) : 0;
-    // [fix/robot-trabada] viva más de trabadaMin y sin marca `_rondas/` en más de trabadaMin → trabada, aunque no llegue al
-    // tope. Sólo con la marca LEÍDA (undefined = R2 no se pudo leer: no se corta nada por las marcas).
-    const sinMarca = enCurso && enCurso.status === 'in_progress' && fuente.marcaRonda && hechos.ultimaRondaMs !== undefined
-      && viva > trabadaMin && (hechos.ultimaRondaMs == null || ahoraMs - hechos.ultimaRondaMs > trabadaMin * MIN);
+    // [fix/robot-trabada] viva más del umbral y SIN SEÑAL DE VIDA (latido; sin latido, la marca con su umbral largo) en más del
+    // umbral → trabada, aunque no llegue al tope. Sin poder leer R2 no se corta nada por la vida.
+    const vida = fuente.marcaRonda ? senalDeVida(hechos, { trabadaMin, trabadaMarcaMin }) : null;
+    const sinMarca = enCurso && enCurso.status === 'in_progress' && vida
+      && viva > vida.umbralMin && (vida.ms == null || ahoraMs - vida.ms > vida.umbralMin * MIN);
     if (enCurso && (ahoraMs - enCurso.creada > fuente.topeMin * MIN || sinMarca)) {
       hallazgos.push(sinMarca && viva <= fuente.topeMin
-        ? `La cadena de ${fuente.workflow} está TRABADA: viva hace ${viva} min, pero sin marca de ronda ${hechos.ultimaRondaMs == null ? 'en dos días' : 'desde hace ' + Math.round((ahoraMs - hechos.ultimaRondaMs) / MIN) + ' min'} (umbral ${trabadaMin}; la ronda deja una por hora).`
+        ? `La cadena de ${fuente.workflow} está TRABADA: viva hace ${viva} min, pero sin ${vida.cual} ${vida.ms == null ? 'en dos días' : 'desde hace ' + Math.round((ahoraMs - vida.ms) / MIN) + ' min'} (umbral ${vida.umbralMin}).`
         : `La vuelta de ${fuente.workflow} está trabada (en curso hace ${viva} min; el tope es ${fuente.topeMin}).`);
       acciones.push({ tipo: 'cancelar', run: enCurso.id, workflow: fuente.workflow });
       if (!nosFrena) acciones.push({ tipo: 'relanzar', workflow: fuente.workflow, inputs: fuente.inputs, trasCancelar: enCurso.id });
@@ -232,7 +254,7 @@ export async function relanzarYVer(actions, a, ctx) {
  * v = { workflow, desde (iso), run (la que quedó, id | null), trabada (id | null), marca (bool) }. → { ok: true | false | null, motivo }
  * null = no se pudo mirar (sin corridas): no se escala por eso.
  */
-export function verificarArreglo(v, hechos, { ahoraMs, trabadaMin = TRABADA.trabadaMin } = {}) {
+export function verificarArreglo(v, hechos, { ahoraMs, trabadaMin = TRABADA.trabadaMin, trabadaMarcaMin = TRABADA.trabadaMarcaMin } = {}) {
   const cs = hechos.corridas;
   if (!cs) return { ok: null, motivo: 'no se pudieron leer las corridas para verificar el relanzamiento' };
   if (v.trabada != null && cs.some((c) => c.id === v.trabada && VIVA.has(c.status)))
@@ -248,12 +270,13 @@ export function verificarArreglo(v, hechos, { ahoraMs, trabadaMin = TRABADA.trab
     if (v.marca || !corrio) return { ok: false, motivo: `no hay ninguna corrida de ${v.workflow} corriendo después del relanzamiento` };
     return { ok: true, motivo: `la corrida nueva de ${v.workflow} arrancó y terminó (${corrio.conclusion})` };
   }
-  if (v.marca && hechos.ultimaRondaMs !== undefined) {
-    const m = hechos.ultimaRondaMs;
-    if (m == null || (m < desde - 2 * MIN && ahoraMs - m > trabadaMin * MIN))
-      return { ok: false, motivo: `la corrida nueva de ${v.workflow} está viva pero no dejó marca de ronda (la última, ${m == null ? 'ninguna' : 'hace ' + Math.round((ahoraMs - m) / MIN) + ' min'})` };
+  const vida = v.marca ? senalDeVida(hechos, { trabadaMin, trabadaMarcaMin }) : null;
+  if (vida) {
+    const m = vida.ms;
+    if (m == null || (m < desde - 2 * MIN && ahoraMs - m > vida.umbralMin * MIN))
+      return { ok: false, motivo: `la corrida nueva de ${v.workflow} está viva pero no dio señal de vida (${vida.cual}: ${m == null ? 'ninguna' : 'hace ' + Math.round((ahoraMs - m) / MIN) + ' min'})` };
   }
-  return { ok: true, motivo: `la corrida nueva de ${v.workflow} corre${v.marca ? (hechos.ultimaRondaMs === undefined ? ' (las marcas de ronda no se pudieron leer)' : ' y la ronda dejó marca') : ''}` };
+  return { ok: true, motivo: `la corrida nueva de ${v.workflow} corre${v.marca ? (vida ? ` y da señal de vida (${vida.cual})` : ' (la señal de vida no se pudo leer)') : ''}` };
 }
 
 /** Ejecuta las acciones (cada una por su lado: una que falla no corta las otras). → [{ tipo, ok, error?, encolada?, … }]

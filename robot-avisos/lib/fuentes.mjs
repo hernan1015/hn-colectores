@@ -17,10 +17,13 @@ import { REDES } from '../../vigia-estaciones/lib/redes.mjs';
 export const UMBRAL_MIN_H = 2;
 export const umbralDe = (cadenciaH) => Math.max(UMBRAL_MIN_H, (Number(cadenciaH) || 1) + 1);
 
-// [fix/robot-trabada] marcaRonda: la ronda escribe `estaciones-internas/_rondas/<AAAA-MM-DDTHH>.json` AL EMPEZAR cada ronda
-// horaria (:11). Una cadena «viva» (in_progress) que lleva más de TRABADA_MIN sin dejar esa marca está TRABADA aunque no
-// haya llegado al topeMin (el 22/12 llevaba 4,5 h viva, sin marca desde hacía > 2 h, y el tope era 360).
-const RONDA = { workflow: 'estaciones-privadas.yml', inputs: {}, topeMin: 360, marcaRonda: 'estaciones-internas/_rondas/' };
+// [fix/robot-trabada] LA SEÑAL DE VIDA de la cadena de la ronda (ver estaciones-privadas/latido.mjs):
+//   · latido: `estaciones-internas/_rondas/_latido.json`, que la cadena escribe mientras trabaja (ronda, pedidos, heladas cada
+//     10 min): en una cadena viva nunca pasa de ~12 min. Sin latido en más de trabadaMin (70) → trabada.
+//   · marcaRonda: `_rondas/<AAAA-MM-DDTHH>.json`, que se escribe sólo AL EMPEZAR cada ronda. Una cadena SANA puede pasar
+//     ~120 min sin marca nueva (rondas de 50 min que se saltean la hora siguiente, como el 22/12): por eso sola NO alcanza.
+//     Se usa sólo si todavía no hay latido (la ronda vieja), con trabadaMarcaMin (135 = 2 rondas + 15 min).
+const RONDA = { workflow: 'estaciones-privadas.yml', inputs: {}, topeMin: 360, marcaRonda: 'estaciones-internas/_rondas/', latido: 'estaciones-internas/_rondas/_latido.json' };
 const RELLENO = {
   weatherlink: ['no', 'el mapa público de Davis da sólo la foto del momento'],
   siga: ['parcial', 'la serie de 10 min trae el día UTC entero: lo del mismo día UTC vuelve al relanzar; lo de otro día, no'],
@@ -55,15 +58,17 @@ export const POR_ID = Object.freeze(Object.fromEntries(FUENTES.map((f) => [f.id,
 
 /**
  * [fix/robot-trabada] LA CADENA TRABADA (configurable con variables del repo; ver LEEME «Cadena trabada»):
- *   ROBOT_TRABADA_MIN       (70) minutos viva y sin marca `_rondas/` → trabada. La ronda deja la marca cada hora (:11);
- *                           70 = 1 h + 10 min de margen. Nunca menos de 65 (si no, cortaría una cadena sana).
+ *   ROBOT_TRABADA_MIN       (70) minutos viva y sin LATIDO → trabada. En una cadena viva el latido no pasa de ~12 min;
+ *                           nunca menos de 65.
+ *   ROBOT_TRABADA_MARCA_MIN (135) sólo sin latido (la ronda vieja): minutos sin marca `_rondas/`. Una cadena sana puede
+ *                           pasar ~120 min sin marca (salta una hora tras una ronda de 50 min); nunca menos de 125.
  *   ROBOT_CANCEL_ESPERA_MIN (3)  minutos que se espera a que el cancel común la suelte; después, force-cancel.
  *   ROBOT_CANCEL_MAX_DIA    (3)  tope de cancelaciones por workflow en 24 h; pasado el tope no cancela y avisa URGENTE.
  */
-export const TRABADA = Object.freeze({ trabadaMin: 70, esperaMin: 3, maxDia: 3 });
+export const TRABADA = Object.freeze({ trabadaMin: 70, trabadaMarcaMin: 135, esperaMin: 3, maxDia: 3 });
 export function configTrabada(env = {}) {
   const n = (v, def, min) => { const x = Number(v); return Number.isFinite(x) && x > 0 ? Math.max(min, x) : def; };
-  return { trabadaMin: n(env.ROBOT_TRABADA_MIN, TRABADA.trabadaMin, 65), esperaMin: n(env.ROBOT_CANCEL_ESPERA_MIN, TRABADA.esperaMin, 1),
+  return { trabadaMin: n(env.ROBOT_TRABADA_MIN, TRABADA.trabadaMin, 65), trabadaMarcaMin: n(env.ROBOT_TRABADA_MARCA_MIN, TRABADA.trabadaMarcaMin, 125), esperaMin: n(env.ROBOT_CANCEL_ESPERA_MIN, TRABADA.esperaMin, 1),
     maxDia: Math.floor(n(env.ROBOT_CANCEL_MAX_DIA, TRABADA.maxDia, 1)) };
 }
 

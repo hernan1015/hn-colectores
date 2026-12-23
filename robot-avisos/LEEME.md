@@ -85,11 +85,22 @@ Cada corrida real se relanza al terminar (`always()`).
 
 **Qué pasó el 22/12.** La corrida de `estaciones-privadas` del 19:01Z llevaba 4,5 h «viva» (`in_progress`), sin rondas desde las 21:11Z y lejos de su timeout (350 min). El robot sólo cortaba una corrida con más de `topeMin` (360 min) en curso: la vio «corriendo» y no la tocó. Local la canceló a mano.
 
-**Cuándo está trabada.** La ronda deja `estaciones-internas/_rondas/<AAAA-MM-DDTHH>.json` al **empezar** cada ronda horaria (:11). La cadena está trabada si:
-- está `in_progress` hace más de `ROBOT_TRABADA_MIN` (70 por defecto: 1 h + 10 min de margen; nunca menos de 65), **y**
-- la última marca (su `empezo`; si no se lee, la hora de la clave + 11 min) tiene más de `ROBOT_TRABADA_MIN`, o no hay ninguna en dos días.
+**La señal de vida (v2).** La marca `_rondas/<AAAA-MM-DDTHH>.json` se escribe sólo al **empezar** cada ronda, y una cadena **sana** puede pasar ~120 min sin marca nueva. El 22/12 las rondas tardaban 43-50 min y, cuando llegaban a 50, el lazo se salteaba la hora siguiente (13, 16, 19 y 22Z). Con la marca sola y 70 min, el robot habría cancelado una cadena sana.
 
-Sin poder leer R2 no se decide por las marcas: queda sólo el `topeMin` de siempre. Una corrida que sí deja marcas nunca se corta.
+Por eso la cadena ahora escribe un **latido**, `estaciones-internas/_rondas/_latido.json` (`estaciones-privadas/latido.mjs`):
+- al empezar y al terminar cada ronda;
+- en cada pedido de las redes y de WeatherLink, como mucho uno cada 2 min;
+- en cada mini-ronda de heladas (cada 10 min), aunque esté fuera de temporada.
+
+En una cadena viva, el latido nunca pasa de ~12 min.
+
+La cadena está **trabada** si está `in_progress` hace más del umbral **y** no dio señal de vida en más del umbral:
+- **con latido:** la señal es el más nuevo entre el latido y la marca, con `ROBOT_TRABADA_MIN` (70; nunca menos de 65);
+- **sin latido** (la ronda de antes de este PR, hasta que se mergee): la marca sola, con `ROBOT_TRABADA_MARCA_MIN` (135 = 2 rondas + 15 min; nunca menos de 125), que deja pasar la hora salteada.
+
+Sin poder leer R2 no se decide por la vida: queda sólo el `topeMin` de siempre.
+
+**La hora «hecha» (el WeatherLink del 22/12).** La ronda interrumpida dejaba la marca de la hora puesta, y la corrida siguiente no la repetía. Ahora la hora está hecha sólo si la marca tiene el `resumen` del final. Si la marca tiene sólo `empezo`, la ronda se rehace (`rehecha: true` en el resumen).
 
 **Cómo cancela** (`lib/diagnostico.mjs`, `cancelarTrabada`):
 1. relee la corrida **por id** y la toca sólo si es de **ese** workflow y sigue viva;
@@ -101,9 +112,9 @@ Las 7 redes de la ronda comparten la misma lectura de corridas y de marcas: se c
 
 **Cómo relanza** (`relanzarYVer`). Si ya hay otra corrida viva o en cola del workflow (el cron de respaldo, o el «Relanzar la cadena» que la cancelada larga sola con `always()`), no manda otra: sigue ésa. Si no hay ninguna, manda el `workflow_dispatch`. En los dos casos anota si la que queda **arrancó** (`in_progress`) o quedó **en cola** (`encolada`).
 
-**Cómo verifica** (`verificarArreglo`, en la vuelta siguiente). Hace falta que la trabada ya no esté viva, que la nueva esté `in_progress` (una Action corta puede haber corrido y terminado) y, para la ronda, una marca de ronda posterior al relanzamiento, o una de menos de `ROBOT_TRABADA_MIN`.
+**Cómo verifica** (`verificarArreglo`, en la vuelta siguiente). Hace falta que la trabada ya no esté viva, que la nueva esté `in_progress` (una Action corta puede haber corrido y terminado) y, para la ronda, una señal de vida (latido o marca) posterior al relanzamiento, o una más nueva que su umbral.
 - Si pasa: queda «verificado». Si el dato todavía no llegó a la base (la ronda tarda ~45 min más el parseo), el robot espera **una** vuelta más.
-- Si no pasa: **URGENTE**, con el motivo («sigue EN COLA», «la trabada SIGUE VIVA», «no dejó marca»). El aviso sale aunque el incidente ya se hubiera avisado, una vez por motivo.
+- Si no pasa: **URGENTE**, con el motivo («sigue EN COLA», «la trabada SIGUE VIVA», «no dio señal de vida»). El aviso sale aunque el incidente ya se hubiera avisado, una vez por motivo.
 - Un relanzamiento que quedó en cola, o una cancelación sola, **no cuenta** como «arreglado solo» en el resumen.
 
 **Permiso.** `cancel` y `force-cancel` piden el mismo `actions: write` que el workflow instalado ya tiene: no hace falta ningún permiso nuevo. Las tres variables son opcionales. Para cambiarlas desde el repo, el `.yml.txt` las pasa al paso «Evaluar»: hay que reinstalarlo. Sin eso valen los valores por defecto.
@@ -123,8 +134,9 @@ El granizo (SATCHI da sólo el último scan), WeatherLink, Weathercloud, Mendoza
 - `sql/robot-avisos_PROPUESTA.sql`: suma `robot_avisos` a la política de `registro_procesos`. **Sin aplicar.**
 - Tests:
   - `test/robot.test.mjs`: 36, sin red; lo corre el workflow;
-  - `test/trabada.test.mjs`: 12, la cadena trabada (el caso del 22/12), sin red;
-  - `test/control-negativo.mjs`: 74 mutantes (23 de la cadena trabada), cada uno tiene que dar rojo.
+  - `test/trabada.test.mjs`: 15, la cadena trabada (el caso del 22/12, la cadena sana que se saltea una hora y la trabada de verdad), sin red;
+  - `estaciones-privadas/latido.test.mjs`: 4, el latido y la hora «hecha»;
+  - `test/control-negativo.mjs`: 84 mutantes (33 de la cadena trabada y del latido), cada uno tiene que dar rojo.
 
 ## Secretos y variables
 
@@ -139,7 +151,7 @@ Variables:
 - `ROBOT_AVISOS_ON = no` lo apaga;
 - `ROBOT_ORIGEN_AL_RESUMEN = si` hace que los incidentes de origen no manden mail;
 - `VIGIA_ESTACIONES_CLAVE`, la de siempre;
-- `ROBOT_TRABADA_MIN` (70), `ROBOT_CANCEL_ESPERA_MIN` (3), `ROBOT_CANCEL_MAX_DIA` (3): la cadena trabada (ver arriba).
+- `ROBOT_TRABADA_MIN` (70), `ROBOT_TRABADA_MARCA_MIN` (135), `ROBOT_CANCEL_ESPERA_MIN` (3), `ROBOT_CANCEL_MAX_DIA` (3): la cadena trabada (ver arriba).
 
 ## Observaciones pendientes (revisión n3 de Codex)
 

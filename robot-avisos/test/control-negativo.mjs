@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const COPIAR = ['robot-avisos', 'vigia-estaciones', 'estaciones-privadas', 'granizo-archivo', 'vigia', 'lib', 'estaciones-parseo', 'sipan-alto-valle'];
-const T = 'robot-avisos/test/robot.test.mjs', T2 = 'robot-avisos/test/trabada.test.mjs';
+const T = 'robot-avisos/test/robot.test.mjs', T2 = 'robot-avisos/test/trabada.test.mjs', T3 = 'estaciones-privadas/latido.test.mjs';
+const LA = 'estaciones-privadas/latido.mjs', RO = 'estaciones-privadas/ronda.mjs';
 const RB = 'robot-avisos/lib/robot.mjs', D = 'robot-avisos/lib/diagnostico.mjs', F = 'robot-avisos/lib/fuentes.mjs', RS = 'robot-avisos/lib/resumen.mjs';
 const S = 'robot-avisos/lib/sondas.mjs', M = 'robot-avisos/robot-avisos.mjs', ME = 'robot-avisos/lib/memoria.mjs';
 
@@ -77,9 +78,20 @@ const MUTANTES = [
   // [fix/robot-trabada] la cadena viva sin marca _rondas/ está trabada; el relanzamiento en cola no es un arreglo
   ['trabada · sólo el tope (no mira la marca: el código viejo)', D, 'const sinMarca = enCurso &&', 'const sinMarca = false && enCurso &&'],
   ['trabada · no lee la marca de ronda', D, 'if (almacen && fuente.marcaRonda) hechos.ultimaRondaMs', 'if (false) hechos.ultimaRondaMs'],
-  ['trabada · umbral sin margen (corta con marca fresca)', D, 'ahoraMs - hechos.ultimaRondaMs > trabadaMin * MIN', 'ahoraMs - hechos.ultimaRondaMs > 0'],
-  ['trabada · corta con R2 ilegible', D, 'fuente.marcaRonda && hechos.ultimaRondaMs !== undefined', 'fuente.marcaRonda'],
-  ['trabada · corta una recién arrancada', D, '&& viva > trabadaMin && (', '&& ('],
+  ['trabada · umbral sin margen (corta con señal fresca)', D, 'ahoraMs - vida.ms > vida.umbralMin * MIN);', 'ahoraMs - vida.ms > 0);'],
+  ['trabada · corta con R2 ilegible', D, 'if (hechos.latidoMs === undefined || hechos.ultimaRondaMs === undefined) return null;', ''],
+  ['trabada · corta una recién arrancada', D, '&& viva > vida.umbralMin && (', '&& ('],
+  // [v2] la marca sola no es señal de vida: una cadena sana se saltea una hora (el 22/12 real)
+  ['vida · sólo la marca, con 70 min (el 9cd5f29)', D, "cual: 'marca de ronda', umbralMin: trabadaMarcaMin", "cual: 'marca de ronda', umbralMin: trabadaMin"],
+  ['vida · ignora el latido', D, 'if (hechos.latidoMs != null) return', 'if (false) return'],
+  ['vida · no lee el latido', D, 'if (almacen && fuente.latido) hechos.latidoMs', 'if (false) hechos.latidoMs'],
+  ['vida · latido sin la marca (max)', D, 'ms: Math.max(hechos.latidoMs, hechos.ultimaRondaMs || 0)', 'ms: hechos.ultimaRondaMs'],
+  ['config · la marca sin piso de 125', F, 'TRABADA.trabadaMarcaMin, 125)', 'TRABADA.trabadaMarcaMin, 1)'],
+  ['ronda · la hora está hecha con sólo la marca (el WeatherLink del 22/12)', LA, 'return !!(m && m.resumen);', 'return true;'],
+  ['ronda · ronda.mjs vuelve a «existe = hecha»', RO, 'if (horaHecha(previa))', 'if (previa)'],
+  ['ronda · el latido sin tope de 2 min', LA, 'if (!forzar && t - ult < cadaMs) return false;', ''],
+  ['ronda · las heladas no laten', RO, "  await latir('helada', true);", ''],
+  ['ronda · el latido que falla corta la ronda', LA, '} catch { return false; }\n  };', '} finally {}\n  };'],
   ['trabada · cada red lee de nuevo (sin caché de la vuelta)', D, 'if (!cache) return f();', 'return f();'],
   ['cancelar · sin force-cancel', D, 'await actions.forzarCancelacion(run);', ''],
   ['cancelar · no espera los N min antes del force', D, 'Math.max(1, Math.ceil(ctx.cfg.esperaMin * 60e3 / SONDEO_MS))', '1'],
@@ -91,7 +103,7 @@ const MUTANTES = [
   ['relanzar · manda otra aunque ya haya una en cola', D, 'if (!otras.length) { await actions.relanzar(', 'if (true) { await actions.relanzar('],
   ['verificar · no verifica (da por arreglado)', RB, 'if (p && p.verificar) {', 'if (false) {'],
   ['verificar · la cola cuenta como corriendo', D, "const corre = otras.find((c) => c.status === 'in_progress');\n  const desde", 'const corre = otras[0];\n  const desde'],
-  ['verificar · no exige la marca de ronda', D, 'if (v.marca && hechos.ultimaRondaMs !== undefined) {', 'if (false) {'],
+  ['verificar · no exige señal de vida', D, '  if (vida) {\n    const m = vida.ms;', '  if (false) {\n    const m = vida.ms;'],
   ['verificar · la colgada viva no cuenta', D, 'if (v.trabada != null && cs.some(', 'if (false && cs.some('],
   ['arreglado · cuenta el relanzamiento en cola', RB, "a.ok && !a.encolada && a.tipo !== 'cancelar'", 'a.ok'],
   ['urgente · espera en silencio igual', RB, '&& !(p && p.esperando) && !i.urgente;', '&& !(p && p.esperando);'],
@@ -108,7 +120,7 @@ function copia() {
   for (const rel of COPIAR) fs.cpSync(path.join(RAIZ, rel), path.join(d, rel), { recursive: true, filter: (s) => !s.includes('node_modules') });
   return d;
 }
-const correr = (d) => spawnSync(process.execPath, ['--test', T, T2], { cwd: d, encoding: 'utf8', timeout: 300000 }).status !== 0;
+const correr = (d) => spawnSync(process.execPath, ['--test', T, T2, T3], { cwd: d, encoding: 'utf8', timeout: 300000 }).status !== 0;
 
 const limpia = copia();
 const rojaBase = correr(limpia);

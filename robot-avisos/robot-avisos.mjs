@@ -13,7 +13,7 @@
 //        sólo cuando salió su mail; si falla, sigue relanzando y lo reintenta: ejecutarCadena)
 // Entorno: PARSEO_PG_URL (rol colector_estaciones), R2_* (los de la ronda), RADAR_TOKEN (lectura de hn-radar), GITHUB_TOKEN y
 // GITHUB_REPOSITORY (Actions de este repo: relanzar y cancelar), VIGIA_ESTACIONES_CLAVE, ROBOT_ORIGEN_AL_RESUMEN (si/no),
-// ROBOT_TRABADA_MIN / ROBOT_CANCEL_ESPERA_MIN / ROBOT_CANCEL_MAX_DIA (la cadena trabada; ver lib/fuentes.mjs configTrabada).
+// ROBOT_TRABADA_MIN / ROBOT_TRABADA_MARCA_MIN / ROBOT_CANCEL_ESPERA_MIN / ROBOT_CANCEL_MAX_DIA (la cadena trabada; ver lib/fuentes.mjs configTrabada).
 // El registro de Actions es PÚBLICO: se imprimen sólo cantidades y claves de fuente (las de estación, contadas).
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
