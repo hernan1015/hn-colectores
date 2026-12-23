@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2, -v3).test.mjs (bloqueantes de las tres vueltas de Codex)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2, -v3, -v4).test.mjs (bloqueantes de las cuatro vueltas de Codex)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -54,6 +54,13 @@ Tercera vuelta:
 - «Datos buenos ayer» sobre las 48 medias horas esperadas: las faltantes cuentan como no buenas.
 - `noEvaluadas` lleva TODO lo no evaluado con su motivo; con alguna, el resumen dice «nada urgente en lo evaluado, pero N
   SIN EVALUAR», nunca «sin urgencias».
+
+Cuarta vuelta:
+
+- Una sola regla de cobertura, la tabla `COBERTURA` de `lib/fallas.mjs`: cada falla declara sus columnas y el mínimo de
+  mediciones VÁLIDAS de cada una en su ventana (≥3; más donde la cuenta lo pide). Sin eso, «no evaluada» con motivo y la
+  abierta no se cierra. Fuera de la tabla, con su regla: clavada-<v>, reloj, cierre-cae, incoherente-satelite.
+- El QC de ayer recibe la media hora anterior al día como contexto (lluvia previa), sin contarla.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

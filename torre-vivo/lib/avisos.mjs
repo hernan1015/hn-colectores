@@ -45,12 +45,12 @@ export function lineasResumen(resultados, { qc = {} } = {}) {
     const fCallada = fallas.find((f) => f.codigo === 'callada' || f.codigo === 'perdida-datos');
     const estaCallada = callada || !!fCallada;
     const estadoT = estaCallada
-      ? `CALLADA (${fCallada ? fCallada.severidad : '¿?'})${urg.length ? ` · ${urg.length} urgente(s) abierta(s)` : ''} · no se pudieron evaluar sus fallas físicas`
-      : urg.length ? urg.length + ' urgente(s) abierta(s)' : noEvaluadas.length ? `nada urgente en lo evaluado, pero ${noEvaluadas.length} falla(s) física(s) SIN EVALUAR` : 'sin urgencias';
+      ? `CALLADA (${fCallada ? fCallada.severidad : '¿?'})${urg.length ? ` · ${urg.length} urgente(s) abierta(s)` : ''} · ${noEvaluadas.length || 'todo'} SIN EVALUAR (no se pudo mirar nada)`
+      : urg.length ? urg.length + ' urgente(s) abierta(s)' : noEvaluadas.length ? `nada urgente en lo evaluado, pero ${noEvaluadas.length} SIN EVALUAR` : 'sin urgencias';   // (fallas físicas y diagnósticos de datos)
     p.push(`· ${torre}: ${estadoT}${com.length && !estaCallada ? ' · comunicación cortada (se arregla sola)' : ''}` +
       (q !== undefined ? ` · ${rotuloQc(q)}` : ''));
     // revisión n3 de Codex (#37, bloqueante 3): lo que NO se pudo evaluar porque faltan sus columnas, dicho explícitamente
-    if (estaCallada) p.push(`  NO EVALUADAS (no se sabe si están bien): ${noEvaluadas.length || 'todas las'} fallas físicas (torre callada: sin mediciones nuevas)`);
+    if (estaCallada) p.push(`  NO EVALUADAS (no se sabe si están bien): ${noEvaluadas.length ? 'las ' + noEvaluadas.length : 'todas'} (torre callada: sin mediciones nuevas)`);
     else if (noEvaluadas.length) {
       const porMotivo = new Map();
       for (const x of noEvaluadas) { if (!porMotivo.has(x.motivo)) porMotivo.set(x.motivo, []); porMotivo.get(x.motivo).push(x.codigo); }
