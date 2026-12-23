@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'revision-n3-v14', 'revision-n3-v15', 'revision-n3-v16', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'revision-n3-v14', 'revision-n3-v15', 'revision-n3-v16', 'revision-n3-v17', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -158,6 +158,10 @@ const MUTANTES = [
   ['v16 · esperados cuenta antes del corte', 'torre-vivo/lib/inventario.mjs', '      if (falta && n >= lim) { cortado = true; break; }  // (v16) ANTES de contar: esperados = sólo lo procesado en esta página\n      out.esperados++;', '      out.esperados++;\n      if (falta && n >= lim) { cortado = true; break; }', RAPIDOS],
   ['v16 · el robot evalúa con el listado cortado', 'torre-vivo/robot-torres.mjs', '    if (listadoIncompleto.length) {', '    if (false) {', RAPIDOS],
   ['v16 · el resumen no dice «listado incompleto»', 'torre-vivo/lib/avisos.mjs', '    if (listadoIncompleto) {\n      p.push', '    if (false) {\n      p.push', RAPIDOS],
+  ["v17 · /sin-dato no deduplica", "torre-vivo/lib/receptor.mjs", "const ns = [...new Map(validos.map((n) => [`${n.tipo}/${n.sello}`, n])).values()];", "const ns = validos;", RAPIDOS],
+  ["v17 · /sin-dato cuenta lo pedido, no lo escrito", "torre-vivo/lib/receptor.mjs", "{ soloSiNoExiste: true })) anotados++;", "{ soloSiNoExiste: true }) || true) anotados++;", RAPIDOS],
+  ["v17 · el robot arma la base con el listado cortado", "torre-vivo/robot-torres.mjs", "if (!listadoIncompleto.length && (!b ||", "if (true && (!b ||", RAPIDOS],
+  ["v17 · la torre cortada entra en la referencia de CO₂", "torre-vivo/robot-torres.mjs", "t !== torre && !datos[t].listadoIncompleto.length)", "t !== torre)", RAPIDOS],
   ['v9 · pendiente por los extremos (sin la mediana)', 'torre-vivo/lib/fallas.mjs', '  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;', '  return (ys[ys.length - 1] - ys[0]) / (ys.length - 1);', RAPIDOS],
 ];
 

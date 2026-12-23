@@ -73,7 +73,8 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
     const { filas, ultimoMs, ilegibles, listadoIncompleto } = await leerFilas(almacen, torre, ahoraMs - DIAS_VENTANA * DIA, ahoraMs, cache);
     const visita = cfg.visita || cfg.alta;
     const b = bases[torre];
-    if (!b || (visita && b.desde && Date.parse(visita) > Date.parse(b.desde))) {
+    // (v17) con el listado CORTADO no se toca la línea de base (las filas son parciales)
+    if (!listadoIncompleto.length && (!b || (visita && b.desde && Date.parse(visita) > Date.parse(b.desde)))) {
       const desde = visita ? Date.parse(visita) : (filas[0] && filas[0].ms);
       const primeros = filas.filter((f) => f.ms > desde && f.ms <= desde + DIAS_BASE * DIA);
       if (desde != null && ahoraMs - desde >= DIAS_BASE * DIA && primeros.length >= DIAS_BASE * 40) bases[torre] = lineaDeBase(primeros);
@@ -90,7 +91,8 @@ export async function ronda({ almacen, env, ahoraMs, memoria = {}, cache = new M
       resultados.push({ torre, fallas: [], evaluadas: [], noEvaluadas: [], retenidas: abiertas.map((c) => ({ codigo: c, motivo: 'sin recuperación demostrada: ' + motivo })), ilegibles, listadoIncompleto: motivo });
       continue;                                       // sin QC: no se calcula con datos parciales
     }
-    const otros = lista.filter((t) => t !== torre).map((t) => med(datos[t].filas.filter((f) => f.ms > ahoraMs - 48 * H && mediodiaLocal(f.ms)).map((f) => f.CO2))).filter((x) => x != null);
+    // (v17) una torre con el listado cortado tampoco entra en la referencia de CO₂ de las demás
+    const otros = lista.filter((t) => t !== torre && !datos[t].listadoIncompleto.length).map((t) => med(datos[t].filas.filter((f) => f.ms > ahoraMs - 48 * H && mediodiaLocal(f.ms)).map((f) => f.CO2))).filter((x) => x != null);
     const r = evaluarTorre({ filas, ahoraMs, ultimoArchivoMs: ultimoMs, latido: lat, base: bases[torre] || {}, red: { co2Mediodia: med(otros) }, abiertas: (memoria.abiertas || {})[torre] || [],
       estaciones: (afuera[torre] && afuera[torre].estaciones) || [], satelite: (afuera[torre] && afuera[torre].satelite) || [] });
     resultados.push({ torre, ...r, ilegibles });

@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v16).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v17).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -199,13 +199,30 @@ si reenviar no lo arregla, `reenviar: false`. La COTA de todo lo fechado es siem
 | — sin-dato | `lib/inventario.mjs:75` | un listado acotado por DÍA del rango del pedido (antes, todo el prefijo) | revision-n3-v15 |
 | — primer objeto (torre sin alta ni punto) | `lib/inventario.mjs:118` | los 10 primeros (el listado viene ordenado por día), nunca la historia entera | revision-n3-v15 |
 | — subidas declaradas | `lib/receptor.mjs:148` | 40 por llamada (el doble de las vivas permitidas) | revision-n3-v15 † |
-| — resúmenes del robot | `robot-torres.mjs:38` | un listado acotado por día; si se corta, la torre queda NO EVALUADA («listado incompleto»): no cierra incidentes, no dice «sin urgencias» y no calcula el QC | revision-n3-v15, revision-n3-v16 † |
-| /sin-dato: nombres | `lib/receptor.mjs:246` | ≤ 2000 por pedido y sólo entre la cota y ahora | revision-n3-v14 † |
+| — resúmenes del robot | `robot-torres.mjs:38` | un listado acotado por día; si se corta, la torre queda NO EVALUADA («listado incompleto»): no cierra incidentes, no dice «sin urgencias», no calcula el QC, no arma su línea de base y no entra en la referencia de CO₂ de las demás (`robot-torres.mjs:77,95`) | revision-n3-v15, revision-n3-v16 †, revision-n3-v17 † |
+| /sin-dato: nombres | `lib/receptor.mjs:246` | ≤ 2000 por pedido y sólo entre la cota y ahora; los repetidos del pedido se anotan una vez | revision-n3-v14 †, revision-n3-v17 † |
 | /latido | `lib/receptor.mjs:256` | 3 campos numéricos y la deriva; el resto se descarta | receptor |
 
 Quedan acotados POR PEDIDO pero no entre pedidos (falta un límite de tasa, que va en la plataforma, no en este código):
 cada rechazo escribe un objeto en `rechazos/` (`lib/receptor.mjs:164`), y `conflictos/` y `original/` guardan una copia
 por contenido distinto. Ninguno de esos tres prefijos se lista durante un pedido. El simulador no va a producción.
+
+### Contadores que devuelve el receptor (revisados en la v17)
+
+Criterio: cada contador cuenta lo EFECTIVAMENTE hecho en ese pedido, no lo pedido. Revisados uno por uno:
+
+| Respuesta | Contador | Qué cuenta | Dónde |
+|---|---|---|---|
+| /sin-dato | `anotados` | marcas escritas de verdad (`escribir` con `soloSiNoExiste` devolvió true); un reintento da 0 (antes contaba los nombres válidos: reintento → 1, repetido → 2) | `lib/receptor.mjs:252`, revision-n3-v17 † |
+| /sin-dato | `ya_existian` | nombres válidos (sin repetir) cuya marca ya estaba | ídem |
+| /sin-dato | `repetidos`, `descartados` | repetidos dentro del pedido (se anotan una vez) y nombres inválidos, de otra torre, anteriores a la cota o del futuro | ídem |
+| /archivo, resumen múltiple | `medias_horas` | filas del archivo; no hay repetidas porque `validar` exige filas consecutivas (422) | `lib/receptor.mjs:142` |
+| /archivo, resumen múltiple | `nuevos`, `duplicados`, `conflictos` | por media hora: escrita ahora / ya estaba igual / ya estaba con otro valor (copia aparte); suman `medias_horas` | `lib/receptor.mjs:124`, revision-n3-v2 |
+| /archivo | `duplicado` | individual: `escribir` no escribió y el contenido coincide; parcial: el sha guardado es el mismo (no se reescribe); múltiple: ninguna media hora nueva ni en conflicto | `lib/receptor.mjs:82,97,142` |
+| /pendientes | `esperados`, `presentes`, `sin_dato`, `faltan`, `parciales` | sólo los períodos procesados en ESTA página (el corte por `limite` va antes de contar); `presentes` + `sin_dato` + `faltan` = `esperados` | `lib/inventario.mjs:174`, revision-n3-v16 † |
+| /subida | (vivas, interno) | subidas declaradas no vencidas; si el listado se corta cuenta como lleno (429) | `lib/receptor.mjs:148`, revision-n3-v15 † |
+
+Los rechazos no se cuentan en ninguna respuesta: cada uno es un objeto en `rechazos/` (ver arriba).
 
 ## Variables del receptor
 
