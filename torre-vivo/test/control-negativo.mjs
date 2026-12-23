@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -26,7 +26,7 @@ const MUTANTES = [
   ['fallas · sin lente sucia', 'torre-vivo/lib/fallas.mjs', 'senal24 < u.senalSuciaPct)', 'senal24 < 0)', RAPIDOS],
   ['fallas · las banderas con lluvia cuentan', 'torre-vivo/lib/fallas.mjs', 'secas6 = u6.filter((f) => !llovio(filas, f.ms, 3));', 'secas6 = u6;', RAPIDOS],
   ['fallas · sin torre inclinada', 'torre-vivo/lib/fallas.mjs', 'Math.abs(incl - base.inclinacionDeg) > u.inclinacionDeg)', 'false)', RAPIDOS],
-  ['fallas · sin proyección de batería', 'torre-vivo/lib/fallas.mjs', 'if (m > u.bateriaPendienteVdia) return { dias: null, minimos, msUltimoMinimo };', 'return { dias: null, minimos, msUltimoMinimo };', RAPIDOS],
+  ['fallas · sin proyección de batería', 'torre-vivo/lib/fallas.mjs', 'const dias = [dV, dRUrg]', 'const dias = []', RAPIDOS],
   ['fallas · sin histéresis de batería', 'torre-vivo/lib/fallas.mjs', "abiertas.has('bateria') ? u.bateriaCierreDias : u.bateriaUrgenteDias", 'u.bateriaUrgenteDias', [...SIM, T('revision-n3-v7')]],
   ['fallas · sin agua en el gabinete', 'torre-vivo/lib/fallas.mjs', 'rh2 > u.gabineteAguaRh)', 'rh2 > 999)', RAPIDOS],
   ['fallas · el reloj no se mira', 'torre-vivo/lib/fallas.mjs', 'Math.abs(deriva) > u.relojVisitaS)', 'false)', RAPIDOS],
@@ -52,7 +52,7 @@ const MUTANTES = [
   ['v2 #37-1 · null explícito cae a la última fila', 'torre-vivo/lib/fallas.mjs', "Object.prototype.hasOwnProperty.call(e, 'ultimoArchivoMs') ? e.ultimoArchivoMs : (filas.length", "(e.ultimoArchivoMs ?? null) != null ? e.ultimoArchivoMs : (filas.length", RAPIDOS],
   ['v2 #37-2 · basta UNA de las columnas', 'torre-vivo/lib/fallas.mjs', 'if (fs.length && !cero.length && !pocas.length) return true;', 'if (fs.length && cero.length < cols.length && !pocas.length) return true;', RAPIDOS],
   ['v2 #37-2 · batería sin V_BAT en el último dato', 'torre-vivo/lib/fallas.mjs', "if (!Number.isFinite(ult.V_BAT)) for (const c of ['bateria', 'bateria-baja'])", "if (ult.V_BAT === undefined) for (const c of ['bateria', 'bateria-baja'])", RAPIDOS],
-  ['v2 #37-2 · batería sin datos para proyectar', 'torre-vivo/lib/fallas.mjs', 'if (proy.minimos.length < 3) {', 'if (false) {', RAPIDOS],
+  ['v2 #37-2 · batería sin datos para proyectar', 'torre-vivo/lib/fallas.mjs', 'if (proy.minimos.length < 3) for', 'if (false) for', RAPIDOS],
   ['v2 #37-3 · el tipo terminado vuelve a empezar', 'torre-vivo/lib/inventario.mjs', "if (cursor && cursor[tipo] === TERMINADO) { out.siguiente[tipo] = TERMINADO; continue; }", '', RAPIDOS],
   ['v2 #37-3 · no marca «terminado»', 'torre-vivo/lib/inventario.mjs', '    else out.siguiente[tipo] = TERMINADO;', '', RAPIDOS],
   ['v2 #37-4 · el múltiple se guarda entero', 'torre-vivo/lib/receptor.mjs', "if (n.tipo === 'resumen' && v.filas.length > 1) return", 'if (false) return', RAPIDOS],
@@ -110,8 +110,14 @@ const MUTANTES = [
   ['v8 · el resumen calla las retenidas', 'torre-vivo/lib/avisos.mjs', ': urg.length || retenidas.length ?', ': urg.length ?', RAPIDOS],
   ['v8 · la ronda no devuelve las retenidas', 'torre-vivo/lib/fallas.mjs', '  return { fallas, evaluadas, retenidas, incluidas', '  return { fallas, evaluadas, retenidas: [], incluidas', RAPIDOS],
   // revisión n3 v9 de Codex: pendiente robusta sin exigir monotonía
-  ['v9 · la meseta anula la proyección (monotonía)', 'torre-vivo/lib/fallas.mjs', 'const m = pendienteTheilSen(minimos);', 'const m = minimos.every((x, i) => !i || x < minimos[i - 1]) ? pendienteTheilSen(minimos) : 0;', RAPIDOS],
-  ['v9 · sin umbral de pendiente mínima', 'torre-vivo/lib/fallas.mjs', 'if (m > u.bateriaPendienteVdia) return { dias: null, minimos, msUltimoMinimo };', 'if (m >= 0) return { dias: null, minimos, msUltimoMinimo };', RAPIDOS],
+  ['v9 · la meseta anula la proyección (monotonía)', 'torre-vivo/lib/fallas.mjs', 'const mVentana = pendienteTheilSen(minimos, xs);', 'const mVentana = minimos.every((x, i) => !i || x < minimos[i - 1]) ? pendienteTheilSen(minimos, xs) : 0;', RAPIDOS],
+  ['v9 · sin umbral de pendiente mínima', 'torre-vivo/lib/fallas.mjs', '(m <= u.bateriaPendienteVdia ?', '(m < 0 ?', RAPIDOS],
+  ['v10 · Theil-Sen por posición del arreglo, no por día real', 'torre-vivo/lib/fallas.mjs', 'const mVentana = pendienteTheilSen(minimos, xs);', 'const mVentana = pendienteTheilSen(minimos);', RAPIDOS],
+  ['v10 · Theil-Sen ignora las x', 'torre-vivo/lib/fallas.mjs', 'for (let j = i + 1; j < ys.length; j++) if (xs[j] !== xs[i]) ps.push((ys[j] - ys[i]) / (xs[j] - xs[i]));', 'for (let j = i + 1; j < ys.length; j++) ps.push((ys[j] - ys[i]) / (j - i));', RAPIDOS],
+  ['v10 · sin la pendiente de los últimos 3 días', 'torre-vivo/lib/fallas.mjs', 'const dias = [dV, dRUrg]', 'const dias = [dV]', RAPIDOS],
+  ['v10 · la de 3 días no exige días consecutivos', 'torre-vivo/lib/fallas.mjs', 'xs[n - 1] - xs[n - 3] === 2', 'true', RAPIDOS],
+  // (v10) «la de 3 días también para la visita» es EQUIVALENTE: sólo cambia algo si esa pendiente llega al corte en < 3 días, y ahí ya sale la urgencia
+  ['v10 · menos de 3 días: null sin motivo', 'torre-vivo/lib/fallas.mjs', 'if (!sinColumnas.has(c) && proyCruda.motivo) sinColumnas.set(c, proyCruda.motivo);', '', RAPIDOS],
   ['v9 · pendiente por los extremos (sin la mediana)', 'torre-vivo/lib/fallas.mjs', '  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;', '  return (ys[ys.length - 1] - ys[0]) / (ys.length - 1);', RAPIDOS],
 ];
 

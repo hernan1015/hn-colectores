@@ -30,7 +30,7 @@ La arquitectura, los números de volumen y costo, los umbrales con sus citas y l
 Sin red y sin Chrome:
 
 ```
-node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v9).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
+node --test torre-vivo/test/*.test.mjs        # incluye revision-n3(-v2..-v10).test.mjs y propiedades-fallas.test.mjs (2500 rondas + 150 QC por la ronda)
 node torre-vivo/test/control-negativo.mjs     # mutantes: cada uno tiene que dar rojo
 ```
 
@@ -116,6 +116,17 @@ Novena vuelta:
   meseta o el ruido ya no anulan una caída. Proyecta si la pendiente es de al menos −0,1 V/día (`bateriaPendienteVdia`);
   menos que eso es estable o la estación: la torre sana del simulador baja hasta −0,096 V/día en junio sin falla. El
   umbral no cambia la urgencia (con 11,8 V o más, llegar al corte en menos de 3 días ya pide −0,1 V/día). La propiedad incluye mesetas.
+
+Décima vuelta:
+
+- Theil-Sen usa el DÍA REAL de cada mínimo (x = días desde la ventana más vieja): si falta la ventana de un día, la
+  distancia entre los que quedan no se achica (12,4 / — / 12,2 / — / 12,0 V es −0,1 V/día, no −0,2). Con menos de 3 días
+  válidos la batería queda «no evaluada» con su motivo, nunca un null silencioso.
+- Se proyecta con la PEOR de dos pendientes, las dos con el umbral de −0,1 V/día: la de Theil-Sen de toda la ventana
+  (3 a 5 días) y la de los últimos 3 días válidos CONSECUTIVOS. Hay urgencia si cualquiera llega al corte de 11,5 V en
+  menos de 3 días: 12,20 ×3 → 12,05 → 11,90 V da −0,075 en 5 días pero −0,15 en los últimos 3, unos 2,7 días al corte, y
+  avisa. La de 3 días cuenta sólo para la urgencia: la visita «viene bajando» sigue con la de toda la ventana, porque en
+  junio la torre sana baja −0,105 V/día durante 3 días (12,48 → 12,35 → 12,27 V, ~7 días al corte) sin falla.
 
 Con los semihorarios reales (el CSV de AmeriFlux no va al repo, que es público):
 

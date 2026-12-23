@@ -31,8 +31,8 @@ test('v9 meseta: mínimos 12,9 → 12,6 → 12,3 → 12,3 → 12,0 V (un día ig
 test('v9 ruido de ±0,05 V con tendencia de −0,12 V/día (un día SUBE): proyecta (~4 días) y sale la visita «viene bajando» · con 075adf2 el ruido rompía la monotonía y no proyectaba', () => {
   const filas = conMinimos([12.50, 12.38, 12.41, 12.14, 12.02]);   // −0,12 V/día con ±0,05 V: el tercero SUBE
   const p = proyeccionBateria(filas);
-  assert.ok(p.dias != null && p.dias < 10, JSON.stringify(p));
-  assert.ok(evalua(filas).fallas.some((f) => f.codigo === 'bateria-baja'));
+  assert.ok(p.diasVentana != null && p.diasVentana < 10, JSON.stringify(p));   // (v10: la visita usa la pendiente de toda la ventana)
+  assert.ok(evalua(filas).fallas.some((f) => f.codigo.startsWith('bateria')));   // (v10: los últimos 3 días bajan −0,2 V/día: puede salir ya la urgencia)
 });
 
 test('v9 estable (sin pendiente, ±0,05 V): NO avisa ni proyecta · y una caída de menos de 0,05 V/día tampoco', () => {
