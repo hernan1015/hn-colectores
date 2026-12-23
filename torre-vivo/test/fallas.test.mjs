@@ -52,8 +52,9 @@ test('torre callada: comunicación (<24 h) no llama a nadie; >24 h urgente; con 
   assert.deepEqual(codigos(callada(3, (x) => { x.V_BAT = 11.6; })), ['callada:urgente']);
   assert.match(callada(3, (x) => { x.V_BAT = 11.6; }).fallas[0].titulo, /batería/);
   assert.deepEqual(codigos(callada(3, (x) => { x.RH_GABINETE = 92; })), ['callada:urgente']);
-  // callada no puede mirar lo demás: sólo «evalúa» callada y perdida-datos (lo demás queda como estaba)
-  assert.deepEqual(callada(3).evaluadas, ['callada', 'perdida-datos']);
+  // callada no puede mirar lo demás: sólo «evalúa» lo detectado (desde v6, tampoco perdida-datos: cambiar de estado de
+  // comunicación no es recuperación)
+  assert.deepEqual(callada(3).evaluadas, ['callada']);
   // con latido vivo pero sin archivos: pérdida de datos en curso
   const f = s.map((x) => ({ ...x }));
   const r = evaluarTorre({ filas: f, ahoraMs: f[f.length - 1].ms + 3 * H, base, latido: { recibido: new Date(f[f.length - 1].ms + 2.9 * H).toISOString() } });
