@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const T = (n) => `torre-vivo/test/${n}.test.mjs`;
-const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'propiedades-fallas'].map(T);
+const RAPIDOS = ['receptor', 'qc', 'fallas', 'revision-n3', 'revision-n3-v2', 'revision-n3-v3', 'revision-n3-v4', 'revision-n3-v5', 'revision-n3-v6', 'revision-n3-v7', 'revision-n3-v8', 'revision-n3-v9', 'revision-n3-v10', 'revision-n3-v11', 'revision-n3-v12', 'revision-n3-v13', 'revision-n3-v14', 'propiedades-fallas'].map(T);
 const SIM = [T('simulador')];
 
 // [nombre, archivo, buscar, reemplazo, tests]
@@ -132,6 +132,19 @@ const MUTANTES = [
   ['v13 · tope de 64 MiB (no alcanza a 100 Hz)', 'torre-vivo/lib/formato.mjs', 'export const MAX_DESCOMPRIMIDO = 96 * 1024 * 1024;', 'export const MAX_DESCOMPRIMIDO = 64 * 1024 * 1024;', RAPIDOS],
   ['v13 · el resumen no cuenta sus líneas', 'torre-vivo/lib/formato.mjs', 'if (++saltos > MAX_LINEAS_RESUMEN)', 'if (false)', RAPIDOS],
   ['v13 · el tope de línea pide reenvío', 'torre-vivo/lib/formato.mjs', '({ ok: false, definitivo: true, motivo: `la línea', '({ ok: false, motivo: `la línea', RAPIDOS],
+  ['v14 · «¿queda algo?» arma los períodos', 'torre-vivo/lib/inventario.mjs', '(tope < hasta && hayEsperado(tipo, ultimoMirado, hasta))', '(tope < hasta && esperados(tipo, ultimoMirado, hasta).length > 0)', RAPIDOS],
+  ['v14 · el cursor no mira la cota', 'torre-vivo/lib/receptor.mjs', 'if (ms < cotaInferior(altaDe(cfg), ahoraMs)) return r(422', 'if (false) return r(422', RAPIDOS],
+  ['v14 · el archivo no mira la cota', 'torre-vivo/lib/receptor.mjs', 'if (n.ms + DIA_MS < cotaInferior(altaDe(cfg), ahoraMs)) return', 'if (false) return', RAPIDOS],
+  ['v14 · /sin-dato sin tope de nombres', 'torre-vivo/lib/receptor.mjs', 'if (lista.length > MAX_SIN_DATO) return', 'if (false) return', RAPIDOS],
+  ['v14 · /sin-dato anota cualquier fecha', 'torre-vivo/lib/receptor.mjs', 'n.torre === torre && n.ms >= cota && n.ms <= ahoraMs', 'n.torre === torre', RAPIDOS],
+  ['v14 · sin tope de cuerpo JSON', 'torre-vivo/lib/receptor.mjs', 'if (ruta !== \'/torre/v1/archivo\' && cuerpo.length > MAX_JSON) return', 'if (false) return', RAPIDOS],
+  ['v14 · el resumen no mide sus líneas', 'torre-vivo/lib/formato.mjs', 'if (i - ant - 1 > MAX_LINEA_RESUMEN) return', 'if (false) return', RAPIDOS],
+  ['v14 · el resumen sin tope de filas', 'torre-vivo/lib/formato.mjs', 'if (n > MAX_FILAS_RESUMEN) return', 'if (false) return', RAPIDOS],
+  ['v14 · csv-simple parte sin topes', 'torre-vivo/adaptadores/index.mjs', 'const t = topes(buf, 1); if (t) return t;', '', RAPIDOS],
+  ['v14 · la falla del adaptador pide reenvío', 'torre-vivo/lib/receptor.mjs', 'reenviar: !c.definitivo', 'reenviar: true', RAPIDOS],
+  ['v14 · Netlify lee el cuerpo entero', 'torre-vivo/receptor-netlify.mjs', 'if (n > max) { try', 'if (false) { try', RAPIDOS],
+  ['v14 · sin tope de días por pedido', 'torre-vivo/lib/inventario.mjs', 'const dMax = Math.min(DIAS_MAX_PEDIDO_TOPE, ', 'const dMax = (', RAPIDOS],
+  ['v14 · /pendientes arranca antes de la cota', 'torre-vivo/lib/inventario.mjs', 'if (!conCursor) desde = Math.max(desde, cotaInferior(altaMs, ahoraMs));', '', RAPIDOS],
   ['v9 · pendiente por los extremos (sin la mediana)', 'torre-vivo/lib/fallas.mjs', '  return ps.length % 2 ? ps[m] : (ps[m - 1] + ps[m]) / 2;', '  return (ys[ys.length - 1] - ys[0]) / (ys.length - 1);', RAPIDOS],
 ];
 

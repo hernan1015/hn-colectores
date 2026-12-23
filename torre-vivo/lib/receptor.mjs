@@ -26,12 +26,17 @@
 // manejar() devuelve { status, cuerpo } y NUNCA tira: un error de R2 es 503 (la torre reintenta).
 import { verificar, configDe } from './credenciales.mjs';
 import { validar, leerNombre, claveDe, sha256, diaUTC, H, nombreOriginalSeguro, sello, deSello, escribirResumen, leerResumen, nombreResumen, COLUMNAS_RESUMEN } from './formato.mjs';
-import { pendientes, TERMINADO } from './inventario.mjs';
+import { pendientes, TERMINADO, cotaInferior, DIAS_HISTORIA_MAX } from './inventario.mjs';
 import { ADAPTADORES } from '../adaptadores/index.mjs';
 
 export const MAX_DIRECTO = 4 * 1024 * 1024;        // 6 MB de tope de la función, menos el ~30 % del base64 de lo binario
 export const MAX_CRUDO = 200 * 1024 * 1024;
 export const VENCE_SUBIDA_S = 900;
+export const MAX_JSON = 256 * 1024;        // (v14) cuerpo de /subida, /confirmar, /sin-dato y /latido
+export const MAX_SIN_DATO = 2000;          // (v14) nombres por pedido de /sin-dato (62 días de medias horas y horas son 4464: van en 3 pedidos)
+const DIA_MS = 24 * H;
+const altaDe = (cfg) => (cfg && cfg.alta ? Date.parse(cfg.alta) : null);
+const textoCota = (cfg) => (altaDe(cfg) != null ? 'al alta de la torre' : `a hoy − ${DIAS_HISTORIA_MAX} días`);
 
 const r = (status, cuerpo, ahoraMs) => ({ status, cuerpo: { ...cuerpo, hora_servidor: new Date(ahoraMs).toISOString() } });
 
@@ -47,16 +52,18 @@ async function guardar({ almacen, torre, nombre, buf, shaDeclarado, formato, cfg
   let nombreCanon = nombre, bufCanon = buf;
   const fmt = formato || cfg.formato || 'canonico';
   if (fmt !== 'canonico') {
-    const a = ADAPTADORES[fmt];
+    const a = Object.hasOwn(ADAPTADORES, fmt) ? ADAPTADORES[fmt] : null;   // (v14) sólo los propios: ni «__proto__» ni «constructor»
     if (!a || !a.convertir) return r(400, { error: 'formato desconocido' }, ahoraMs);
     const c = a.convertir(buf, torre, cfg);
-    if (!c.ok) { await anotarRechazo(almacen, torre, 'adaptador: ' + c.motivo, ahoraMs, buf); return r(422, { error: c.motivo, reenviar: true }, ahoraMs); }
+    if (!c.ok) { await anotarRechazo(almacen, torre, 'adaptador: ' + c.motivo, ahoraMs, buf); return r(422, { error: c.motivo, reenviar: !c.definitivo }, ahoraMs); }
     nombreCanon = c.nombre; bufCanon = c.buf;
   }
   const n = leerNombre(nombreCanon);        // el canónico: torre, tipo y sello PARSEADOS (sólo esto arma las claves)
   if (!n) return r(400, { error: 'nombre fuera del formato' }, ahoraMs);
   if (n.torre !== torre) return r(403, { error: 'el archivo es de otra torre' }, ahoraMs);
   if (n.ms > ahoraMs + 2 * H) return r(422, { error: 'archivo del futuro (¿reloj de la torre?)', reenviar: false }, ahoraMs);
+  // (v14) ni anterior a la cota (el alta, o hoy − DIAS_HISTORIA_MAX), con un día de tolerancia
+  if (n.ms + DIA_MS < cotaInferior(altaDe(cfg), ahoraMs)) return r(422, { error: `archivo anterior ${textoCota(cfg)}`, reenviar: false }, ahoraMs);
   const v = validar(nombreCanon, bufCanon, { segundos: cfg.crudoSegundos, hz: cfg.crudoHz });
   if (!v.ok) { await anotarRechazo(almacen, torre, v.motivo, ahoraMs, bufCanon); return r(422, { error: v.motivo, reenviar: !v.definitivo }, ahoraMs); }
   const shaC = sha256(bufCanon);
@@ -149,6 +156,7 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
     const ruta = String(pedido.ruta || '').replace(/\/+$/, '');
     const q = pedido.query || {};
     const cuerpo = pedido.cuerpo || Buffer.alloc(0);
+    if (ruta !== '/torre/v1/archivo' && cuerpo.length > MAX_JSON) return r(413, { error: `cuerpo de más de ${MAX_JSON} bytes`, reenviar: false }, ahoraMs);
 
     if (pedido.metodo === 'POST' && ruta === '/torre/v1/archivo') {
       const nombre = typeof q.nombre === 'string' ? q.nombre : '';
@@ -189,7 +197,10 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
     }
     if (pedido.metodo === 'GET' && ruta === '/torre/v1/pendientes') {
       const cursor = {};
-      for (const t of ['resumen', 'crudo']) { const s = q['desde_' + t]; if (s === TERMINADO) { cursor[t] = TERMINADO; continue; } if (s != null && s !== '') { const ms = deSello(s); if (ms == null) return r(400, { error: `desde_${t} inválido (AAAAMMDDHHMM)` }, ahoraMs); cursor[t] = ms; } }
+      for (const t of ['resumen', 'crudo']) { const s = q['desde_' + t]; if (s === TERMINADO) { cursor[t] = TERMINADO; continue; } if (s != null && s !== '') { const ms = deSello(s); if (ms == null) return r(400, { error: `desde_${t} inválido (AAAAMMDDHHMM)` }, ahoraMs);
+        // (v14) un cursor anterior a la cota (el alta, o hoy − DIAS_HISTORIA_MAX) se rechaza: la torre no puede pedir siglos
+        if (ms < cotaInferior(altaDe(cfg), ahoraMs)) return r(422, { error: `desde_${t} anterior ${textoCota(cfg)}`, reenviar: false }, ahoraMs);
+        cursor[t] = ms; } }
       const diasMax = Number(env.TORRES_PENDIENTES_DIAS_MAX) > 0 ? Number(env.TORRES_PENDIENTES_DIAS_MAX) : undefined;
       const p = await pendientes(almacen, torre, { ahoraMs, crudo: cfg.crudo, altaMs: cfg.alta ? Date.parse(cfg.alta) : null, limite: q.limite, diasMax, cursor });
       const s = (ms) => (ms == null ? null : ms === TERMINADO ? TERMINADO : sello(ms));
@@ -199,7 +210,11 @@ export async function manejar(pedido, { almacen, env, ahoraMs = Date.now() }) {
     }
     if (pedido.metodo === 'POST' && ruta === '/torre/v1/sin-dato') {
       const b = json(cuerpo);
-      const ns = (b && Array.isArray(b.nombres) ? b.nombres : []).map(leerNombre).filter((n) => n && n.torre === torre);
+      const lista = b && Array.isArray(b.nombres) ? b.nombres : [];
+      // (v14) como mucho MAX_SIN_DATO nombres por pedido, y sólo períodos entre la cota y ahora (ni el año 100 ni el 9999)
+      if (lista.length > MAX_SIN_DATO) return r(413, { error: `más de ${MAX_SIN_DATO} nombres por pedido`, reenviar: false }, ahoraMs);
+      const cota = cotaInferior(altaDe(cfg), ahoraMs);
+      const ns = lista.map((x) => (typeof x === 'string' ? leerNombre(x) : null)).filter((n) => n && n.torre === torre && n.ms >= cota && n.ms <= ahoraMs);
       for (const n of ns) await almacen.escribir(`torres/${torre}/sin-dato/${n.tipo}/${n.sello}`, JSON.stringify({ cuando: new Date(ahoraMs).toISOString() }), { soloSiNoExiste: true });
       return r(200, { ok: true, anotados: ns.length }, ahoraMs);
     }

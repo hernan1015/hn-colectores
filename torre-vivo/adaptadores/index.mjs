@@ -11,7 +11,23 @@
 // Mapeo (por torre): { formato, columnas: { <canónica>: <nombre en el archivo> }, husoH: <horas a sumar para llevar a UTC>,
 //                      hora: <nombre de la columna de hora> (csv-simple) }
 // Todo adaptador devuelve { ok, nombre, buf } (el resumen canónico) o { ok: false, motivo }.
-import { COLUMNAS_RESUMEN, escribirResumen, sello, nombreResumen, MEDIA } from '../lib/formato.mjs';
+import { COLUMNAS_RESUMEN, escribirResumen, sello, nombreResumen, MEDIA, MAX_FILAS_RESUMEN } from '../lib/formato.mjs';
+
+// (v14) TOPES antes de partir el texto (sobre los bytes): como mucho MAX_FILAS_RESUMEN filas + los encabezados del formato,
+// y líneas de hasta MAX_LINEA_ADAPTADOR bytes (un datalogger con 200 columnas de 40 caracteres son 8 000). Pasado: 422 sin
+// reenvío (`definitivo`).
+export const MAX_LINEA_ADAPTADOR = 8192;
+function topes(buf, encabezados) {
+  const max = MAX_FILAS_RESUMEN + encabezados + 1;   // +1: una línea vacía al final
+  let n = 0, ant = -1;
+  for (let i = buf.indexOf(0x0a); ; ant = i, i = buf.indexOf(0x0a, i + 1)) {
+    const fin = i === -1 ? buf.length : i;
+    if (fin - ant - 1 > MAX_LINEA_ADAPTADOR) return { ok: false, definitivo: true, motivo: `una línea pasa de ${MAX_LINEA_ADAPTADOR} bytes (MAX_LINEA_ADAPTADOR)` };
+    if (i === -1) break;
+    if (++n > max) return { ok: false, definitivo: true, motivo: `pasa de ${max} líneas (${MAX_FILAS_RESUMEN} filas + ${encabezados} de encabezado)` };
+  }
+  return null;
+}
 
 function partirCsv(linea) {
   const out = []; let cur = '', q = false;
@@ -65,6 +81,7 @@ export const ADAPTADORES = Object.freeze({
   'csv-4-encabezados': {
     tipo: 'resumen',
     convertir(buf, torre, mapeo = {}) {
+      const t = topes(buf, 4); if (t) return t;
       const lineas = buf.toString('utf8').split(/\r?\n/).filter((l) => l.length);
       if (lineas.length < 5) return { ok: false, motivo: 'menos de 4 encabezados + 1 fila' };
       const nombres = partirCsv(lineas[1]);
@@ -76,6 +93,7 @@ export const ADAPTADORES = Object.freeze({
   'csv-simple': {
     tipo: 'resumen',
     convertir(buf, torre, mapeo = {}) {
+      const t = topes(buf, 1); if (t) return t;
       const lineas = buf.toString('utf8').split(/\r?\n/).filter((l) => l.length);
       if (lineas.length < 2) return { ok: false, motivo: 'sin filas' };
       const nombres = partirCsv(lineas[0]);

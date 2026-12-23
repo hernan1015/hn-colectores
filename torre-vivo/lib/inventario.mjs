@@ -17,6 +17,11 @@ import { MEDIA, H, diaUTC, deClave, nombreResumen, nombreCrudo, sello, deSello }
 export const MARGEN_MIN = 10;     // un período recién cerrado tiene 10 min para llegar antes de contar como faltante
 export const LIMITE_PENDIENTES = 500, LIMITE_PENDIENTES_MAX = 2000;
 export const DIAS_MAX_PEDIDO = 62;
+export const DIAS_MAX_PEDIDO_TOPE = 366;   // (v14) ni TORRES_PENDIENTES_DIAS_MAX puede pedir más días por pedido
+// (v14) la COTA INFERIOR de todo lo que la torre puede nombrar (cursores, archivos, sin-dato): el alta de la torre, o, si no
+// tiene alta en TORRES_CONFIG, hoy − DIAS_HISTORIA_MAX. Un sello anterior (p. ej. el año 100) se rechaza con 422.
+export const DIAS_HISTORIA_MAX = 1100;
+export const cotaInferior = (altaMs, ahoraMs) => (Number.isFinite(altaMs) ? altaMs : ahoraMs - DIAS_HISTORIA_MAX * 24 * H);
 export const TERMINADO = 'terminado';   // cursor de un tipo ya recorrido entero en esta paginación   // tope OPERATIVO de días listados por tipo y por pedido (con «hay_mas» si no alcanza)
 const DIA = 24 * H;
 const TIPOS = ['resumen', 'crudo'];
@@ -28,6 +33,13 @@ export function esperados(tipo, desdeMs, hastaMs) {
   if (tipo === 'resumen') { for (let t = Math.ceil((desdeMs + 1) / MEDIA) * MEDIA; t <= hastaMs; t += MEDIA) out.push(t); }
   else { for (let t = Math.ceil(desdeMs / H) * H; t + H <= hastaMs; t += H) out.push(t); }
   return out;
+}
+
+/** (v14) ¿hay algún período esperado en (desde, hasta]? Por aritmética, sin armar el arreglo (antes, un cursor del año 100
+ * materializaba más de 33 millones de medias horas). */
+export function hayEsperado(tipo, desdeMs, hastaMs) {
+  if (tipo === 'resumen') return Math.ceil((desdeMs + 1) / MEDIA) * MEDIA <= hastaMs;
+  return Math.ceil(desdeMs / H) * H + H <= hastaMs;
 }
 
 /** Los presentes de un tipo entre dos fechas (lista día por día). `carpeta` = 'resumen' | 'crudo' | 'crudo-parcial'. → Set de ms */
@@ -102,7 +114,7 @@ async function primerObjeto(almacen, torre) {
 export async function pendientes(almacen, torre, { ahoraMs, crudo = true, altaMs = null, limite = LIMITE_PENDIENTES, diasMax = DIAS_MAX_PEDIDO, cursor = {} }) {
   const hasta = ahoraMs - MARGEN_MIN * 60e3;
   const lim = Math.max(1, Math.min(LIMITE_PENDIENTES_MAX, Math.floor(Number(limite)) || LIMITE_PENDIENTES));
-  const dMax = Math.max(1, Math.floor(Number(diasMax)) || DIAS_MAX_PEDIDO);
+  const dMax = Math.min(DIAS_MAX_PEDIDO_TOPE, Math.max(1, Math.floor(Number(diasMax)) || DIAS_MAX_PEDIDO));
   const out = { completo: true, hay_mas: false, faltan: [], parciales: [], siguiente: { resumen: null, crudo: null }, desde: {}, hasta, sinDato: 0, esperados: 0, presentes: 0 };
   let inicioSinPunto;      // se calcula una sola vez, si hace falta
   for (const tipo of crudo ? TIPOS : ['resumen']) {
@@ -120,6 +132,7 @@ export async function pendientes(almacen, torre, { ahoraMs, crudo = true, altaMs
         desde = inicioSinPunto;
       }
     }
+    if (!conCursor) desde = Math.max(desde, cotaInferior(altaMs, ahoraMs));   // (v14) nunca antes de la cota: así «siguiente» siempre la respeta
     out.desde[tipo] = desde;
     // tope operativo: como mucho dMax días listados de este tipo en este pedido
     const tope = Math.min(hasta, Date.parse(diaUTC(desde)) + dMax * DIA);
@@ -141,7 +154,7 @@ export async function pendientes(almacen, torre, { ahoraMs, crudo = true, altaMs
       ultimoMirado = tipo === 'resumen' ? t : t + H;      // el fin del último período mirado
     }
     // ¿quedó algo de este tipo sin mirar? (por el límite de faltantes o por el tope de días)
-    const faltaMirar = cortado || (tope < hasta && esperados(tipo, ultimoMirado, hasta).length > 0);
+    const faltaMirar = cortado || (tope < hasta && hayEsperado(tipo, ultimoMirado, hasta));
     if (faltaMirar) { out.completo = false; out.hay_mas = true; out.siguiente[tipo] = ultimoMirado; }
     else out.siguiente[tipo] = TERMINADO;
     // el PUNTO CONFIRMADO: sólo sin cursor (desde el punto mismo), y sólo hasta antes del primer faltante
