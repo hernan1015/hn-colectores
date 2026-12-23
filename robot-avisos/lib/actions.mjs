@@ -16,7 +16,7 @@ export function clienteActions({ token, repo, fetchFn = globalThis.fetch, ref = 
     /** Las últimas corridas: [{ id, status, conclusion, event, creada (ms), actualizada (ms) }], la más nueva primero. */
     async corridas(workflow, n = 10) {
       const j = await pedir('GET', `/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=${n}`);
-      return ((j && j.workflow_runs) || []).map((x) => ({ id: x.id, status: x.status, conclusion: x.conclusion, event: x.event,
+      return ((j && j.workflow_runs) || []).map((x) => ({ id: x.id, status: x.status, conclusion: x.conclusion, event: x.event, intento: x.run_attempt ?? null,
         creada: Date.parse(x.run_started_at || x.created_at), actualizada: Date.parse(x.updated_at) }));
     },
     /** El nombre del primer paso que falló (o null). Sólo el NOMBRE: el log puede traer datos. */

@@ -12,7 +12,7 @@ import { leerMemoria, guardarMemoria, leerCache, claveResumen, claveDeCache, ARC
 import { diagnosticar, msDeClaveR2 } from '../lib/diagnostico.mjs';
 import { sondear, pedidor } from '../lib/sondas.mjs';
 import { POR_ID } from '../lib/fuentes.mjs';
-import { AHORA, AHORA_RESUMEN, H, MIN, lecturas, actionsFalso, almacenFalso, sondasFalsas, terminada, enCurso, nombreBarrido, marcaRonda } from './escenario.mjs';
+import { AHORA, AHORA_RESUMEN, H, MIN, lecturas, actionsFalso, almacenFalso, sondasFalsas, terminada, enCurso, nombreBarrido, marcaRonda, latidoDe } from './escenario.mjs';
 
 const TMP = fs.mkdtempSync(path.join(process.env.ROBOT_TMP || os.tmpdir(), 'robot-avisos-'));
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -60,7 +60,7 @@ test('hueco de ORIGEN: no relanza, clasifica «origen», UN mail, no repite y «
 });
 
 test('hueco NUESTRO: relanza la ronda, espera una vuelta y, si volvió, no hay mail (arreglado solo)', async () => {
-  const act = actionsFalso({ corridas: { 'estaciones-privadas.yml': [terminada(AHORA, { conclusion: 'failure' })] } });
+  const act = actionsFalso({ corridas: { 'estaciones-privadas.yml': [terminada(AHORA, { conclusion: 'failure' })] }, persistente: true });
   const sond = sondasFalsas({ mendoza: { estado: 'ok', ultimoMs: AHORA - 10 * MIN } });
   const deps = { sondear: sond, actions: act, almacen: almacenFalso() };
   const v1 = await correr({ lecturas: lecturas(AHORA, { mendoza: { ultimoDato: AHORA - 3 * H } }), deps });
@@ -71,6 +71,9 @@ test('hueco NUESTRO: relanza la ronda, espera una vuelta y, si volvió, no hay m
   assert.ok(i.hallazgos.some((h) => /falló en el paso «Rondas»/.test(h)));
   assert.deepEqual(v1.mails, [], 'espera una vuelta antes de avisar');
   const t2 = AHORA + 30 * MIN;
+  // [n3 · 3] la corrida nueva late (su run_id) después del relanzamiento: eso es lo que la verifica al cerrar
+  const nueva = act.runs['estaciones-privadas.yml'].find((c) => c.status === 'in_progress');
+  for (const [k, c] of Object.entries(latidoDe(AHORA + 5 * MIN, nueva.id))) await deps.almacen.escribir(k, c);
   const v2 = await evaluarAhora({ lecturas: lecturas(t2), estadoPrev: v1.estadoSiSale, ahoraMs: t2, deps });
   assert.deepEqual(v2.mails, []);
   const h = v2.estadoSiNoSale.historial.find((x) => x.clave === 'fuente:mendoza');

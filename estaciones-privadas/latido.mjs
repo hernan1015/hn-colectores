@@ -13,15 +13,24 @@
 //   ronda de esa hora en curso.
 export const CLAVE_LATIDO = 'estaciones-internas/_rondas/_latido.json';
 export const LATIDO_CADA_MS = 120e3;
+export const LATIDO_TOPE_MS = 10e3;   // [n3 · 4] una escritura que no termina no frena la ronda
 
-/** → latir(fase, forzar = false): escribe el latido si pasaron cadaMs desde el último (o si forzar). Nunca tira. */
-export function latidor(escribir, { cadaMs = LATIDO_CADA_MS, reloj = Date.now } = {}) {
+/** [n3 · 2] La corrida que late: el latido sólo vale para ESA corrida (GITHUB_RUN_ID / GITHUB_RUN_ATTEMPT). */
+export const corridaDeEntorno = (env = {}) => ({ run: env.GITHUB_RUN_ID ? String(env.GITHUB_RUN_ID) : null, intento: env.GITHUB_RUN_ATTEMPT ? String(env.GITHUB_RUN_ATTEMPT) : null });
+
+/** → latir(fase, forzar = false): escribe el latido { t, fase, run, intento } si pasaron cadaMs desde el último (o si
+ *  forzar). Nunca tira y nunca espera más de topeMs (la escritura que cuelga sigue sola; la ronda no la espera). */
+export function latidor(escribir, { cadaMs = LATIDO_CADA_MS, reloj = Date.now, corrida = { run: null, intento: null }, topeMs = LATIDO_TOPE_MS } = {}) {
   let ult = -Infinity;
   return async (fase, forzar = false) => {
     const t = reloj();
     if (!forzar && t - ult < cadaMs) return false;
     ult = t;
-    try { await escribir(CLAVE_LATIDO, JSON.stringify({ t: new Date(t).toISOString(), fase: String(fase).slice(0, 20) })); return true; } catch { return false; }
+    let reloj10;
+    const tope = new Promise((r) => { reloj10 = setTimeout(() => r(false), topeMs); if (reloj10.unref) reloj10.unref(); });
+    const cuerpo = JSON.stringify({ t: new Date(t).toISOString(), fase: String(fase).slice(0, 20), run: corrida.run, intento: corrida.intento });
+    const escrito = (async () => { try { await escribir(CLAVE_LATIDO, cuerpo); return true; } catch { return false; } })();
+    try { return await Promise.race([escrito, tope]); } finally { clearTimeout(reloj10); }
   };
 }
 

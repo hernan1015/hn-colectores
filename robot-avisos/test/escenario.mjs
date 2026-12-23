@@ -80,7 +80,10 @@ export function actionsFalso({ corridas = {}, paso = 'Rondas', falla = false, ca
 }
 
 /** [fix/robot-trabada] La marca de ronda que la ronda deja al EMPEZAR cada hora (estaciones-internas/_rondas/<AAAA-MM-DDTHH>.json). */
-export const marcaRonda = (ms) => ({ [`estaciones-internas/_rondas/${new Date(ms).toISOString().slice(0, 13)}.json`]: JSON.stringify({ empezo: new Date(ms).toISOString() }) });
+export const marcaRonda = (ms, run = null) => ({ [`estaciones-internas/_rondas/${new Date(ms).toISOString().slice(0, 13)}.json`]: JSON.stringify({ empezo: new Date(ms).toISOString(), ...(run != null ? { run: String(run) } : {}) }) });
+/** [n3] El latido de la cadena, de la corrida `run` (estaciones-privadas/latido.mjs). */
+export const LATIDO = 'estaciones-internas/_rondas/_latido.json';
+export const latidoDe = (ms, run, intento = '1') => ({ [LATIDO]: JSON.stringify({ t: new Date(ms).toISOString(), fase: 'helada', run: String(run), intento }) });
 
 /** R2 falso en memoria. */
 export function almacenFalso(objetos = {}) {

@@ -77,21 +77,27 @@ const MUTANTES = [
 
   // [fix/robot-trabada] la cadena viva sin marca _rondas/ está trabada; el relanzamiento en cola no es un arreglo
   ['trabada · sólo el tope (no mira la marca: el código viejo)', D, 'const sinMarca = enCurso &&', 'const sinMarca = false && enCurso &&'],
-  ['trabada · no lee la marca de ronda', D, 'if (almacen && fuente.marcaRonda) hechos.ultimaRondaMs', 'if (false) hechos.ultimaRondaMs'],
+  ['trabada · no lee la marca de ronda', D, 'if (almacen && fuente.marcaRonda) {', 'if (false) {'],
   ['trabada · umbral sin margen (corta con señal fresca)', D, 'ahoraMs - vida.ms > vida.umbralMin * MIN);', 'ahoraMs - vida.ms > 0);'],
   ['trabada · corta con R2 ilegible', D, 'if (hechos.latidoMs === undefined || hechos.ultimaRondaMs === undefined) return null;', ''],
   ['trabada · corta una recién arrancada', D, '&& viva > vida.umbralMin && (', '&& ('],
   // [v2] la marca sola no es señal de vida: una cadena sana se saltea una hora (el 22/12 real)
   ['vida · sólo la marca, con 70 min (el 9cd5f29)', D, "cual: 'marca de ronda', umbralMin: trabadaMarcaMin", "cual: 'marca de ronda', umbralMin: trabadaMin"],
-  ['vida · ignora el latido', D, 'if (hechos.latidoMs != null) return', 'if (false) return'],
-  ['vida · no lee el latido', D, 'if (almacen && fuente.latido) hechos.latidoMs', 'if (false) hechos.latidoMs'],
-  ['vida · latido sin la marca (max)', D, 'ms: Math.max(hechos.latidoMs, hechos.ultimaRondaMs || 0)', 'ms: hechos.ultimaRondaMs'],
+  ['vida · ignora el latido', D, "if (latidoDe(hechos, c)) return { ms: hechos.latidoMs, cual: 'latido'", "if (false) return { ms: hechos.latidoMs, cual: 'latido'"],
+  ['vida · no lee el latido', D, 'if (almacen && fuente.latido) {', 'if (false) {'],
+  // [n3 · 2] el latido vale sólo para SU corrida
+  ['vida · cualquier latido cuenta (el c218df7)', D, 'hechos.latidoMs != null && c && hechos.latidoRun != null && String(hechos.latidoRun) === String(c.id)', 'hechos.latidoMs != null'],
+  ['vida · no mira el intento (re-run)', D, '&& (hechos.latidoIntento == null || c.intento == null || String(hechos.latidoIntento) === String(c.intento))', ''],
+  ['ronda · el latido sin la corrida', LA, 'run: corrida.run, intento: corrida.intento', 'run: null, intento: null'],
+  ['ronda · la marca sin la corrida', RO, "await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), run: corrida.run }));", "await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString() }));"],
   ['config · la marca sin piso de 125', F, 'TRABADA.trabadaMarcaMin, 125)', 'TRABADA.trabadaMarcaMin, 1)'],
   ['ronda · la hora está hecha con sólo la marca (el WeatherLink del 22/12)', LA, 'return !!(m && m.resumen);', 'return true;'],
   ['ronda · ronda.mjs vuelve a «existe = hecha»', RO, 'if (horaHecha(previa))', 'if (previa)'],
   ['ronda · el latido sin tope de 2 min', LA, 'if (!forzar && t - ult < cadaMs) return false;', ''],
   ['ronda · las heladas no laten', RO, "  await latir('helada', true);", ''],
-  ['ronda · el latido que falla corta la ronda', LA, '} catch { return false; }\n  };', '} finally {}\n  };'],
+  ['ronda · el latido que falla corta la ronda', LA, 'try { await escribir(CLAVE_LATIDO, cuerpo); return true; } catch { return false; }', 'await escribir(CLAVE_LATIDO, cuerpo); return true;'],
+  // [n3 · 4] la escritura del latido tiene tope
+  ['ronda · el latido sin tope de tiempo (el c218df7)', LA, 'return await Promise.race([escrito, tope]);', 'return await escrito;'],
   ['trabada · cada red lee de nuevo (sin caché de la vuelta)', D, 'if (!cache) return f();', 'return f();'],
   ['cancelar · sin force-cancel', D, 'await actions.forzarCancelacion(run);', ''],
   ['cancelar · no espera los N min antes del force', D, 'Math.max(1, Math.ceil(ctx.cfg.esperaMin * 60e3 / SONDEO_MS))', '1'],
@@ -103,9 +109,19 @@ const MUTANTES = [
   ['relanzar · manda otra aunque ya haya una en cola', D, 'if (!otras.length) { await actions.relanzar(', 'if (true) { await actions.relanzar('],
   ['verificar · no verifica (da por arreglado)', RB, 'if (p && p.verificar) {', 'if (false) {'],
   ['verificar · la cola cuenta como corriendo', D, "const corre = otras.find((c) => c.status === 'in_progress');\n  const desde", 'const corre = otras[0];\n  const desde'],
-  ['verificar · no exige señal de vida', D, '  if (vida) {\n    const m = vida.ms;', '  if (false) {\n    const m = vida.ms;'],
+  // [n3 · 1 y 3] la verificación: indeterminada sin leer, y sólo con señal PROPIA y POSTERIOR
+  ['verificar · R2 ilegible da ok (el c218df7)', D, "return { ok: null, motivo: 'la señal de vida de la ronda no se pudo leer (R2)' };", "return { ok: true, motivo: 'x' };"],
+  ['verificar · acepta la señal de otra corrida', D, "String(hechos.latidoRun) === nueva && hechos.latidoMs", "true && hechos.latidoMs"],
+  ['verificar · acepta la marca de otra corrida', D, "String(hechos.marcaRun) === nueva && hechos.ultimaRondaMs", "true && hechos.ultimaRondaMs"],
+  ['verificar · acepta la señal previa al relanzamiento', D, 'hechos.latidoMs >= desde - 2 * MIN)', 'hechos.latidoMs > 0)'],
+  ['verificar · sin señal propia da ok', D, 'return { ok: false, motivo: `la corrida nueva de ${v.workflow} está viva pero no dio señal de vida propia', 'return { ok: true, motivo: `la corrida nueva de ${v.workflow} está viva pero no dio señal de vida propia'],
+  ['indeterminado · no reintenta (no espera)', RB, 'if (verif && verif.ok === null && i.verificar && !i.urgente) i.esperando = true;', ''],
+  ['indeterminado · nunca avisa', RB, 'if (i.indeterminadas >= MAX_INDETERMINADAS) {', 'if (false) {'],
+  ['indeterminado · borra la verificación pendiente', RB, "else {   // [n3 · 1] indeterminado", "else { i.verificar = null;   // [n3 · 1] indeterminado"],
+  ['arreglado · el relanzamiento corriendo cuenta solo (el c218df7)', RB, "a.tipo !== 'cancelar' && a.tipo !== 'relanzar'", "a.tipo !== 'cancelar'"],
+  ['arreglado · no verifica al cerrar', RB, 'if (p.verificar && !p.urgente && deps.actions) {', 'if (false) {'],
   ['verificar · la colgada viva no cuenta', D, 'if (v.trabada != null && cs.some(', 'if (false && cs.some('],
-  ['arreglado · cuenta el relanzamiento en cola', RB, "a.ok && !a.encolada && a.tipo !== 'cancelar'", 'a.ok'],
+  ['arreglado · cuenta el relanzamiento en cola', RB, "a.ok && !a.encolada && a.tipo !== 'cancelar' && a.tipo !== 'relanzar'", 'a.ok'],
   ['urgente · espera en silencio igual', RB, '&& !(p && p.esperando) && !i.urgente;', '&& !(p && p.esperando);'],
   ['urgente · sin URGENTE en el asunto de varios', RB, 'avisos.length === 1 ? asunto0 : urg + asunto0', 'asunto0'],
   ['espera extra · no espera la ronda verificada', RB, '{ i.esperando = true; i.esperaExtra = true; }', '{ i.esperaExtra = true; }'],
@@ -120,7 +136,7 @@ function copia() {
   for (const rel of COPIAR) fs.cpSync(path.join(RAIZ, rel), path.join(d, rel), { recursive: true, filter: (s) => !s.includes('node_modules') });
   return d;
 }
-const correr = (d) => spawnSync(process.execPath, ['--test', T, T2, T3], { cwd: d, encoding: 'utf8', timeout: 300000 }).status !== 0;
+const correr = (d) => spawnSync(process.execPath, ['--test', '--test-timeout=20000', T, T2, T3], { cwd: d, encoding: 'utf8', timeout: 300000 }).status !== 0;
 
 const limpia = copia();
 const rojaBase = correr(limpia);

@@ -15,7 +15,7 @@ import { estadoMarca, marcaNueva, claseError, errorHttp } from './cortes.mjs';
 import { pedidosEntreRios } from './entrerios.mjs';
 import { tocaHelada, UN_PEDIDO } from './heladas.mjs';
 import { pedidosLluviaDiaria } from './ina-diaria.mjs';
-import { latidor, horaHecha } from './latido.mjs';
+import { latidor, horaHecha, corridaDeEntorno } from './latido.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const UA = 'hn-colector/1.0';
@@ -37,7 +37,8 @@ function enArgentina(lat, lon) {
 
 const r2 = almacenR2({ cuenta: process.env.R2_ACCOUNT_ID, clave: process.env.R2_ACCESS_KEY_ID, secreto: process.env.R2_SECRET_ACCESS_KEY, deposito: process.env.R2_BUCKET });
 // [fix/robot-trabada] el latido de la cadena (latido.mjs): el robot de avisos lo mira para saber si está viva.
-const latir = latidor((k, c) => r2.escribir(k, c));
+const corrida = corridaDeEntorno(process.env);
+const latir = latidor((k, c) => r2.escribir(k, c), { corrida });
 const esCorte = (r) => r.status === 403 || r.status === 429 || r.status >= 500 || !(r.headers.get('content-type') || '').includes('json');
 
 // [21/12] La marca de cortes vence sola (cortes.mjs): con la marca puesta, cada PRUEBA_CADA_H se pide de nuevo; como el
@@ -215,12 +216,12 @@ const kHecha = `${PREF}_rondas/${ahora.toISOString().slice(0, 13)}.json`;
 const previa = await r2.leer(kHecha);
 if (horaHecha(previa)) { await latir('ya_hecha', true); console.log(JSON.stringify({ ya_hecha: ahora.toISOString().slice(0, 13) })); process.exit(0); }
 if (previa) resumen.rehecha = true;
-await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString() }));
+await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), run: corrida.run }));
 await latir('empieza', true);
 await weathercloud();
 await redes();
 await weatherlink();
 resumen.minutos = Math.round((Date.now() - t0) / 60000);
-await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), resumen }));
+await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), run: corrida.run, resumen }));
 await latir('termina', true);
 console.log(JSON.stringify(resumen));

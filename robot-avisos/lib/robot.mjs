@@ -16,8 +16,10 @@ import { juntarHechos, diagnosticar, ejecutar, TEXTO_ACCION, contextoArreglos, v
 import { leerNombre } from '../../granizo-archivo/lib/barrido.mjs';
 
 export const MAX_INTENTOS = 2;
+export const MAX_INDETERMINADAS = 3;   // [n3 · 1] vueltas seguidas sin poder verificar un relanzamiento → aviso
 export const REDIAG_H = 2;
 export const HISTORIAL_DIAS = 3;
+const POR_CLAVE = Object.fromEntries(FUENTES.map((f) => ['fuente:' + f.id, f]));
 const H = 3600e3;
 const hs = (ms) => Math.round(ms / H * 10) / 10;
 export const fmtAR = (ms) => { const s = new Date(ms - 3 * H).toISOString(); return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}`; };
@@ -132,9 +134,13 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
       // [fix/robot-trabada] la vuelta siguiente a un relanzamiento: ¿la corrida nueva corre (no en cola) y dejó marca?
       if (p && p.verificar) {
         verif = verificarArreglo(p.verificar, hechos, { ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin });
-        if (verif.ok !== null) { i.verificar = null; i.verificado = verif.ok; }
+        if (verif.ok !== null) { i.verificar = null; i.verificado = verif.ok; i.indeterminadas = 0; }
         if (verif.ok === false) i.urgente = verif.motivo;
         else if (verif.ok) i.urgente = null;
+        else {   // [n3 · 1] indeterminado: sigue abierto y se reintenta; tras MAX_INDETERMINADAS vueltas, aviso
+          i.indeterminadas = (p.indeterminadas || 0) + 1;
+          if (i.indeterminadas >= MAX_INDETERMINADAS) { i.urgente = `no pude verificar el relanzamiento en ${i.indeterminadas} vueltas (${verif.motivo})`; i.verificar = null; }
+        }
       }
       const d = c.tipo === 'fuente' ? diagnosticar(fuente, hechos, { nuestroMs: c.nuestroMs, ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin })
         : { causa: 'lectura', hallazgos: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? [`El RADAR_TOKEN ${hechos.token === 'vencido' ? 'está vencido o revocado' : 'no tiene permiso sobre hn-radar'}.`] : ['No se pudo leer hn-radar (¿la API de GitHub?).'],
@@ -161,6 +167,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
       i.hallazgos = c.detalle ? [`Error: ${c.detalle}.`] : c.tipo === 'estacion' ? ['El resto de la red llega: es esta estación o su fuente.'] : [];
     }
     i.esperando = hizo.some((a) => a.ok) && !i.avisado && !(p && p.esperando) && !i.urgente;   // se espera UNA vuelta, no dos seguidas
+    if (verif && verif.ok === null && i.verificar && !i.urgente) i.esperando = true;               // [n3 · 1] reintentar la verificación
     // [fix/robot-trabada] verificado (la corrida nueva corre y la ronda dejó marca) pero el dato todavía no llegó a la base
     // (ronda ~45 min + parseo): UNA espera más, una sola vez por incidente.
     if (verif && verif.ok && fuente && fuente.marcaRonda && !i.avisado && !p.esperaExtra && !i.esperando) { i.esperando = true; i.esperaExtra = true; }
@@ -180,9 +187,15 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   for (const [clave, p] of Object.entries(prev.incidentes)) {
     if (inc[clave]) continue;
     if (!posibles.has(clave)) { inc[clave] = p; continue; }        // esta vuelta no la pudo mirar: queda como estaba
-    // [fix/robot-trabada] un relanzamiento que quedó EN COLA no es un arreglo, ni una cancelación sola: cuenta lo verificado
-    // o lo que arrancó de verdad. Lo URGENTE sin verificar tampoco.
-    const arreglado = p.verificado === true || (!p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar'));
+    // [fix/robot-trabada] un relanzamiento que quedó EN COLA no es un arreglo, ni una cancelación sola. [n3 · 3] Tampoco un
+    // relanzamiento visto corriendo: cuenta sólo VERIFICADO (si quedó pendiente, se verifica ahora, al cerrar). Lo URGENTE no.
+    let verifCierre = null;
+    if (p.verificar && !p.urgente && deps.actions) {
+      const f = POR_CLAVE[clave];
+      if (f) verifCierre = verificarArreglo(p.verificar, await juntarHechos(f, { ahoraMs, actions: deps.actions, almacen: deps.almacen, cache: ctx.lecturas }), { ahoraMs, trabadaMin: ctx.cfg.trabadaMin, trabadaMarcaMin: ctx.cfg.trabadaMarcaMin }).ok;
+    }
+    const arreglado = p.verificado === true || verifCierre === true
+      || (!p.urgente && (p.acciones || []).some((a) => a.ok && !a.encolada && a.tipo !== 'cancelar' && a.tipo !== 'relanzar'));
     const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo) };
     historial.push(h);
     if (p.avisado) pendientes[clave] = { nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa };

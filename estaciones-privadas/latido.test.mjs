@@ -41,3 +41,18 @@ test('ronda.mjs: usa horaHecha para la marca de la hora y late al empezar, al te
   // la mini de heladas late ANTES de salir por «no toca» (fuera de temporada es lo normal en verano)
   assert.ok(RONDA.indexOf("latir('helada', true)") < RONDA.indexOf("if (!g.toca)"));
 });
+
+test('[n3] la corrida: el latido y la marca de la hora llevan GITHUB_RUN_ID / GITHUB_RUN_ATTEMPT; la escritura tiene tope', async () => {
+  const { corridaDeEntorno, LATIDO_TOPE_MS } = await import('./latido.mjs');
+  assert.deepEqual(corridaDeEntorno({ GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2' }), { run: '123', intento: '2' });
+  assert.deepEqual(corridaDeEntorno({}), { run: null, intento: null });
+  assert.ok(LATIDO_TOPE_MS <= 10e3);
+  assert.ok(RONDA.includes('const corrida = corridaDeEntorno(process.env);'));
+  assert.ok(RONDA.includes('latidor((k, c) => r2.escribir(k, c), { corrida })'));
+  assert.equal((RONDA.match(/JSON\.stringify\(\{ empezo: ahora\.toISOString\(\), run: corrida\.run/g) || []).length, 2, 'las dos escrituras de la marca');
+});
+
+test('[n3] latido: una escritura que cuelga devuelve false al tope', async () => {
+  const latir = latidor(() => new Promise(() => {}), { topeMs: 20 });
+  assert.equal(await latir('x', true), false);
+});

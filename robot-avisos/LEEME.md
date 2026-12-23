@@ -94,9 +94,13 @@ Por eso la cadena ahora escribe un **latido**, `estaciones-internas/_rondas/_lat
 
 En una cadena viva, el latido nunca pasa de ~12 min.
 
+Dos reglas de la revisión n3 de Codex:
+- El latido lleva la corrida que lo escribió (`run`, `intento`, de `GITHUB_RUN_ID` y `GITHUB_RUN_ATTEMPT`), y vale **sólo para esa corrida**. Un latido residual de otra corrida no activa los 70 min: se usa la marca, con su umbral largo. La marca de la hora también lleva el `run`.
+- La escritura del latido tiene un tope de 10 s (`LATIDO_TOPE_MS`). Una escritura que no termina no frena la ronda.
+
 La cadena está **trabada** si está `in_progress` hace más del umbral **y** no dio señal de vida en más del umbral:
-- **con latido:** la señal es el más nuevo entre el latido y la marca, con `ROBOT_TRABADA_MIN` (70; nunca menos de 65);
-- **sin latido** (la ronda de antes de este PR, hasta que se mergee): la marca sola, con `ROBOT_TRABADA_MARCA_MIN` (135 = 2 rondas + 15 min; nunca menos de 125), que deja pasar la hora salteada.
+- **con latido de esa corrida:** la señal es su latido, con `ROBOT_TRABADA_MIN` (70; nunca menos de 65);
+- **sin latido propio** (la ronda de antes de este PR, o un latido de otra corrida): la marca sola, con `ROBOT_TRABADA_MARCA_MIN` (135 = 2 rondas + 15 min; nunca menos de 125), que deja pasar la hora salteada.
 
 Sin poder leer R2 no se decide por la vida: queda sólo el `topeMin` de siempre.
 
@@ -112,7 +116,9 @@ Las 7 redes de la ronda comparten la misma lectura de corridas y de marcas: se c
 
 **Cómo relanza** (`relanzarYVer`). Si ya hay otra corrida viva o en cola del workflow (el cron de respaldo, o el «Relanzar la cadena» que la cancelada larga sola con `always()`), no manda otra: sigue ésa. Si no hay ninguna, manda el `workflow_dispatch`. En los dos casos anota si la que queda **arrancó** (`in_progress`) o quedó **en cola** (`encolada`).
 
-**Cómo verifica** (`verificarArreglo`, en la vuelta siguiente). Hace falta que la trabada ya no esté viva, que la nueva esté `in_progress` (una Action corta puede haber corrido y terminado) y, para la ronda, una señal de vida (latido o marca) posterior al relanzamiento, o una más nueva que su umbral.
+**Cómo verifica** (`verificarArreglo`, en la vuelta siguiente). Hace falta que la trabada ya no esté viva, que la nueva esté `in_progress` (una Action corta puede haber corrido y terminado) y, para la ronda, una señal de vida (latido o marca) **de la corrida nueva** (por `run`) y **posterior** al relanzamiento.
+- Si la señal no se puede leer (R2), o la ronda todavía no anota de qué corrida es, la verificación queda **indeterminada**: no cuenta como verificada, el incidente sigue abierto y se reintenta en la vuelta siguiente. A las 3 vueltas seguidas (`MAX_INDETERMINADAS`), avisa.
+- Un relanzamiento visto corriendo no es un arreglo por sí solo. Si el dato vuelve antes de verificar, se verifica al cerrar, y sólo cuenta como «arreglado solo» si pasa.
 - Si pasa: queda «verificado». Si el dato todavía no llegó a la base (la ronda tarda ~45 min más el parseo), el robot espera **una** vuelta más.
 - Si no pasa: **URGENTE**, con el motivo («sigue EN COLA», «la trabada SIGUE VIVA», «no dio señal de vida»). El aviso sale aunque el incidente ya se hubiera avisado, una vez por motivo.
 - Un relanzamiento que quedó en cola, o una cancelación sola, **no cuenta** como «arreglado solo» en el resumen.
@@ -134,9 +140,9 @@ El granizo (SATCHI da sólo el último scan), WeatherLink, Weathercloud, Mendoza
 - `sql/robot-avisos_PROPUESTA.sql`: suma `robot_avisos` a la política de `registro_procesos`. **Sin aplicar.**
 - Tests:
   - `test/robot.test.mjs`: 36, sin red; lo corre el workflow;
-  - `test/trabada.test.mjs`: 15, la cadena trabada (el caso del 22/12, la cadena sana que se saltea una hora y la trabada de verdad), sin red;
-  - `estaciones-privadas/latido.test.mjs`: 4, el latido y la hora «hecha»;
-  - `test/control-negativo.mjs`: 84 mutantes (33 de la cadena trabada y del latido), cada uno tiene que dar rojo.
+  - `test/trabada.test.mjs`: 20, la cadena trabada (n3 de Codex incluido: latido de otra corrida, verificación indeterminada, señal propia, el caso del 22/12, la cadena sana que se saltea una hora y la trabada de verdad), sin red;
+  - `estaciones-privadas/latido.test.mjs`: 6, el latido (con su corrida y su tope de 10 s) y la hora «hecha»;
+  - `test/control-negativo.mjs`: 97 mutantes (46 de la cadena trabada y del latido), cada uno tiene que dar rojo.
 
 ## Secretos y variables
 
