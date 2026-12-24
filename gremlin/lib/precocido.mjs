@@ -169,6 +169,7 @@ export function planTiempo(prod, t, zMin = Z_MIN, zMax = Z_MAX) {
 
 const cabecera = (prod, retirado = false) => ({
   v: 1, producto: prod, ...(retirado ? { retirado: true } : {}), titulo: PRODUCTOS[prod].titulo, z_min: Z_MIN, z_max: Z_MAX, tesela_px: TESELA, recorte: { ...RECORTE },
+  z_caja: { [Z_CAJA]: cajaZ(Z_CAJA) },   // [r2 · T2] lo que lee el relevo de hn-agro (_v1984): índices de tesela z5, bordes incluidos
   caja: { desde_z: Z_CAJA, [Z_CAJA]: cajaZ(Z_CAJA), argentina: { ...ARGENTINA }, borde_teselas_z5: BORDE_TESELAS_Z5,
     nota: 'Desde z5, sólo las teselas de esta caja (x0..x1, y0..y1); fuera de ella, el relevo en vivo.' },
   ruta: `${RAIZ}/${prod}/{tiempo}/{z}/{x}/{y}.png`,

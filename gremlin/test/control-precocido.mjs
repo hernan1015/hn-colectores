@@ -59,6 +59,7 @@ const MUTANTES = [
   ['la caja sin el borde', F, 'export const BORDE_TESELAS_Z5 = 1;', 'export const BORDE_TESELAS_Z5 = 0;'],
   ['la caja sin Misiones', F, 'este: -53.637383,', 'este: -57,'],
   ['la caja también en z4', F, 'if (z < Z_CAJA) return true;', 'if (z < Z_CAJA - 1) return true;'],
+  ['el índice sin z_caja', F, '  z_caja: { [Z_CAJA]: cajaZ(Z_CAJA) },', ''],
   ['el índice sin la caja', F, '[Z_CAJA]: cajaZ(Z_CAJA), ', ''],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];

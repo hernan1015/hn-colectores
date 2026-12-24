@@ -510,6 +510,8 @@ test('[r2 · T2] una corrida real: z5 sólo de la caja, z3 y z4 enteros, y el í
   const ind = leerIndice(dir, 'geocolor');
   assert.equal(ind.caja.desde_z, 5); assert.deepEqual(ind.caja['5'], { x0: 8, x1: 12, y0: 16, y1: 22 });
   assert.deepEqual(ind.caja.argentina, { ...P.ARGENTINA }); assert.equal(ind.z_max, 5);
+  assert.deepEqual(ind.z_caja, { 5: { x0: 8, x1: 12, y0: 16, y1: 22 } }, 'el campo que lee el relevo de hn-agro');
+  assert.deepEqual(ind.tiempos[T.at(-1)], { ...ind.tiempos[T.at(-1)], estado: 'completo', n: 69, faltan: 0 }, 'completo con las 69 de adentro');
 });
 
 test('[r2 · T2] el borrado se lleva también las z5 de afuera de la caja que escribió la versión anterior', async () => {
