@@ -52,6 +52,7 @@ const MUTANTES = [
   // [r2 · T1] el visible fuera del precocido; lo que quedó se drena
   ['band_02 de vuelta en el precocido', F, "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);", "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'band_02', 'gremlin']);"],
   ['los retirados no se drenan', F, '    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;', '    retiradosLeidos++;'],
+  ['drena los retirados sin el OK del maker', F, 'export const DRENAR_RETIRADOS = false;', 'export const DRENAR_RETIRADOS = true;'],
   ['el retirado sin la marca en el índice', F, '...(retirado ? { retirado: true } : {}),', ''],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];

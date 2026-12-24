@@ -6,8 +6,8 @@
 
 **El Visible (band_02) ya no se precocina** (r2 · T1, 24/12/2026, pedido de local con el OK del maker, para bajar las operaciones clase A de R2). De noche no muestra nada y a z3-z5 de día se ve como GeoColor. Está en `PRODUCTOS_RETIRADOS`:
 - no se le pide nada a SLIDER ni se escribe ninguna tesela nueva (`slider/band_02/{tiempo}/{z}/{x}/{y}.png` deja de existir para los tiempos nuevos);
-- lo que ya había se **drena** con la retención diferida de siempre: en ~6 h (más los 5 min de espera) sus tiempos pasan a `borrar` y sus teselas se borran;
-- su índice `slider/band_02/indice.json` queda con `retirado: true`, `tiempos: {}` y `borrar: []`, y ya no se reescribe. El relevo lo lee como «sin tiempos completos» y va a CIRA en vivo.
+- **lo que ya había NO SE TOCA** (borrar en R2 necesita el OK del maker): con `DRENAR_RETIRADOS = false`, como viene, ni se lee su índice. Quedan las teselas de los tiempos que estaban en la retención (6 h: unos 36 tiempos, más los que esperaban en `borrar`), a lo sumo ~37 × 106 ≈ 3.900 objetos (≈ 200 MB a ~55 KB por tesela), y `slider/band_02/indice.json` tal cual. El relevo sólo usa los tiempos que SLIDER todavía lista (~17 h): después, va a CIRA en vivo;
+- **para limpiarlo, con el OK:** `DRENAR_RETIRADOS = true`. La retención diferida de siempre lo drena sola en ~6 h (más los 5 min de espera): los tiempos pasan a `borrar`, se borran sus teselas (DELETE es gratis; unos 2 PUT de índice por corrida mientras dura) y el índice queda con `retirado: true`, `tiempos: {}` y `borrar: []`, sin reescribirse más. Sin el OK, la retención **no** las saca sola.
 
 **Cita:** «GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER». En GREMLIN, «GREMLIN (CIRA) · …». Va en cada índice.
 
@@ -53,7 +53,7 @@ PRECOCIDO_ON=si MODO=seco PUBLICO_CARPETA=/una/carpeta node gremlin/precocido.mj
 
 ```
 cd gremlin
-node --test test/precocido.test.mjs     # 33 tests, sin red
+node --test test/precocido.test.mjs     # 34 tests, sin red
 node test/control-precocido.mjs         # control negativo contado (mutantes), en una carpeta temporal fuera del repo
 ```
 

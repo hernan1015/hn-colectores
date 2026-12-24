@@ -2,8 +2,9 @@
 // en el depósito PÚBLICO de SATCHI, para que la película satelital arranque en 1-2 s. Ver gremlin/LEEME-precocido.md.
 // [r2 · T1 · 24/12/2026] EL VISIBLE (band_02) SALE DEL PRECOCIDO (pedido de local 2026-12-24_1133, con el OK del maker: bajar las
 // operaciones clase A de R2). De noche no muestra nada y a z3-z5 de día se ve como GeoColor. Queda en PRODUCTOS_RETIRADOS: no se le
-// pide nada a SLIDER ni se escribe ninguna tesela nueva; sólo se DRENA lo que ya había (su índice pasa por la retención diferida de
-// siempre hasta quedar vacío, con `retirado: true`). Drenado, no se le escribe nada más.
+// pide nada a SLIDER ni se escribe ninguna tesela nueva. LO QUE YA HABÍA NO SE TOCA (pedido del coordinador, 24/12: borrar necesita el OK
+// del maker): con DRENAR_RETIRADOS = false (así viene) ni se lee su índice. Con el OK, DRENAR_RETIRADOS = true lo DRENA: su índice pasa
+// por la retención diferida de siempre hasta quedar vacío, con `retirado: true`, y se borran sus teselas; drenado, no se le escribe más.
 //
 // Una corrida, por cada producto: 1 pedido a latest_times.json; después, los tiempos que faltan dentro de la retención, DEL MÁS NUEVO
 // AL MÁS VIEJO (la película arranca por el último), intercalando los productos. Para cada tiempo se piden las nativas de SLIDER que
@@ -44,6 +45,8 @@ export const RAIZ = 'slider';
 export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);
 /** [r2 · T1] los que ya no se precocinan: sólo se drena lo que quedó (retención diferida, sin pedidos a SLIDER ni teselas nuevas) */
 export const PRODUCTOS_RETIRADOS = Object.freeze(['band_02']);
+/** [r2 · T1] ¿se drena lo que quedó de los retirados? NO sin el OK del maker (borra teselas de R2). Con el OK, true. */
+export const DRENAR_RETIRADOS = false;
 export const Z_MIN = 3, Z_MAX = 5;                   // la vista continente: hasta el zoom 6 del mapa la página pide z5 como máximo
 export const RETENCION_DEF_H = 6, RETENCION_MIN_H = 1, RETENCION_MAX_H = 24;
 export const TOPE_DEFECTO = 120, TOPE_MIN = 20, TOPE_MAX = 400;   // pedidos a SLIDER por corrida (los latest_times incluidos)
@@ -186,7 +189,7 @@ async function enParalelo(lista, n, fn) {
  */
 export async function correr({
   almacen, fetchFn = fetch, ahoraMs = Date.now(), llave, modo = 'real', tope = TOPE_DEFECTO, retencionH = RETENCION_DEF_H,
-  productos = PRODUCTOS_PRE, retirados = PRODUCTOS_RETIRADOS, pausaMs = PAUSA_MS, esperar = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, zMax = Z_MAX,
+  productos = PRODUCTOS_PRE, retirados = PRODUCTOS_RETIRADOS, drenarRetirados = DRENAR_RETIRADOS, pausaMs = PAUSA_MS, esperar = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, zMax = Z_MAX,
   reloj = Date.now, presupuestoMs = PRESUPUESTO_MS, azar = Math.random,
 }) {
   const vence = reloj() + presupuestoMs;
@@ -240,7 +243,7 @@ export async function correr({
   // [r2 · T1] los retirados: sólo su índice (sin latest_times ni nativas), para drenarlo con la retención de siempre. Sin índice, o
   // con el índice ya vacío, no hay nada que hacer (ni una escritura).
   let retiradosLeidos = 0;
-  for (const prod of retirados) {
+  for (const prod of drenarRetirados === true ? retirados : []) {   // sin el OK del maker, nada: ni se lee
     if (!PRODUCTOS[prod] || productos.includes(prod) || est[prod]) continue;
     const j = await leerJSON(almacen, claveIndice(prod));
     if (j == null) continue;

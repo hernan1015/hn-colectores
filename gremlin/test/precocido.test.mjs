@@ -445,7 +445,7 @@ test('[r2 · T1] band_02 fuera: los productos son GeoColor y GREMLIN; una corrid
   assert.ok(escritas.some((k) => k.startsWith('slider/geocolor/')) && escritas.some((k) => k.startsWith('slider/gremlin/')));
 });
 
-test('[r2 · T1] lo que quedó de band_02 se DRENA con la retención diferida (sin pedirle nada a SLIDER) y después no se escribe más', async () => {
+test('[r2 · T1] CON EL OK (drenarRetirados) lo que quedó de band_02 se DRENA con la retención diferida (sin pedirle nada a SLIDER) y después no se escribe más', async () => {
   const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir), escritas = [];
   const alm = { ...base, escribir: async (k, b, o) => { escritas.push(k); return base.escribir(k, b, o); } };
   // el estado de antes: un tiempo de band_02 precocido (como lo dejaba la versión vieja)
@@ -454,18 +454,31 @@ test('[r2 · T1] lo que quedó de band_02 se DRENA con la retención diferida (s
   assert.ok(viejas > 0);
   // 05:05: vence (6 h contra SLIDER, que va por las 04:40): sale del índice de band_02, que queda «retirado»; no se borra todavía
   const s1 = nuevoSlider('04:40');
-  const r1 = await correr({ almacen: alm, fetchFn: s1.fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
+  const r1 = await correr({ almacen: alm, fetchFn: s1.fetchFn, productos: P.PRODUCTOS_PRE, drenarRetirados: true, ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
   assert.equal(s1.pedidos.filter((p) => p.url.includes('band_02')).length, 0);
   const i1 = leerIndice(dir, 'band_02');
   assert.equal(i1.retirado, true); assert.deepEqual(i1.tiempos, {}); assert.deepEqual(i1.borrar.map((x) => x.t), [T.at(-1)]);
   assert.equal(r1.borrados, 0);
   // 05:15: se borran sus teselas
-  const r2 = await correr({ almacen: alm, fetchFn: nuevoSlider('04:50').fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
+  const r2 = await correr({ almacen: alm, fetchFn: nuevoSlider('04:50').fetchFn, productos: P.PRODUCTOS_PRE, drenarRetirados: true, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
   assert.ok(r2.borrados >= viejas);
   assert.equal(pngs(dir).filter((k) => k.startsWith('slider/band_02/')).length, 0, 'ninguna tesela de band_02');
   assert.deepEqual(leerIndice(dir, 'band_02').borrar, []);
   // 05:25 en adelante: drenado, ni una escritura más de band_02
   escritas.length = 0;
-  await correr({ almacen: alm, fetchFn: nuevoSlider('05:00').fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T05:25:00Z') });
+  await correr({ almacen: alm, fetchFn: nuevoSlider('05:00').fetchFn, productos: P.PRODUCTOS_PRE, drenarRetirados: true, ahoraMs: Date.parse('2026-11-19T05:25:00Z') });
   assert.equal(escritas.filter((k) => k.includes('band_02')).length, 0);
+});
+
+test('[r2 · T1] SIN el OK del maker (así viene) lo que quedó de band_02 NO SE TOCA: ni se lee su índice, ni se borra una tesela', async () => {
+  assert.equal(P.DRENAR_RETIRADOS, false);
+  const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir), toques = [];
+  await correr({ almacen: base, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+  const antes = pngs(dir).filter((k) => k.startsWith('slider/band_02/')), indAntes = JSON.stringify(leerIndice(dir, 'band_02'));
+  const alm = { ...base, leer: async (k) => { toques.push('leer ' + k); return base.leer(k); }, escribir: async (k, b, o) => { toques.push('escribir ' + k); return base.escribir(k, b, o); }, borrar: async (k) => { toques.push('borrar ' + k); return base.borrar(k); } };
+  for (const [hhmm, ahora] of [['04:40', '05:05'], ['04:50', '05:15'], ['05:00', '05:25']])
+    await correr({ almacen: alm, fetchFn: nuevoSlider(hhmm).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T' + ahora + ':00Z') });
+  assert.equal(toques.filter((x) => x.includes('band_02')).length, 0);
+  assert.deepEqual(pngs(dir).filter((k) => k.startsWith('slider/band_02/')), antes);
+  assert.equal(JSON.stringify(leerIndice(dir, 'band_02')), indAntes);
 });
