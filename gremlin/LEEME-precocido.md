@@ -16,6 +16,7 @@
 - z3 y z4 siguen para todo el recorte. Fuera de la caja, z5 lo arma el relevo en vivo.
 - El índice lo dice en `caja`: `{ desde_z: 5, "5": { x0: 8, x1: 12, y0: 16, y1: 22 }, argentina, borde_teselas_z5 }` (el formato x0/x1/y0/y1 del relevo).
 - **El borrado usa siempre la geometría entera** (las 106), así también se van las z5 de afuera de la caja que escribió la versión anterior. Un DELETE de una clave que no está es gratis.
+- **Las cuentas de PUT** (revisión n3-r2-z5-argentina v1 de Codex): en régimen, cada corrida suma un tiempo nuevo y vence otro por producto, así que el índice se escribe **dos veces** por producto (después de las teselas y en la retención). Por corrida y producto: 69 teselas + 2 índices = 71. Por día: 144 × 2 × 71 = **20.448** (antes de T1: 144 × 3 × 108 = 46.656; con T1 sola: 144 × 2 × 108 = 31.104). Por mes: **613.440** en 30 días y **633.888** en 31, sin reintentos. Con los otros depósitos (~193.000 por 30 días): ≈ **806.000** (30 días) y ≈ **833.000** (31 días). Un tiempo incompleto que se rehace, o varios tiempos pendientes, suman índices.
 
 **Cita:** «GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER». En GREMLIN, «GREMLIN (CIRA) · …». Va en cada índice.
 
