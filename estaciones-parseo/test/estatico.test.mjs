@@ -51,6 +51,35 @@ test('el workflow: workflow_run después de colector-estaciones-privadas, la lla
   assert.match(WF, /PARSEO_PG_URL: \$\{\{ \(github\.event_name != 'workflow_dispatch' \|\| inputs\.modo == 'real'\) && secrets\.SIPAN_PG_URL \|\| '' \}\}/);
 });
 
+/** La condición `if:` del job, evaluada (sólo usa ==, !=, &&, || y textos entre comillas simples: es JS con === y !==). */
+const condicionDe = (wf) => {
+  const m = /\n {4}if: >-\n([\s\S]*?)\n {4}runs-on:/.exec(wf);
+  assert.ok(m, 'la condición del job');
+  const expr = m[1].replace(/\s+/g, ' ').trim().replace(/^\$\{\{/, '').replace(/\}\}$/, '');
+  assert.match(expr, /^[\sA-Za-z_.()'=!&|]+$/, 'sólo nombres, comparaciones y textos');
+  // eslint-disable-next-line no-new-func
+  return new Function('github', 'inputs', 'vars', `return (${expr.replace(/==/g, '===').replace(/!=/g, '!==').replace(/!===/g, '!==')});`);
+};
+const tras = (conclusion, event = 'push') => ({ event_name: 'workflow_run', event: { workflow_run: { conclusion, event } } });
+
+test('[r2 · 6] el parseo no corre cuando la cadena terminó cancelada (ni salteada, ni de un PR); sí con éxito o con error', () => {
+  const si = condicionDe(WF);
+  const vars = { ESTACIONES_PARSEO_ON: 'si' };
+  assert.equal(si(tras('success'), {}, vars), true);
+  assert.equal(si(tras('failure'), {}, vars), true, 'una cadena con error se parsea igual');
+  assert.equal(si(tras('cancelled'), {}, vars), false, 'cancelada: no');
+  assert.equal(si(tras('skipped'), {}, vars), false);
+  assert.equal(si(tras('success', 'pull_request'), {}, vars), false);
+  assert.equal(si(tras('success'), {}, {}), false, 'sin la llave, no');
+  assert.equal(si({ event_name: 'workflow_dispatch' }, { modo: 'seco' }, {}), true, 'el seco a mano, siempre');
+  assert.equal(si({ event_name: 'workflow_dispatch' }, { modo: 'real' }, {}), false);
+  assert.equal(si({ event_name: 'workflow_dispatch' }, { modo: 'real' }, vars), true);
+  // control negativo: la condición de antes (sólo != 'skipped') SÍ corría con la cancelada
+  const vieja = condicionDe(WF.replace(" && github.event.workflow_run.conclusion != 'cancelled' &&\n             github.event.workflow_run.event", ' && github.event.workflow_run.event'));
+  assert.equal(vieja(tras('cancelled'), {}, vars), true);
+  assert.equal(vieja(tras('success'), {}, vars), true);
+});
+
 test('el workflow: los secretos sólo por nombre (token de R2 de sólo lectura y el rol del colector); nada se imprime', () => {
   const secretos = [...WF.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]).sort();
   assert.deepEqual([...new Set(secretos)], ['PARSEO_R2_ACCESS_KEY_ID', 'PARSEO_R2_SECRET_ACCESS_KEY', 'R2_ACCOUNT_ID', 'R2_BUCKET', 'SIPAN_PG_URL']);
