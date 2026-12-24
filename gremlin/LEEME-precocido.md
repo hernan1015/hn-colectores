@@ -27,6 +27,18 @@
   - `transparentes`: el acumulado por **día UTC del tiempo**, `{ "AAAA-MM-DD": { tiempos, z: { "3": [las mismas 4 cuentas] } } }`, de los últimos 14 días. Un tiempo que se rehace (estaba incompleto) descuenta lo que se había contado: no se cuenta dos veces.
 - Para la decisión de la tarea 3 (no escribirlas): leer los dos índices unos días, con y sin tormentas, y mirar la columna transparentes_ok contra teselas.
 
+**El contador del mes de clase A** (r2 · T5, 24/12/2026; sin escrituras de más):
+- Cada índice que ya se escribe lleva `operaciones`: `{ v, mes (UTC), clase_a, clase_b, desde, ritmo_previo_h, actualizado, aviso_mes, alarma, proyeccion, apagados, nota }`. `clase_a` cuenta **cada intento** de PUT (teselas e índices, con los reintentos; un LIST también contaría) que hizo **este precocido** en el mes, incluido el PUT del mismo índice. `clase_b`, los GET.
+- **Reinicios y concurrencia:** al empezar, el acumulado se lee de los índices anteriores y se toma el **mayor** del mes (el último que quedó escrito). El workflow serializa las corridas (`concurrency`), así que no hay dos sumando a la vez. Lo que se pierde: los PUT de una corrida que muere antes de escribir su último índice (lo cubre el margen).
+- **Cambio de mes:** el contador arranca de cero y guarda el ritmo del mes anterior (`ritmo_previo_h`), que se usa mientras haya menos de 24 h medidas.
+- **La proyección** = acumulado + ritmo por hora × horas que faltan del mes UTC, **más un margen fijo para los otros depósitos**: `MARGEN_OTROS_30D` = 193.000 por 30 días (satchi-mapas ~4,0 k/día, satchi-modelos ~2,4 k/día y el resto < 200/día, del panel de Cloudflare del 24/12), prorrateado al largo del mes. La variable del repo `PRECOCIDO_MARGEN_OTROS_30D` lo cambia. **No es el total real de la cuenta:** es lo que cuenta el precocido más ese margen; el total real está en el panel de Cloudflare.
+- **Si pasa de 850.000** (`UMBRAL_CLASE_A`):
+  - **un mail de salud por mes**, con el SMTP del vigía (`vigia/lib/correo.mjs`, los secretos `SATCHI_SMTP_*` y `SATCHI_VIGIA_DESTINO`): sólo números. Queda anotado (`aviso_mes`) recién cuando el mail salió; si falla, se reintenta en la corrida siguiente. Si en esa corrida no se escribía ningún índice, se escribe uno para anotarlo (a lo sumo un PUT por mes);
+  - se apagan los `TRABAJOS_NO_ESENCIALES`: hoy, `['drenar-retirados']` (el drenado del Visible retirado, que igual viene apagado sin el OK del maker). Ningún esencial puede estar en la lista (el módulo no carga).
+- **GREMLIN y GeoColor nunca:** nada de esto los espacia ni los recorta. Siguen cada 10 min, con todas sus teselas.
+- En el registro, sólo números: `precocido · clase A del mes 2026-12 (este precocido): N · proyección: P precocido + O margen de otros = T (umbral 850000; base mes) · alarma no` y `precocido · operaciones de la corrida: A clase A, B clase B`.
+- **El workflow** (`precocido.workflow.yml.txt`) suma `vigia/lib` al checkout y los secretos del SMTP del vigía (ninguno nuevo). Hasta que se instale, el aviso no sale (el registro dice `error:interno sin-correo` o `sin-smtp`) y se reintenta; el contador anda igual.
+
 **Cita:** «GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER». En GREMLIN, «GREMLIN (CIRA) · …». Va en cada índice.
 
 ## Qué queda en el depósito público (`PRECOCIDO_DEPOSITO`, `satchi-slider` por defecto)
@@ -71,7 +83,7 @@ PRECOCIDO_ON=si MODO=seco PUBLICO_CARPETA=/una/carpeta node gremlin/precocido.mj
 
 ```
 cd gremlin
-node --test test/precocido.test.mjs     # 41 tests, sin red
+node --test test/precocido.test.mjs     # 50 tests, sin red
 node test/control-precocido.mjs         # control negativo contado (mutantes), en una carpeta temporal fuera del repo
 ```
 

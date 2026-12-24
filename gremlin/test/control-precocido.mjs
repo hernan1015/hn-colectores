@@ -69,6 +69,18 @@ const MUTANTES = [
   ['transparente: no descuenta al rehacer', F, 'if (previo && previo.tr) acumularMedicion(acum, diaDeT(t), previo.tr, -1);', ''],
   ['transparente: la medición fuera del índice', F, ', tr: med };', ' };'],
   ['transparente: el acumulado sin recorte de días', F, '  for (const dia of Object.keys(out).sort().slice(0, -DIAS_MEDICION)) delete out[dia];', ''],
+  // [r2 · T5] el contador del mes: cada PUT intentado, leído del índice anterior; aviso uno por mes; GREMLIN y GeoColor intactos
+  ['contador: no cuenta los PUT', F, 'escribir: (...a) => { ops.a++; return crudo.escribir(...a); },', 'escribir: (...a) => crudo.escribir(...a),'],
+  ['contador: sin el PUT del propio índice', F, 'e.ind.operaciones = contadorAhora(1);', 'e.ind.operaciones = contadorAhora(0);'],
+  ['contador: arranca de cero cada corrida', F, 'const C = contadorInicial(contadores, ahoraMs)', 'const C = contadorInicial([], ahoraMs)'],
+  ['contador: toma el menor del mes', F, 'const del = validos.filter((c) => c.mes === mes).sort((a, b) => b.clase_a - a.clase_a)[0];', 'const del = validos.filter((c) => c.mes === mes).sort((a, b) => a.clase_a - b.clase_a)[0];'],
+  ['contador: un mail por corrida', F, 'if (alarma && avisoMes !== C.mes) {', 'if (alarma) {'],
+  ['contador: anota el aviso aunque falle', F, "} catch (err) { log('precocido · aviso: el mail no salió ('", "} catch (err) { avisoMes = C.mes; log('precocido · aviso: el mail no salió ('"],
+  ['contador: la alarma recorta GREMLIN', F, '    cola.push({ prod, t, ms });', "    if (!(alarma && prod === 'gremlin')) cola.push({ prod, t, ms });"],
+  ['contador: sin el margen de otros', F, 'const otros = Math.round(margen30d * dias / 30);', 'const otros = 0;'],
+  ['contador: el umbral en 1 M', F, 'export const UMBRAL_CLASE_A = 850000;', 'export const UMBRAL_CLASE_A = 1000000;'],
+  ['contador: el aviso que salió sin anotar', F, 'if (avisoSinGuardar && !indiceEscrito && !cortarAlmacen) {', 'if (false) {'],
+  ['contador: el registro con el mensaje del mail', F, "log('precocido · aviso: el mail no salió (' + categoriaError(err) + ')')", "log('precocido · aviso: el mail no salió (' + err.message + ')')"],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];
 function correrCon(nombre, archivo, viejo, nuevo) {

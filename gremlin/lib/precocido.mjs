@@ -20,6 +20,14 @@
 // las que tuvieron TODAS sus nativas («ok») de las que tuvieron alguna falla («falla»). TODAVÍA SE ESCRIBEN TODAS, igual que antes. El
 // conteo va al registro (sólo números) y al índice que ya se escribe, sin PUT de más: en cada tiempo (`tr`) y acumulado por día UTC del
 // tiempo (`transparentes`, los últimos DIAS_MEDICION días). Un tiempo que se rehace descuenta su medición anterior: no se cuenta dos veces.
+// [r2 · T5 · 24/12/2026] EL CONTADOR DEL MES (clase A de R2), SIN ESCRITURAS DE MÁS: cada índice que ya se escribe lleva `operaciones`,
+// el acumulado del mes UTC de las operaciones clase A que hace ESTE precocido (cada intento de PUT, con los reintentos y los índices; un
+// LIST también contaría), más las clase B aparte. Al empezar se lee de los índices anteriores (el MAYOR del mes: el último que quedó
+// escrito), así sobrevive a los reinicios; el workflow serializa las corridas (concurrency), así que no hay dos sumando a la vez.
+// LA PROYECCIÓN «DE TODA LA CUENTA» NO ES EL TOTAL REAL: es lo del precocido proyectado al fin de mes MÁS UN MARGEN FIJO para los otros
+// depósitos (MARGEN_OTROS_30D, ~193 k por 30 días; PRECOCIDO_MARGEN_OTROS_30D lo cambia). Si pasa de UMBRAL_CLASE_A (850 k): UN mail de
+// salud por mes (el SMTP del vigía, vigia/lib/correo.mjs) y se apagan los TRABAJOS_NO_ESENCIALES. GREMLIN y GeoColor NUNCA: nada de
+// esto los espacia ni los recorta (ningún trabajo esencial puede estar en la lista: el módulo no carga).
 // LA REGLA DE LA _v1829: un fallo parcial nunca es una imagen buena. Una tesela a la que le faltó una nativa NO SE ESCRIBE (la página y el
 // relevo, al no encontrarla, van a CIRA como hoy); el tiempo queda «incompleto» con la cantidad que falta, y se reintenta.
 // EL ORDEN DE LAS ESCRITURAS: primero las teselas, después el índice (el índice nunca nombra un tiempo cuyas teselas no estén). Al borrar,
@@ -136,6 +144,62 @@ export function medicionDe(j) {
   return out;
 }
 const diaDeT = (t) => t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8);
+// ---------- [r2 · T5] el contador del mes de las operaciones clase A ----------
+export const UMBRAL_CLASE_A = 850000;          // el objetivo de diseño de local (la franquicia gratis es 1 M por mes)
+export const MARGEN_OTROS_30D = 193000;        // los OTROS depósitos, por 30 días: satchi-mapas ~4,0 k/día, satchi-modelos ~2,4 k/día y el resto
+                                               // < 200/día (panel de Cloudflare, 24 h al 24/12/2026; la cuenta de 193 k es la de Codex en el pedido)
+export const MARGEN_MAX = 2000000;
+export const VENTANA_MIN_H = 24;               // con menos horas medidas en el mes, el ritmo es el del mes anterior (o no se proyecta)
+/** lo que se APAGA si la proyección pasa del umbral. Sólo trabajos del precocido que no son la película: hoy, drenar lo del visible
+ *  retirado (sus teselas viejas quedan hasta que baje). Si un día no queda ninguno, la lista va vacía. */
+export const TRABAJOS_NO_ESENCIALES = Object.freeze(['drenar-retirados']);
+export const ESENCIALES = Object.freeze(['geocolor', 'gremlin']);   // GREMLIN y GeoColor cada 10 min: no se apagan, ni se espacian, ni se recortan
+if (TRABAJOS_NO_ESENCIALES.some((t) => ESENCIALES.includes(t) || PRODUCTOS_PRE.includes(t))) throw new Error('precocido: un trabajo esencial en TRABAJOS_NO_ESENCIALES');
+export const mesDe = (ms) => new Date(ms).toISOString().slice(0, 7);
+export const finDeMes = (ms) => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); };
+const inicioDeMes = (ms) => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
+export const acotarMargen = (v) => acotar(v, MARGEN_OTROS_30D, 0, MARGEN_MAX);
+const entero = (n) => Number.isInteger(n) && n >= 0;
+/** el contador de un índice, validado, o null */
+export function contadorDe(o, ahoraMs) {
+  if (!o || typeof o !== 'object' || o.v !== 1 || !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(o.mes))) return null;
+  if (!entero(o.clase_a) || !entero(o.clase_b) || !Number.isFinite(o.desde) || o.desde > ahoraMs + HORA) return null;
+  if (mesDe(o.desde) !== o.mes) return null;
+  const rp = o.ritmo_previo_h == null ? null : Number.isFinite(o.ritmo_previo_h) && o.ritmo_previo_h >= 0 ? o.ritmo_previo_h : null;
+  return { mes: o.mes, clase_a: o.clase_a, clase_b: o.clase_b, desde: o.desde, ritmo_previo_h: rp, aviso_mes: o.aviso_mes === o.mes ? o.mes : null };
+}
+/** el punto de partida de la corrida: el MAYOR contador del mes entre los índices leídos; si sólo hay del mes anterior, su ritmo */
+export function contadorInicial(leidos, ahoraMs) {
+  const mes = mesDe(ahoraMs), validos = leidos.map((o) => contadorDe(o, ahoraMs)).filter(Boolean);
+  const del = validos.filter((c) => c.mes === mes).sort((a, b) => b.clase_a - a.clase_a)[0];
+  if (del) return del;
+  const ant = validos.filter((c) => c.mes === mesDe(inicioDeMes(ahoraMs) - 1)).sort((a, b) => b.clase_a - a.clase_a)[0];
+  const h = ant ? (finDeMes(ant.desde) - ant.desde) / HORA : 0;
+  return { mes, clase_a: 0, clase_b: 0, desde: ahoraMs, ritmo_previo_h: ant && h >= VENTANA_MIN_H ? ant.clase_a / h : (ant ? ant.ritmo_previo_h : null), aviso_mes: null };
+}
+/** la proyección al fin del mes UTC: precocido (acumulado + ritmo × horas que faltan) + el margen de los otros, prorrateado al mes */
+export function proyectar(c, ahoraMs, margen30d = MARGEN_OTROS_30D) {
+  const horas = Math.max(0, (ahoraMs - c.desde) / HORA), faltan = Math.max(0, (finDeMes(ahoraMs) - ahoraMs) / HORA);
+  const dias = (finDeMes(ahoraMs) - inicioDeMes(ahoraMs)) / (24 * HORA);
+  const ritmo = horas >= VENTANA_MIN_H ? c.clase_a / horas : c.ritmo_previo_h;
+  const otros = Math.round(margen30d * dias / 30);
+  if (ritmo == null) return { base: 'sin-datos', precocido: c.clase_a, otros, total: c.clase_a + otros, ritmo_h: null };
+  const precocido = Math.round(c.clase_a + ritmo * faltan);
+  return { base: horas >= VENTANA_MIN_H ? 'mes' : 'mes-anterior', precocido, otros, total: precocido + otros, ritmo_h: Math.round(ritmo * 10) / 10 };
+}
+/** el texto del mail de salud: sólo números (y qué se apagó) */
+export function textoAviso({ c, p, apagados, umbral = UMBRAL_CLASE_A, margen30d }) {
+  return [
+    `La proyección del mes ${c.mes} (UTC) de operaciones clase A de R2 pasa de ${umbral}: ${p.total}.`,
+    '',
+    `· Precocido (satchi-slider), contado por el colector: ${c.clase_a} hasta ahora; proyectado al fin de mes: ${p.precocido} (ritmo ${p.ritmo_h ?? '-'} por hora, base: ${p.base}).`,
+    `· Otros depósitos: un MARGEN FIJO de ${margen30d} por 30 días (${p.otros} este mes). NO es el total real de la cuenta: mirar el panel de Cloudflare.`,
+    `· Apagado hasta que baje: ${apagados.length ? apagados.join(', ') : 'nada (no hay trabajos no esenciales definidos)'}.`,
+    '· GREMLIN y GeoColor siguen cada 10 min: nada de esto los espacia ni los recorta.',
+    '',
+    'Un solo aviso por mes. hn-colectores · gremlin/precocido.mjs (r2 · T5).',
+  ].join('\n');
+}
 export const CACHE_TESELA = 'public, max-age=86400, immutable';
 export const CACHE_INDICE = 'public, max-age=30';
 const HORA = 3600000;
@@ -248,6 +312,7 @@ export async function correr({
   almacen, fetchFn = fetch, ahoraMs = Date.now(), llave, modo = 'real', tope = TOPE_DEFECTO, retencionH = RETENCION_DEF_H,
   productos = PRODUCTOS_PRE, retirados = PRODUCTOS_RETIRADOS, drenarRetirados = DRENAR_RETIRADOS, pausaMs = PAUSA_MS, esperar = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, zMax = Z_MAX,
   reloj = Date.now, presupuestoMs = PRESUPUESTO_MS, azar = Math.random,
+  margenOtros30d = MARGEN_OTROS_30D, umbral = UMBRAL_CLASE_A, noEsenciales = TRABAJOS_NO_ESENCIALES, avisar = null,
 }) {
   const vence = reloj() + presupuestoMs;
   const res = { estado: 'ok', pedidos: 0, nativas: 0, nativas_malas: 0, tiempos_slider: 0, pendientes: 0, guardados: 0, completos: 0, incompletos: 0,
@@ -255,6 +320,13 @@ export async function correr({
     reintentos: 0, escrituras_fallidas: 0, sin_publicar: 0, indices_fallidos: 0, transparentes: {} };
   if (llave !== 'si') { log('precocido: llave apagada (PRECOCIDO_ON no vale «si»): no hago nada'); return { ...res, estado: 'apagado' }; }
   if (!almacen) throw new Error('precocido: sin almacén (faltan las llaves del depósito público o PUBLICO_CARPETA)');
+  // [r2 · T5] cada operación al depósito, contada al intentarla (los reintentos también): PUT y LIST son clase A; GET, clase B; DELETE, gratis
+  const ops = { a: 0, b: 0 }, crudo = almacen;
+  almacen = { ...crudo,
+    leer: (...a) => { ops.b++; return crudo.leer(...a); },
+    escribir: (...a) => { ops.a++; return crudo.escribir(...a); },
+    ...(typeof crudo.listar === 'function' ? { listar: (...a) => { ops.a++; return crudo.listar(...a); } } : {}) };
+  if (noEsenciales.some((t) => ESENCIALES.includes(t) || productos.includes(t))) throw new Error('precocido: un trabajo esencial en noEsenciales');
   const maxPedidos = acotarTope(tope), ret = acotarRetencion(retencionH), zM = Math.max(Z_MIN, Math.min(6, Number(zMax) || Z_MAX));
   let fallasSeguidas = 0, cortar = null, cortarAlmacen = false, noBorrar = false;
   const reint = { esperar, log, reloj, vence, azar, cuenta: res };
@@ -284,7 +356,8 @@ export async function correr({
   };
 
   // 1) los tiempos de cada producto y su índice
-  const est = {};
+  const est = {}, contadores = [];
+  const leerIndiceJ = async (prod) => { const j = await leerJSON(almacen, claveIndice(prod)); if (j && typeof j === 'object') contadores.push(j.operaciones); return j; };
   let masNuevoMs = -Infinity;
   for (const prod of productos) {
     if (!PRODUCTOS[prod]) continue;
@@ -295,15 +368,36 @@ export async function correr({
     if (!tiempos || !tiempos.length) { res.productos_caidos++; log(`precocido: ${prod}: SLIDER no dio la lista de tiempos; sigo con los otros`); continue; }
     res.tiempos_slider += tiempos.length;
     masNuevoMs = Math.max(masNuevoMs, tiempoMs(tiempos.at(-1)));
-    est[prod] = { tiempos, ...indiceDe(await leerJSON(almacen, claveIndice(prod)), prod) };
+    est[prod] = { tiempos, ...indiceDe(await leerIndiceJ(prod), prod) };
   }
   // [r2 · T1] los retirados: sólo su índice (sin latest_times ni nativas), para drenarlo con la retención de siempre. Sin índice, o
   // con el índice ya vacío, no hay nada que hacer (ni una escritura).
   let retiradosLeidos = 0;
+  const leidosRet = [];
   for (const prod of drenarRetirados === true ? retirados : []) {   // sin el OK del maker, nada: ni se lee
     if (!PRODUCTOS[prod] || productos.includes(prod) || est[prod]) continue;
-    const j = await leerJSON(almacen, claveIndice(prod));
+    leidosRet.push([prod, await leerIndiceJ(prod)]);
+  }
+  // [r2 · T5] el contador y la proyección, con lo leído (antes de gastar nada en la corrida)
+  const C = contadorInicial(contadores, ahoraMs), margen = acotarMargen(margenOtros30d), PJ = proyectar(C, ahoraMs, margen);
+  const alarma = PJ.total > umbral, apagados = alarma ? [...noEsenciales] : [];
+  let avisoMes = C.aviso_mes, avisoSinGuardar = false, indiceEscrito = false;
+  res.clase_a_mes = C.clase_a; res.proyeccion_total = PJ.total; res.alarma = alarma; res.apagados = apagados;
+  /** el contador que va en el índice que se está por escribir (`extra` = ese mismo PUT) */
+  const contadorAhora = (extra) => ({ v: 1, mes: C.mes, clase_a: C.clase_a + ops.a + extra, clase_b: C.clase_b + ops.b, desde: C.desde,
+    ritmo_previo_h: C.ritmo_previo_h, actualizado: new Date(ahoraMs).toISOString(), aviso_mes: avisoMes,
+    alarma, proyeccion: { total: PJ.total, precocido: PJ.precocido, otros: PJ.otros, base: PJ.base, umbral }, apagados,
+    nota: 'Clase A que hace ESTE precocido (PUT con reintentos). La proyección suma un margen fijo para los otros depósitos: no es el total real de la cuenta.' });
+  /** el índice de un producto, con el contador al día (después de las teselas, como siempre) */
+  const escribirIndice = async (prod, e) => {
+    e.ind.operaciones = contadorAhora(1);
+    const ok = await escribirR(claveIndice(prod), JSON.stringify(e.ind), { tipo: 'application/json', cache: CACHE_INDICE });
+    if (ok) { indiceEscrito = true; avisoSinGuardar = false; }
+    return ok;
+  };
+  for (const [prod, j] of leidosRet) {
     if (j == null) continue;
+    if (apagados.includes('drenar-retirados')) continue;   // [r2 · T5] no esencial: con la alarma, queda para cuando baje
     const r = indiceDe(j, prod, true);
     if (!r.roto && !Object.keys(r.ind.tiempos).length && !r.ind.borrar.length) continue;   // ya drenado
     est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;
@@ -320,12 +414,22 @@ export async function correr({
   }
   cola.sort((a, b) => b.ms - a.ms || productos.indexOf(a.prod) - productos.indexOf(b.prod));
   res.pendientes = cola.length;
+  log(`precocido · clase A del mes ${C.mes} (este precocido): ${C.clase_a} · proyección: ${PJ.precocido} precocido + ${PJ.otros} margen de otros = ${PJ.total} (umbral ${umbral}; base ${PJ.base}) · alarma ${alarma ? 'SÍ' : 'no'}${apagados.length ? ' · apagado: ' + apagados.join(', ') : ''}`);
   if (modo === 'seco') {
     const nat = cola.reduce((a, q) => a + planTiempo(q.prod, q.t, Z_MIN, zM).nativas.size, 0);
     log(`precocido (SECO): ${Object.keys(est).length - retiradosLeidos} productos (${retiradosLeidos} retirados por drenar) · ${res.tiempos_slider} tiempos en SLIDER · ${cola.length} por hacer (${nat} nativas) · retención ${ret} h · z${Z_MIN}-${zM} · no bajo ni guardo nada`);
     return { ...res, estado: 'seco' };
   }
 
+  // [r2 · T5] el aviso: UNO por mes, y queda anotado sólo si el mail salió (si no, se reintenta en la próxima)
+  if (alarma && avisoMes !== C.mes) {
+    if (typeof avisar !== 'function') log('precocido · aviso: la proyección pasa del umbral, pero no hay correo configurado');
+    else {
+      try { await avisar({ asunto: `SATCHI · R2: la proyección de clase A de ${C.mes} pasa de ${umbral}`, cuerpo: textoAviso({ c: C, p: PJ, apagados, umbral, margen30d: margen }) });
+        avisoMes = C.mes; avisoSinGuardar = true; log('precocido · aviso: mail de salud mandado');
+      } catch (err) { log('precocido · aviso: el mail no salió (' + categoriaError(err) + ')'); }
+    }
+  }
   // 3) cada tiempo: sus nativas (si no entran en el tope, queda para la próxima), la reproyección y las teselas
   for (const { prod, t } of cola) {
     if (cortar || cortarAlmacen) break;
@@ -377,7 +481,7 @@ export async function correr({
     acumularMedicion(acum, diaDeT(t), med, 1);
     for (const dia of Object.keys(acum).sort().slice(0, -DIAS_MEDICION)) delete acum[dia];
     e.ind.actualizado = new Date(ahoraMs).toISOString();
-    if (!(await escribirR(claveIndice(prod), JSON.stringify(e.ind), { tipo: 'application/json', cache: CACHE_INDICE }))) {   // después de las teselas
+    if (!(await escribirIndice(prod, e))) {   // después de las teselas
       res.indices_fallidos++; noBorrar = true; continue;   // [reintento] el índice no quedó: en esta corrida no se borra nada
     }
     res.guardados++; if (estado === 'completo') res.completos++; else res.incompletos++;
@@ -411,10 +515,17 @@ export async function correr({
         viejos.forEach((t) => { delete e.ind.tiempos[t]; if (!e.ind.borrar.some((x) => x.t === t)) e.ind.borrar.push({ t, salio: ahoraMs }); });
         res.sacados += viejos.length; cambio = true;
       }
-      if (cambio && !(await escribirR(claveIndice(prod), JSON.stringify(e.ind), { tipo: 'application/json', cache: CACHE_INDICE }))) res.indices_fallidos++;
+      if (cambio && !(await escribirIndice(prod, e))) res.indices_fallidos++;
     }
     if (fallas) { res.estado = 'borrado-con-fallas'; log(`precocido · retención: ${fallas} borrados fallaron; quedan para la próxima`); }
   }
+  // [r2 · T5] el aviso salió pero ningún índice se escribió en la corrida: UN PUT para anotarlo (a lo sumo una vez por mes)
+  if (avisoSinGuardar && !indiceEscrito && !cortarAlmacen) {
+    const par = Object.entries(est).find(([, e]) => !e.roto && !e.retirado);
+    if (par && !(await escribirIndice(par[0], par[1]))) res.indices_fallidos++;
+  }
+  res.clase_a_corrida = ops.a; res.clase_b_corrida = ops.b; res.clase_a_mes = C.clase_a + ops.a;
+  log(`precocido · operaciones de la corrida: ${ops.a} clase A, ${ops.b} clase B · clase A del mes (este precocido): ${res.clase_a_mes}`);
   // [r2 · T3] la medición en el registro: SÓLO NÚMEROS. Por producto y zoom: transparentes con todas las nativas / teselas con todas,
   // y transparentes con falla / teselas con falla.
   for (const [prod, m] of Object.entries(res.transparentes)) {
