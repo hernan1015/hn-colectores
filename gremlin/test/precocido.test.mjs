@@ -581,14 +581,14 @@ test('[r2 · T3] un tiempo que se rehace no se cuenta dos veces en el acumulado 
   const k = Object.keys(P.medicionDe(muchos)); assert.equal(k.length, 14); assert.equal(k[0], '2026-12-07');
 });
 
-test('[r2 · T1] SIN el OK del maker (así viene) lo que quedó de band_02 NO SE TOCA: ni se lee su índice, ni se borra una tesela', async () => {
-  assert.equal(P.DRENAR_RETIRADOS, false);
+test('[r2 · T1] con las llaves APAGADAS lo que quedó de band_02 NO SE TOCA: ni se lee su índice, ni se borra una tesela', async () => {
+  const OFF = { drenarRetirados: false, borrarIndiceRetirados: false };   /* [24/12] las llaves ya vienen prendidas (OK del maker): el apagado se pasa explícito */
   const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir), toques = [];
   await correr({ almacen: base, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
   const antes = pngs(dir).filter((k) => k.startsWith('slider/band_02/')), indAntes = JSON.stringify(leerIndice(dir, 'band_02'));
   const alm = { ...base, leer: async (k) => { toques.push('leer ' + k); return base.leer(k); }, escribir: async (k, b, o) => { toques.push('escribir ' + k); return base.escribir(k, b, o); }, borrar: async (k) => { toques.push('borrar ' + k); return base.borrar(k); } };
   for (const [hhmm, ahora] of [['04:40', '05:05'], ['04:50', '05:15'], ['05:00', '05:25']])
-    await correr({ almacen: alm, fetchFn: nuevoSlider(hhmm).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T' + ahora + ':00Z') });
+    await correr({ almacen: alm, fetchFn: nuevoSlider(hhmm).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T' + ahora + ':00Z'), ...OFF });
   assert.equal(toques.filter((x) => x.includes('band_02')).length, 0);
   assert.deepEqual(pngs(dir).filter((k) => k.startsWith('slider/band_02/')), antes);
   assert.equal(JSON.stringify(leerIndice(dir, 'band_02')), indAntes);
@@ -766,14 +766,14 @@ const enHora = (hhmm) => Date.parse('2026-11-19T' + hhmm + ':00Z');
 const corrida = (alm, sl, ahora, o = {}) => correr({ almacen: alm, fetchFn: (typeof sl === 'string' ? nuevoSlider(sl) : sl).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: enHora(ahora), ...o });
 const AMBAS = { drenarRetirados: true, borrarIndiceRetirados: true };
 
-test('[r2 · índice retirado] las dos llaves vienen APAGADAS (las prende el coordinador con la confirmación del maker)', () => {
-  assert.equal(P.DRENAR_RETIRADOS, false);
-  assert.equal(P.BORRAR_INDICE_RETIRADOS, false);
+test('[r2 · índice retirado] las dos llaves PRENDIDAS: confirmación del maker en el chat de pc-nanci, 24/12/2026 (exactamente true)', () => {
+  assert.equal(P.DRENAR_RETIRADOS, true);
+  assert.equal(P.BORRAR_INDICE_RETIRADOS, true);
 });
 
 test('[r2 · índice retirado] la llave del índice SIN el drenado: un índice que todavía nombra teselas NO se borra ni se reescribe (nada huérfano)', async () => {
   const b = await conBand02Viejo(), antes = fs.readFileSync(path.join(b.dir, 'slider', 'band_02', 'indice.json'), 'utf8');
-  for (const [hhmm, ahora] of [['04:40', '05:05'], ['04:50', '05:15'], ['05:00', '05:25']]) await corrida(b.alm, hhmm, ahora, { borrarIndiceRetirados: true });
+  for (const [hhmm, ahora] of [['04:40', '05:05'], ['04:50', '05:15'], ['05:00', '05:25']]) await corrida(b.alm, hhmm, ahora, { drenarRetirados: false, borrarIndiceRetirados: true });
   assert.deepEqual(b.de('DELETE'), []); assert.deepEqual(b.de('PUT'), []);
   assert.equal(fs.readFileSync(path.join(b.dir, 'slider', 'band_02', 'indice.json'), 'utf8'), antes);
   assert.deepEqual(pngs(b.dir).filter((k) => k.startsWith('slider/band_02/')), b.teselas);
@@ -818,10 +818,10 @@ test('[r2 · índice retirado] EL DRENAJE COMPLETO hasta el índice final: tiemp
 
 test('[r2 · índice retirado] sin la llave del índice, el drenado deja el índice final vacío con `retirado: true` y no lo vuelve a escribir', async () => {
   const b = await conBand02Viejo(), logs = [];
-  await corrida(b.alm, '04:40', '05:05', { drenarRetirados: true });
-  await corrida(b.alm, '04:50', '05:15', { drenarRetirados: true });
+  await corrida(b.alm, '04:40', '05:05', { drenarRetirados: true, borrarIndiceRetirados: false });
+  await corrida(b.alm, '04:50', '05:15', { drenarRetirados: true, borrarIndiceRetirados: false });
   b.toques.length = 0;
-  await corrida(b.alm, '05:00', '05:25', { drenarRetirados: true, log: (l) => logs.push(String(l)) });
+  await corrida(b.alm, '05:00', '05:25', { drenarRetirados: true, borrarIndiceRetirados: false, log: (l) => logs.push(String(l)) });
   assert.deepEqual(b.de('DELETE'), []); assert.deepEqual(b.de('PUT'), []);
   const i = leerIndice(b.dir, 'band_02'); assert.equal(i.retirado, true); assert.deepEqual(i.tiempos, {}); assert.deepEqual(i.borrar, []);
   assert.ok(logs.includes('precocido · drenado band_02: terminado · quedan 0 tiempos (0 teselas)'));
