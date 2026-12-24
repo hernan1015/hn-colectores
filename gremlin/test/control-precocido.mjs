@@ -52,6 +52,7 @@ const MUTANTES = [
   // [r2 · T1] el visible fuera del precocido; lo que quedó se drena
   ['band_02 de vuelta en el precocido', F, "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);", "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'band_02', 'gremlin']);"],
   ['los retirados no se drenan', F, '    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;', '    retiradosLeidos++;'],
+  ['drena los retirados sin el OK del maker', F, 'export const DRENAR_RETIRADOS = false;', 'export const DRENAR_RETIRADOS = true;'],
   ['el retirado sin la marca en el índice', F, '...(retirado ? { retirado: true } : {}),', ''],
   // [r2 · T2] z5 sólo en la caja de la Argentina y sus bordes; el borrado, con la geometría entera
   ['z5 sin la caja', F, '      if ((!caja || enCaja(z, x, y)) && !validarTesela(prod, z, x, y)', '      if (!validarTesela(prod, z, x, y)'],
