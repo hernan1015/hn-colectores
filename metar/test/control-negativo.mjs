@@ -29,7 +29,7 @@ const MUTANTES = [
   ['no parte la lista al tope de 400', 'colector.mjs', 'if (j.length >= TOPE_API) {', 'if (false) {'],
   // idempotencia y faltantes
   ['reescribe lo que ya está en el índice', 'colector.mjs', "if (c.ind.obs[id] || vistos.has(id)) { res.repetidos++; continue; }", ''],
-  ['escribe sin soloSiNoExiste', 'colector.mjs', 'almacen.escribir(p.clave, JSON.stringify(p.sobre), { soloSiNoExiste: true })', 'almacen.escribir(p.clave, JSON.stringify(p.sobre), {})'],
+  ['el lote sin soloSiNoExiste (pisa otro lote)', 'colector.mjs', 'almacen.escribir(clave, buf, { soloSiNoExiste: true, tipo: TIPO_LOTE })', 'almacen.escribir(clave, buf, { tipo: TIPO_LOTE })'],
   ['la clave sin el sha del texto (un COR pisa al original)', 'colector.mjs', '-${tipo}-${sha8(crudo)}.json`', '-${tipo}.json`'],
   ['el día de la clave es el de la corrida', 'colector.mjs', 'const ki = claveIndiceDia(x.ms);', 'const ki = claveIndiceDia(ahoraMs);'],
   ['revisa la hora en curso', 'colector.mjs', 'h + HORA <= Math.min(hastaMs, ahoraMs - 10 * MIN) + 1', 'h <= ahoraMs'],
@@ -54,7 +54,6 @@ const MUTANTES = [
   ["317b: los índices recién al final","colector.mjs","      res.indices += await guardarIndices(almacen, indices, ahoraMs);\n      prog.tramos","      prog.tramos"],
   ["317b: sin presupuesto de tiempo","colector.mjs","if (reloj() - inicio >= presupuestoMs) {","if (false) {"],
   ["317b: sin log por tramo","colector.mjs","· ${res.guardados - antes} nuevos${t.truncado ? ' · TRUNCADO' : ''} · guardado`);","`);"],
-  ["317b: escrituras de a una","colector.mjs","export const ESCRITURAS_PARALELAS = 8;","export const ESCRITURAS_PARALELAS = 1;"],
   // [n3-317col-v2] la cobertura del ojo en la celda del aeropuerto y el 200 vacío
   ['validación: sin celda del aeropuerto igual es útil', 'validacion.mjs', "return !!s && s.motivo === 'despejado';", 'return true;'],
   ['validación: sin_pixel cuenta como dato', 'validacion.mjs', "return !!s && s.motivo === 'despejado';", 'return !!s;'],
@@ -64,6 +63,16 @@ const MUTANTES = [
   ['validación: un barrido parcial da pérdida', 'validacion.mjs', "m.utiles === 0 ? 'SIN DATO' : 'PÉRDIDA'", "m.barridos === 0 ? 'SIN DATO' : 'PÉRDIDA'"],
   ['relleno sin el piso de 30 días', 'colector.mjs', 'const piso = ahoraMs - DIAS_HISTORIA * 24 * HORA + HORA;', 'const piso = 0;'],
   ['relleno repide lo hecho', 'colector.mjs', "if (hechos[k] === 'hecho') continue;", ''],
+  // [r2-metar-lotes] un lote por corrida, el índice con clave + línea, y las dos formas al leer
+  ['r2-lotes: adopta un lote ajeno', 'colector.mjs', 'if (ya && Buffer.compare(Buffer.from(ya), buf) === 0)', 'if (ya)'],
+  ['r2-lotes: la línea corrida en uno', 'colector.mjs', 'clave, linea: k + 1 }', 'clave, linea: k }'],
+  ['r2-lotes: el índice sin la línea', 'colector.mjs', 'clave, linea: k + 1 }', 'clave }'],
+  ['r2-lotes: la línea sin su id', 'colector.mjs', 'const sobre = { v: 1, id, estacion', 'const sobre = { v: 1, estacion'],
+  ['r2-lotes: leerParte no verifica el id', 'colector.mjs', 'return s && s.id === id ? s : null;', 'return s;'],
+  ['r2-lotes: la forma vieja no se lee', 'colector.mjs', 'if (o.linea != null) {', 'if (true) {'],
+  ['r2-lotes: la forma vieja sin verificar', 'colector.mjs', "if (!s || typeof s.crudo !== 'string' || idParte(s.estacion, s.tipo, Date.parse(s.hora), s.crudo) !== id) return null;", 'if (!s) return null;'],
+  ['r2-lotes: el relleno sin el tramo en la clave', 'colector.mjs', "sufijoLote: 'r' + iso(fin).slice(0, 13).replace(/[-T]/g, '') });", "sufijoLote: '' });"],
+  ['r2-lotes: sin la clave alternativa (choque = rojo)', 'colector.mjs', "for (const clave of [base, base.replace(/\\.jsonl$/, `-${sha8(cuerpo)}.jsonl`)]) {", 'for (const clave of [base]) {'],
   // el público
   ['el público sin ventana de 24 h', 'colector.mjs', 'if (!(t >= desde && t <= ahoraMs + 5 * MIN)) continue;', ''],
   ['el público inventa «ultima» para todos', 'colector.mjs', 'ultima: ultima[id] || null', 'ultima: ultima[id] || new Date(ahoraMs).toISOString()'],

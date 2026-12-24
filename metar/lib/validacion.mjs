@@ -33,10 +33,12 @@ export function partesDe({ api = [], indices = [] } = {}) {
     out.set(`${x.est} ${x.ms} ${x.crudo}`, { estacion: x.est, ms: x.ms, crudo: x.crudo, granizo: g.alguno ? { observado: g.observado, reciente: g.reciente, en_rmk: g.en_rmk, tipos: g.tipos, grupos: g.grupos } : null });
   }
   for (const ind of indices) {
-    for (const o of Object.values((ind && ind.obs) || {})) {
+    // [r2-metar-lotes] la llave de los sin crudo es el id del índice (antes, la clave del parte suelto; con lotes la clave es la
+    // misma para todos los partes de una corrida). Lee las dos formas del índice igual: usa estacion, hora, nil, crudo y granizo.
+    for (const [id, o] of Object.entries((ind && ind.obs) || {})) {
       const ms = Date.parse(o.hora);
       if (!POR_ID[o.estacion] || !Number.isFinite(ms) || o.nil) continue;
-      const k = `${o.estacion} ${ms} ${o.crudo || o.clave}`;
+      const k = `${o.estacion} ${ms} ${o.crudo || id}`;
       if (![...out.values()].some((p) => p.estacion === o.estacion && p.ms === ms && (!o.crudo || p.crudo === o.crudo))) out.set(k, { estacion: o.estacion, ms, crudo: o.crudo || null, granizo: o.granizo || null });
     }
   }
