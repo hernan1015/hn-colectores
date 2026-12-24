@@ -11,6 +11,10 @@
 // cuenta que el relevo (lib/satelite-slider.copia.mjs, copia textual del de hn-agro) y se guarda en
 //     slider/{producto}/{tiempo}/{z}/{x}/{y}.png        (inmutable: un tiempo cerrado de SLIDER no cambia)
 //     slider/{producto}/indice.json                     (qué tiempos están, completos o no; lo lee el relevo de hn-agro)
+// [r2 · T2 · 24/12/2026] z5 SÓLO EN LA CAJA DE LA ARGENTINA Y SUS BORDES (pedido de local 2026-12-24_1133, OK del maker): z3 y z4
+// siguen para todo el recorte (Sudamérica); z5, sólo en CAJA_Z5 (la Argentina con Malvinas, más UNA tesela z5 de borde). Fuera de la
+// caja, z5 lo arma el relevo en vivo. El índice lo dice en `caja` (en teselas por zoom, el formato x0/x1/y0/y1 del relevo). El
+// borrado usa SIEMPRE la geometría entera (sin la caja), así también se van las z5 de afuera que escribió la versión anterior.
 // LA REGLA DE LA _v1829: un fallo parcial nunca es una imagen buena. Una tesela a la que le faltó una nativa NO SE ESCRIBE (la página y el
 // relevo, al no encontrarla, van a CIRA como hoy); el tiempo queda «incompleto» con la cantidad que falta, y se reintenta.
 // EL ORDEN DE LAS ESCRITURAS: primero las teselas, después el índice (el índice nunca nombra un tiempo cuyas teselas no estén). Al borrar,
@@ -114,23 +118,41 @@ const latMerc = (k, n) => Math.atan(Math.sinh(Math.PI * (1 - 2 * k / n))) * 180 
 const tx = (lon, z) => Math.floor((lon + 180) / 360 * 2 ** z);
 const ty = (lat, z) => { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z); };
 const memoTes = new Map(), memoNat = new Map();
-/** las teselas [x, y] de Leaflet del zoom z que el relevo sirve (validarTesela) y que tocan algo que ve el GOES-19 */
-export function teselasDe(prod, z) {
-  const k = prod + '/' + z; if (memoTes.has(k)) return memoTes.get(k);
+// ---------- [r2 · T2] la caja de z5: la Argentina y sus bordes ----------
+/** Los extremos de la Argentina CON MALVINAS (sin la Antártida ni las Georgias y Sandwich del Sur), en grados.
+ *  FUENTE: Georef Argentina (IGN), provincias, el archivo de hn-agro tools/datos/georef-provincias-2026-10-07.geojson (bajado el
+ *  07/10/2026). Se tomaron todos los vértices de las 24 provincias salvo los de Tierra del Fuego al sur de −56,5° (Antártida) o al este
+ *  de −50° (Georgias y Sandwich). Oeste: Santa Cruz (−73,566589); este: Misiones (−53,637383); sur: Tierra del Fuego e Isla de los
+ *  Estados (−55,063507); norte: Jujuy (−21,780857). Malvinas (−61,46 a −57,69; −52,92 a −51,00) queda adentro. Medido el 24/12/2026. */
+export const ARGENTINA = Object.freeze({ oeste: -73.566589, este: -53.637383, sur: -55.063507, norte: -21.780857 });
+export const Z_CAJA = 5;                 // desde este zoom, sólo la caja (z3 y z4: todo el recorte)
+export const BORDE_TESELAS_Z5 = 1;       // el borde: UNA tesela z5 (11,25° de longitud) alrededor de la Argentina
+/** la caja en teselas del zoom z (z ≥ Z_CAJA): la de z5 (las que tocan los extremos de la Argentina ± el borde), escalada a z */
+export function cajaZ(z) {
+  const x0 = tx(ARGENTINA.oeste, Z_CAJA) - BORDE_TESELAS_Z5, x1 = tx(ARGENTINA.este, Z_CAJA) + BORDE_TESELAS_Z5;
+  const y0 = ty(ARGENTINA.norte, Z_CAJA) - BORDE_TESELAS_Z5, y1 = ty(ARGENTINA.sur, Z_CAJA) + BORDE_TESELAS_Z5;
+  const f = 2 ** (z - Z_CAJA);
+  return { x0: x0 * f, x1: (x1 + 1) * f - 1, y0: y0 * f, y1: (y1 + 1) * f - 1 };
+}
+export const enCaja = (z, x, y) => { if (z < Z_CAJA) return true; const c = cajaZ(z); return x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1; };
+/** las teselas [x, y] de Leaflet del zoom z que el relevo sirve (validarTesela) y que tocan algo que ve el GOES-19; con `caja` (lo que
+ *  se precocina), desde z5 sólo las de la caja de la Argentina; sin `caja` (lo que se borra), todas, como antes de la r2. */
+export function teselasDe(prod, z, { caja = true } = {}) {
+  const k = prod + '/' + z + (caja ? '' : '/todo'); if (memoTes.has(k)) return memoTes.get(k);
   const out = [];
   for (let x = tx(RECORTE.oeste, z); x <= tx(RECORTE.este - 1e-9, z); x++)
     for (let y = ty(RECORTE.norte, z); y <= ty(RECORTE.sur, z); y++)
-      if (!validarTesela(prod, z, x, y) && nativasDe(prod, z, x, y).lista.length) out.push([x, y]);
+      if ((!caja || enCaja(z, x, y)) && !validarTesela(prod, z, x, y) && nativasDe(prod, z, x, y).lista.length) out.push([x, y]);
   memoTes.set(k, out); return out;
 }
 export function nativasTesela(prod, z, x, y) {
   const k = prod + '/' + z + '/' + x + '/' + y; if (memoNat.has(k)) return memoNat.get(k);
   const r = nativasDe(prod, z, x, y); memoNat.set(k, r); return r;
 }
-/** todas las claves de las teselas de un tiempo (para borrar sin listar) */
+/** todas las claves de las teselas de un tiempo (para borrar sin listar): la geometría ENTERA, sin la caja de z5 [r2 · T2] */
 export function clavesTiempo(prod, t, zMin = Z_MIN, zMax = Z_MAX) {
   const out = [];
-  for (let z = zMin; z <= zMax; z++) for (const [x, y] of teselasDe(prod, z)) out.push(claveTesela(prod, t, z, x, y));
+  for (let z = zMin; z <= zMax; z++) for (const [x, y] of teselasDe(prod, z, { caja: false })) out.push(claveTesela(prod, t, z, x, y));
   return out;
 }
 /** el plan de un tiempo: las teselas (con su zs y sus nativas, o «noche» entera) y el conjunto de nativas a pedir */
@@ -147,6 +169,8 @@ export function planTiempo(prod, t, zMin = Z_MIN, zMax = Z_MAX) {
 
 const cabecera = (prod, retirado = false) => ({
   v: 1, producto: prod, ...(retirado ? { retirado: true } : {}), titulo: PRODUCTOS[prod].titulo, z_min: Z_MIN, z_max: Z_MAX, tesela_px: TESELA, recorte: { ...RECORTE },
+  caja: { desde_z: Z_CAJA, [Z_CAJA]: cajaZ(Z_CAJA), argentina: { ...ARGENTINA }, borde_teselas_z5: BORDE_TESELAS_Z5,
+    nota: 'Desde z5, sólo las teselas de esta caja (x0..x1, y0..y1); fuera de ella, el relevo en vivo.' },
   ruta: `${RAIZ}/${prod}/{tiempo}/{z}/{x}/{y}.png`,
   cita: prod === 'gremlin' ? CITA_GREMLIN + ' · ' + CITA : CITA,
   nota: 'Teselas de Leaflet reproyectadas desde CIRA/RAMMB SLIDER con la misma cuenta que el relevo de SATCHI. Una tesela que falta no es «despejado»: es sin dato.',

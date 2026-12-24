@@ -53,6 +53,13 @@ const MUTANTES = [
   ['band_02 de vuelta en el precocido', F, "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);", "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'band_02', 'gremlin']);"],
   ['los retirados no se drenan', F, '    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;', '    retiradosLeidos++;'],
   ['el retirado sin la marca en el índice', F, '...(retirado ? { retirado: true } : {}),', ''],
+  // [r2 · T2] z5 sólo en la caja de la Argentina y sus bordes; el borrado, con la geometría entera
+  ['z5 sin la caja', F, '      if ((!caja || enCaja(z, x, y)) && !validarTesela(prod, z, x, y)', '      if (!validarTesela(prod, z, x, y)'],
+  ['el borrado sólo con la caja', F, 'for (const [x, y] of teselasDe(prod, z, { caja: false })) out.push(claveTesela(prod, t, z, x, y));', 'for (const [x, y] of teselasDe(prod, z)) out.push(claveTesela(prod, t, z, x, y));'],
+  ['la caja sin el borde', F, 'export const BORDE_TESELAS_Z5 = 1;', 'export const BORDE_TESELAS_Z5 = 0;'],
+  ['la caja sin Misiones', F, 'este: -53.637383,', 'este: -57,'],
+  ['la caja también en z4', F, 'if (z < Z_CAJA) return true;', 'if (z < Z_CAJA - 1) return true;'],
+  ['el índice sin la caja', F, '[Z_CAJA]: cajaZ(Z_CAJA), ', ''],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];
 function correrCon(nombre, archivo, viejo, nuevo) {

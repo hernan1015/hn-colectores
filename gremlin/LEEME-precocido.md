@@ -2,12 +2,20 @@
 
 **Para qué:** que la película satelital de SATCHI (GeoColor y GREMLIN β) arranque en 1-2 s. Hoy cada tesela sale del relevo `satelite-slider` de hn-agro, que reproyecta desde SLIDER de a una nativa por vez. El primero que entra espera uno o dos minutos.
 
-**Qué hace:** cada 10 min, por producto, pide `latest_times.json` y, para los tiempos nuevos, las nativas de SLIDER que hacen falta. Con eso reproyecta **todas las teselas de Leaflet de z3 a z5 del recorte del relevo** (−100° a −20°, 13° N a −60°): 106 por tiempo y producto. Usa la misma cuenta que el relevo: `lib/satelite-slider.copia.mjs` es una copia textual de hn-agro `netlify/functions/lib/satelite-slider.mjs`, y un test controla su sha256.
+**Qué hace:** cada 10 min, por producto, pide `latest_times.json` y, para los tiempos nuevos, las nativas de SLIDER que hacen falta. Con eso reproyecta las teselas de Leaflet **de z3 y z4 de todo el recorte del relevo** (−100° a −20°, 13° N a −60°) y **las de z5 sólo en la caja de la Argentina y sus bordes**: 9 + 25 + 35 = **69 por tiempo y producto** (antes, 106 con las 72 z5 de todo el recorte). Usa la misma cuenta que el relevo: `lib/satelite-slider.copia.mjs` es una copia textual de hn-agro `netlify/functions/lib/satelite-slider.mjs`, y un test controla su sha256.
 
 **El Visible (band_02) ya no se precocina** (r2 · T1, 24/12/2026, pedido de local con el OK del maker, para bajar las operaciones clase A de R2). De noche no muestra nada y a z3-z5 de día se ve como GeoColor. Está en `PRODUCTOS_RETIRADOS`:
 - no se le pide nada a SLIDER ni se escribe ninguna tesela nueva (`slider/band_02/{tiempo}/{z}/{x}/{y}.png` deja de existir para los tiempos nuevos);
 - lo que ya había se **drena** con la retención diferida de siempre: en ~6 h (más los 5 min de espera) sus tiempos pasan a `borrar` y sus teselas se borran;
 - su índice `slider/band_02/indice.json` queda con `retirado: true`, `tiempos: {}` y `borrar: []`, y ya no se reescribe. El relevo lo lee como «sin tiempos completos» y va a CIRA en vivo.
+
+**z5 sólo en la caja de la Argentina** (r2 · T2, 24/12/2026, mismo pedido):
+- `ARGENTINA`: los extremos de la Argentina **con Malvinas**, sin la Antártida ni las Georgias y Sandwich del Sur. Salen de Georef Argentina (IGN), provincias (hn-agro `tools/datos/georef-provincias-2026-10-07.geojson`): oeste −73,566589 (Santa Cruz), este −53,637383 (Misiones), sur −55,063507 (cabo San Pío, Tierra del Fuego), norte −21,780857 (Jujuy). Malvinas (−61,46 a −57,69; −52,92 a −51,00) queda adentro.
+- `BORDE_TESELAS_Z5 = 1`: una tesela z5 (11,25° de longitud) de borde alrededor. La caja queda en las teselas z5 x 8 a 12 e y 16 a 22, o sea de −90° a −33,75° y de 0° a −61,6° (el recorte la corta en −60° y −20°). Son 35 teselas z5.
+- Sin el borde serían 15 teselas z5 (x 9 a 11, y 17 a 21); con la caja aproximada del pedido (O −76, E −50, S −56, N −20), 18. Con el contorno real más un anillo de una tesela (en vez de una caja), 30.
+- z3 y z4 siguen para todo el recorte. Fuera de la caja, z5 lo arma el relevo en vivo.
+- El índice lo dice en `caja`: `{ desde_z: 5, "5": { x0: 8, x1: 12, y0: 16, y1: 22 }, argentina, borde_teselas_z5 }` (el formato x0/x1/y0/y1 del relevo).
+- **El borrado usa siempre la geometría entera** (las 106), así también se van las z5 de afuera de la caja que escribió la versión anterior. Un DELETE de una clave que no está es gratis.
 
 **Cita:** «GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER». En GREMLIN, «GREMLIN (CIRA) · …». Va en cada índice.
 
@@ -15,7 +23,7 @@
 
 ```
 slider/{producto}/{tiempo}/{z}/{x}/{y}.png    una tesela de 256 × 256 (RGBA), Cache-Control: public, max-age=86400, immutable
-slider/{producto}/indice.json                 { v, producto, z_min, z_max, recorte, ruta, cita, tiempos: { t: { estado, n, faltan, intentos } }, borrar }
+slider/{producto}/indice.json                 { v, producto, z_min, z_max, recorte, caja, ruta, cita, tiempos: { t: { estado, n, faltan, intentos } }, borrar }
 ```
 
 ## Las reglas
@@ -53,7 +61,7 @@ PRECOCIDO_ON=si MODO=seco PUBLICO_CARPETA=/una/carpeta node gremlin/precocido.mj
 
 ```
 cd gremlin
-node --test test/precocido.test.mjs     # 33 tests, sin red
+node --test test/precocido.test.mjs     # 36 tests, sin red
 node test/control-precocido.mjs         # control negativo contado (mutantes), en una carpeta temporal fuera del repo
 ```
 
