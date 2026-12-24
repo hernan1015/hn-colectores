@@ -10,6 +10,11 @@
 #   PARSEO_R2_ACCESS_KEY_ID, PARSEO_R2_SECRET_ACCESS_KEY      NUEVOS: un token de R2 de SÓLO LECTURA
 #   SIPAN_PG_URL                                              (ya existe) el rol colector_estaciones, por el pooler
 # El registro de Actions es PÚBLICO: el job imprime sólo cantidades y categorías (parsear.mjs · soloCantidades).
+# [r2 · 24/12] Tampoco corre cuando la cadena terminó CANCELADA. Casi siempre es un cron que quedó pendiente detrás de la
+# cadena viva (concurrency) y GitHub lo canceló: no hizo ninguna ronda, y el parseo sólo gastaba LIST de R2 (clase A) y
+# minutos. Si se cancela una cadena VIVA (a mano o por el timeout), sus rondas ya se parsearon adentro (parsear 2 después
+# de cada una) y el barrido de 8 h de la cadena siguiente, que arranca en el acto, las vuelve a cubrir. Las que terminan
+# bien o con error se siguen parseando como antes.
 name: parseo-estaciones
 on:
   workflow_run:
@@ -37,7 +42,8 @@ jobs:
       ${{ (github.event_name == 'workflow_dispatch' && inputs.modo == 'seco') ||
           (vars.ESTACIONES_PARSEO_ON == 'si' &&
            (github.event_name == 'workflow_dispatch' ||
-            (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.event != 'pull_request'))) }}
+            (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'cancelled' &&
+             github.event.workflow_run.event != 'pull_request'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
