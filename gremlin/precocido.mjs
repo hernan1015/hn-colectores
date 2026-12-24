@@ -1,4 +1,4 @@
-// HN AGRO · [r77] las teselas de SATCHI ya reproyectadas (GeoColor, visible, GREMLIN) en el depósito PÚBLICO. Ver gremlin/LEEME-precocido.md.
+// HN AGRO · [r77] las teselas de SATCHI ya reproyectadas (GeoColor y GREMLIN; el visible salió en la r2 · T1) en el depósito PÚBLICO. Ver gremlin/LEEME-precocido.md.
 // Variables: PRECOCIDO_ON (sólo «si» hace algo), MODO (real | seco), TOPE (pedidos a SLIDER por corrida, 20 a 400; 120 por defecto),
 // RETENCION_H (horas que se guardan, 1 a 24; 6 por defecto), PRECOCIDO_DEPOSITO (el depósito público; «satchi-slider» por defecto),
 // R2_OPERA_CUENTA · R2_OPERA_ACCESS_KEY_ID · R2_OPERA_SECRET_ACCESS_KEY (las del depósito público de SATCHI; nunca se imprimen)

@@ -1,8 +1,13 @@
 # precocido · las teselas de SATCHI ya reproyectadas, en R2 (r77)
 
-**Para qué:** que la película satelital de SATCHI (GeoColor, Visible y GREMLIN β) arranque en 1-2 s. Hoy cada tesela sale del relevo `satelite-slider` de hn-agro, que reproyecta desde SLIDER de a una nativa por vez. El primero que entra espera uno o dos minutos.
+**Para qué:** que la película satelital de SATCHI (GeoColor y GREMLIN β) arranque en 1-2 s. Hoy cada tesela sale del relevo `satelite-slider` de hn-agro, que reproyecta desde SLIDER de a una nativa por vez. El primero que entra espera uno o dos minutos.
 
 **Qué hace:** cada 10 min, por producto, pide `latest_times.json` y, para los tiempos nuevos, las nativas de SLIDER que hacen falta. Con eso reproyecta **todas las teselas de Leaflet de z3 a z5 del recorte del relevo** (−100° a −20°, 13° N a −60°): 106 por tiempo y producto. Usa la misma cuenta que el relevo: `lib/satelite-slider.copia.mjs` es una copia textual de hn-agro `netlify/functions/lib/satelite-slider.mjs`, y un test controla su sha256.
+
+**El Visible (band_02) ya no se precocina** (r2 · T1, 24/12/2026, pedido de local con el OK del maker, para bajar las operaciones clase A de R2). De noche no muestra nada y a z3-z5 de día se ve como GeoColor. Está en `PRODUCTOS_RETIRADOS`:
+- no se le pide nada a SLIDER ni se escribe ninguna tesela nueva (`slider/band_02/{tiempo}/{z}/{x}/{y}.png` deja de existir para los tiempos nuevos);
+- lo que ya había se **drena** con la retención diferida de siempre: en ~6 h (más los 5 min de espera) sus tiempos pasan a `borrar` y sus teselas se borran;
+- su índice `slider/band_02/indice.json` queda con `retirado: true`, `tiempos: {}` y `borrar: []`, y ya no se reescribe. El relevo lo lee como «sin tiempos completos» y va a CIRA en vivo.
 
 **Cita:** «GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER». En GREMLIN, «GREMLIN (CIRA) · …». Va en cada índice.
 
@@ -18,7 +23,7 @@ slider/{producto}/indice.json                 { v, producto, z_min, z_max, recor
 - **Un fallo parcial nunca es una imagen buena** (la regla de la _v1829). Si a un píxel le faltó su nativa, esa tesela **no se escribe**. El tiempo queda `incompleto`, con la cantidad que falta, y se reintenta hasta 4 corridas. La página y el relevo, al no encontrarla, van a CIRA como hoy.
 - **El orden:** primero las teselas y después el índice. Al borrar, al revés: primero el índice y después las teselas.
 - **Del más nuevo al más viejo**, intercalando productos: la película arranca por el último cuadro.
-- **El visible de noche:** la tesela entera sin sol se escribe transparente, sin pedir nativas.
+- **Un producto diurno de noche** (era el caso del visible, hoy retirado): la tesela entera sin sol se escribe transparente, sin pedir nativas.
 - **Retención:** `RETENCION_H`, 6 h por defecto (de 1 a 24), medida contra SLIDER, es decir, contra el tiempo más nuevo de `latest_times`, no contra el reloj. Si el reloj y SLIDER difieren en más de 1 h, no se borra nada.
 - **El borrado es diferido** (revisión de Codex n3-r77-colector):
   - Un tiempo vencido sale del índice y pasa a `borrar` como `{ t, salio }`.
@@ -48,7 +53,7 @@ PRECOCIDO_ON=si MODO=seco PUBLICO_CARPETA=/una/carpeta node gremlin/precocido.mj
 
 ```
 cd gremlin
-node --test test/precocido.test.mjs     # 31 tests, sin red
+node --test test/precocido.test.mjs     # 33 tests, sin red
 node test/control-precocido.mjs         # control negativo contado (mutantes), en una carpeta temporal fuera del repo
 ```
 

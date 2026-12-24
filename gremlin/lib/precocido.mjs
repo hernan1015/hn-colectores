@@ -1,5 +1,9 @@
-// HN AGRO · [r77 · 18/11/2026] LAS TESELAS DE SATCHI YA REPROYECTADAS («PRECOCIDAS»): GeoColor, visible (banda 2) y GREMLIN de
-// CIRA/RAMMB SLIDER, en el depósito PÚBLICO de SATCHI, para que la película satelital arranque en 1-2 s. Ver gremlin/LEEME-precocido.md.
+// HN AGRO · [r77 · 18/11/2026] LAS TESELAS DE SATCHI YA REPROYECTADAS («PRECOCIDAS»): GeoColor y GREMLIN de CIRA/RAMMB SLIDER,
+// en el depósito PÚBLICO de SATCHI, para que la película satelital arranque en 1-2 s. Ver gremlin/LEEME-precocido.md.
+// [r2 · T1 · 24/12/2026] EL VISIBLE (band_02) SALE DEL PRECOCIDO (pedido de local 2026-12-24_1133, con el OK del maker: bajar las
+// operaciones clase A de R2). De noche no muestra nada y a z3-z5 de día se ve como GeoColor. Queda en PRODUCTOS_RETIRADOS: no se le
+// pide nada a SLIDER ni se escribe ninguna tesela nueva; sólo se DRENA lo que ya había (su índice pasa por la retención diferida de
+// siempre hasta quedar vacío, con `retirado: true`). Drenado, no se le escribe nada más.
 //
 // Una corrida, por cada producto: 1 pedido a latest_times.json; después, los tiempos que faltan dentro de la retención, DEL MÁS NUEVO
 // AL MÁS VIEJO (la película arranca por el último), intercalando los productos. Para cada tiempo se piden las nativas de SLIDER que
@@ -37,7 +41,9 @@ import {
 export const BASE = 'https://slider.cira.colostate.edu/';
 export const UA = UA_RELEVO;                         // 'hn-colector/1.0', el mismo del relevo y de gremlin
 export const RAIZ = 'slider';
-export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'band_02', 'gremlin']);
+export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);
+/** [r2 · T1] los que ya no se precocinan: sólo se drena lo que quedó (retención diferida, sin pedidos a SLIDER ni teselas nuevas) */
+export const PRODUCTOS_RETIRADOS = Object.freeze(['band_02']);
 export const Z_MIN = 3, Z_MAX = 5;                   // la vista continente: hasta el zoom 6 del mapa la página pide z5 como máximo
 export const RETENCION_DEF_H = 6, RETENCION_MIN_H = 1, RETENCION_MAX_H = 24;
 export const TOPE_DEFECTO = 120, TOPE_MIN = 20, TOPE_MAX = 400;   // pedidos a SLIDER por corrida (los latest_times incluidos)
@@ -139,8 +145,8 @@ export function planTiempo(prod, t, zMin = Z_MIN, zMax = Z_MAX) {
   return { teselas, nativas };
 }
 
-const cabecera = (prod) => ({
-  v: 1, producto: prod, titulo: PRODUCTOS[prod].titulo, z_min: Z_MIN, z_max: Z_MAX, tesela_px: TESELA, recorte: { ...RECORTE },
+const cabecera = (prod, retirado = false) => ({
+  v: 1, producto: prod, ...(retirado ? { retirado: true } : {}), titulo: PRODUCTOS[prod].titulo, z_min: Z_MIN, z_max: Z_MAX, tesela_px: TESELA, recorte: { ...RECORTE },
   ruta: `${RAIZ}/${prod}/{tiempo}/{z}/{x}/{y}.png`,
   cita: prod === 'gremlin' ? CITA_GREMLIN + ' · ' + CITA : CITA,
   nota: 'Teselas de Leaflet reproyectadas desde CIRA/RAMMB SLIDER con la misma cuenta que el relevo de SATCHI. Una tesela que falta no es «despejado»: es sin dato.',
@@ -152,8 +158,8 @@ const leerJSON = async (almacen, clave) => {
 const RE_T = /^20\d{12}$/;
 /** [Codex · 1 y 2] el índice leído, VALIDADO: tiempos con forma, `borrar` = [{ t, salio }] con forma, y los dos disjuntos. Si no valida,
  *  se arma uno nuevo y `roto` = true: con un índice roto no se borra nada. */
-export function indiceDe(j, prod) {
-  const nuevo = { ind: { ...cabecera(prod), tiempos: {}, borrar: [] }, roto: j != null };
+export function indiceDe(j, prod, retirado = false) {
+  const nuevo = { ind: { ...cabecera(prod, retirado), tiempos: {}, borrar: [] }, roto: j != null };
   if (!j || j.v !== 1 || j.producto !== prod || !j.tiempos || typeof j.tiempos !== 'object' || Array.isArray(j.tiempos)) return nuevo;
   const borrar = j.borrar === undefined ? [] : j.borrar;
   if (!Array.isArray(borrar)) return nuevo;
@@ -164,7 +170,7 @@ export function indiceDe(j, prod) {
     if (vistos.has(b.t) || Object.prototype.hasOwnProperty.call(j.tiempos, b.t)) return nuevo;   // disjuntos, sin repetidos
     vistos.add(b.t);
   }
-  return { ind: { ...cabecera(prod), tiempos: { ...j.tiempos }, borrar: borrar.map((b) => ({ t: String(b.t), salio: b.salio })) }, roto: false };
+  return { ind: { ...cabecera(prod, retirado), tiempos: { ...j.tiempos }, borrar: borrar.map((b) => ({ t: String(b.t), salio: b.salio })) }, roto: false };
 }
 async function enParalelo(lista, n, fn) {
   const out = new Array(lista.length); let i = 0;
@@ -180,7 +186,7 @@ async function enParalelo(lista, n, fn) {
  */
 export async function correr({
   almacen, fetchFn = fetch, ahoraMs = Date.now(), llave, modo = 'real', tope = TOPE_DEFECTO, retencionH = RETENCION_DEF_H,
-  productos = PRODUCTOS_PRE, pausaMs = PAUSA_MS, esperar = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, zMax = Z_MAX,
+  productos = PRODUCTOS_PRE, retirados = PRODUCTOS_RETIRADOS, pausaMs = PAUSA_MS, esperar = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, zMax = Z_MAX,
   reloj = Date.now, presupuestoMs = PRESUPUESTO_MS, azar = Math.random,
 }) {
   const vence = reloj() + presupuestoMs;
@@ -231,6 +237,17 @@ export async function correr({
     masNuevoMs = Math.max(masNuevoMs, tiempoMs(tiempos.at(-1)));
     est[prod] = { tiempos, ...indiceDe(await leerJSON(almacen, claveIndice(prod)), prod) };
   }
+  // [r2 · T1] los retirados: sólo su índice (sin latest_times ni nativas), para drenarlo con la retención de siempre. Sin índice, o
+  // con el índice ya vacío, no hay nada que hacer (ni una escritura).
+  let retiradosLeidos = 0;
+  for (const prod of retirados) {
+    if (!PRODUCTOS[prod] || productos.includes(prod) || est[prod]) continue;
+    const j = await leerJSON(almacen, claveIndice(prod));
+    if (j == null) continue;
+    const r = indiceDe(j, prod, true);
+    if (!r.roto && !Object.keys(r.ind.tiempos).length && !r.ind.borrar.length) continue;   // ya drenado
+    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;
+  }
   // 2) qué falta: dentro de la retención, sin completar y sin agotar los intentos; del más nuevo al más viejo, intercalando productos
   // [Codex · 2] la retención se mide contra SLIDER (el más nuevo de latest_times); el reloj sólo sirve si coincide (± 1 h)
   const refOk = Number.isFinite(masNuevoMs) && Math.abs(ahoraMs - masNuevoMs) <= DESFASE_MAX_MS;
@@ -245,7 +262,7 @@ export async function correr({
   res.pendientes = cola.length;
   if (modo === 'seco') {
     const nat = cola.reduce((a, q) => a + planTiempo(q.prod, q.t, Z_MIN, zM).nativas.size, 0);
-    log(`precocido (SECO): ${Object.keys(est).length} productos · ${res.tiempos_slider} tiempos en SLIDER · ${cola.length} por hacer (${nat} nativas) · retención ${ret} h · z${Z_MIN}-${zM} · no bajo ni guardo nada`);
+    log(`precocido (SECO): ${Object.keys(est).length - retiradosLeidos} productos (${retiradosLeidos} retirados por drenar) · ${res.tiempos_slider} tiempos en SLIDER · ${cola.length} por hacer (${nat} nativas) · retención ${ret} h · z${Z_MIN}-${zM} · no bajo ni guardo nada`);
     return { ...res, estado: 'seco' };
   }
 

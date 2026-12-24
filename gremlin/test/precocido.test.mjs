@@ -431,3 +431,41 @@ test('[reintento] el registro: «reintento:almacen http 500 (n/4)» o «reintent
     assert.equal(lineas.at(-1), 'precocido: falló (error:almacen tope-de-fallas)');
   }
 });
+
+/* [r2 · T1 · 24/12] EL VISIBLE (band_02) SALE DEL PRECOCIDO: ni pedidos a SLIDER ni teselas nuevas; lo que quedó se drena y listo */
+test('[r2 · T1] band_02 fuera: los productos son GeoColor y GREMLIN; una corrida con los de siempre no pide ni escribe nada de band_02', async () => {
+  assert.deepEqual([...P.PRODUCTOS_PRE], ['geocolor', 'gremlin']);
+  assert.deepEqual([...P.PRODUCTOS_RETIRADOS], ['band_02']);
+  const dir = carpetaTemporal(), s = sliderFalso({ tiempos: T.slice(-1) }), escritas = [];
+  const base = ALM.almacenCarpeta(dir), alm = { ...base, escribir: async (k, b, o) => { escritas.push(k); return base.escribir(k, b, o); } };
+  const r = await correr({ almacen: alm, fetchFn: s.fetchFn, productos: P.PRODUCTOS_PRE });
+  assert.equal(r.completos, 2);
+  assert.equal(s.pedidos.filter((p) => p.url.includes('band_02')).length, 0, 'ni latest_times ni nativas de band_02');
+  assert.equal(escritas.filter((k) => k.includes('band_02')).length, 0, 'ninguna clave de band_02');
+  assert.ok(escritas.some((k) => k.startsWith('slider/geocolor/')) && escritas.some((k) => k.startsWith('slider/gremlin/')));
+});
+
+test('[r2 · T1] lo que quedó de band_02 se DRENA con la retención diferida (sin pedirle nada a SLIDER) y después no se escribe más', async () => {
+  const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir), escritas = [];
+  const alm = { ...base, escribir: async (k, b, o) => { escritas.push(k); return base.escribir(k, b, o); } };
+  // el estado de antes: un tiempo de band_02 precocido (como lo dejaba la versión vieja)
+  await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+  const viejas = pngs(dir).filter((k) => k.startsWith('slider/band_02/')).length;
+  assert.ok(viejas > 0);
+  // 05:05: vence (6 h contra SLIDER, que va por las 04:40): sale del índice de band_02, que queda «retirado»; no se borra todavía
+  const s1 = nuevoSlider('04:40');
+  const r1 = await correr({ almacen: alm, fetchFn: s1.fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
+  assert.equal(s1.pedidos.filter((p) => p.url.includes('band_02')).length, 0);
+  const i1 = leerIndice(dir, 'band_02');
+  assert.equal(i1.retirado, true); assert.deepEqual(i1.tiempos, {}); assert.deepEqual(i1.borrar.map((x) => x.t), [T.at(-1)]);
+  assert.equal(r1.borrados, 0);
+  // 05:15: se borran sus teselas
+  const r2 = await correr({ almacen: alm, fetchFn: nuevoSlider('04:50').fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
+  assert.ok(r2.borrados >= viejas);
+  assert.equal(pngs(dir).filter((k) => k.startsWith('slider/band_02/')).length, 0, 'ninguna tesela de band_02');
+  assert.deepEqual(leerIndice(dir, 'band_02').borrar, []);
+  // 05:25 en adelante: drenado, ni una escritura más de band_02
+  escritas.length = 0;
+  await correr({ almacen: alm, fetchFn: nuevoSlider('05:00').fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T05:25:00Z') });
+  assert.equal(escritas.filter((k) => k.includes('band_02')).length, 0);
+});

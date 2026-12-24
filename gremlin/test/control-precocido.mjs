@@ -49,6 +49,10 @@ const MUTANTES = [
   ['borra aunque falle el índice', F, 'if (noBorrar || cortarAlmacen) {', 'if (false) {'],
   ['sin tope de escrituras fallidas', F, 'if (res.escrituras_fallidas >= TOPE_ESCRITURAS_FALLIDAS) cortarAlmacen = true;', ''],
   ['el log del reintento con el mensaje', F, "log(`precocido: reintento:${categoriaError(e).replace(/^error:/, '')} (${i + 2}/${total})`);", 'log(`precocido: reintento:${e.message} (${i + 2}/${total})`);'],
+  // [r2 · T1] el visible fuera del precocido; lo que quedó se drena
+  ['band_02 de vuelta en el precocido', F, "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);", "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'band_02', 'gremlin']);"],
+  ['los retirados no se drenan', F, '    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;', '    retiradosLeidos++;'],
+  ['el retirado sin la marca en el índice', F, '...(retirado ? { retirado: true } : {}),', ''],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];
 function correrCon(nombre, archivo, viejo, nuevo) {
@@ -70,9 +74,12 @@ const base = correrCon('sin romper', null);
 if (base.codigo !== 0) { console.log(`la copia SIN romper falla (${base.fallan} tests): el control no vale`); process.exit(2); }
 console.log('copia sin romper: pasa entera');
 let detectados = 0;
-for (const [nombre, archivo, viejo, nuevo] of MUTANTES) {
+// MUTANTES_FILTRO=<expresión> corre sólo los mutantes cuyo nombre la cumple (para controlar una tanda nueva sin correr los ~40)
+const FILTRO = process.env.MUTANTES_FILTRO ? new RegExp(process.env.MUTANTES_FILTRO) : null;
+const ELEGIDOS = FILTRO ? MUTANTES.filter(([n]) => FILTRO.test(n)) : MUTANTES;
+for (const [nombre, archivo, viejo, nuevo] of ELEGIDOS) {
   const r = correrCon(nombre, archivo, viejo, nuevo); const ok = r.codigo !== 0; if (ok) detectados++;
   console.log(`${ok ? 'detectado ' : 'NO DETECTADO'} · ${nombre} · tests que fallan: ${r.fallan}`);
 }
-console.log(`\n${detectados} de ${MUTANTES.length} mutantes detectados`);
-process.exit(detectados === MUTANTES.length ? 0 : 1);
+console.log(`\n${detectados} de ${ELEGIDOS.length} mutantes detectados${FILTRO ? ' (filtro: ' + FILTRO.source + ')' : ''}`);
+process.exit(detectados === ELEGIDOS.length ? 0 : 1);
