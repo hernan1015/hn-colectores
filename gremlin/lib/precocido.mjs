@@ -332,7 +332,8 @@ export async function correr({
   const reint = { esperar, log, reloj, vence, azar, cuenta: res };
   /** un PUT con reintentos: true si quedó; false si un 5xx/red siguió hasta el final (un 4xx, o lo que no es del almacén, sube y corta) */
   const escribirR = async (k, b, o) => {
-    try { await conReintento(() => almacen.escribir(k, b, o), reint); return true; } catch (e) {
+    // [r2 · T5 · Codex v1] `b` puede ser una función: el cuerpo se arma en CADA intento (el índice lleva el contador con ese intento)
+    try { await conReintento(() => almacen.escribir(k, typeof b === 'function' ? b() : b, o), reint); return true; } catch (e) {
       if (!reintentable(e)) throw e;
       res.escrituras_fallidas++;
       if (res.escrituras_fallidas >= TOPE_ESCRITURAS_FALLIDAS) cortarAlmacen = true;
@@ -357,7 +358,8 @@ export async function correr({
 
   // 1) los tiempos de cada producto y su índice
   const est = {}, contadores = [];
-  const leerIndiceJ = async (prod) => { const j = await leerJSON(almacen, claveIndice(prod)); if (j && typeof j === 'object') contadores.push(j.operaciones); return j; };
+  const leidosJ = new Set();
+  const leerIndiceJ = async (prod) => { leidosJ.add(prod); const j = await leerJSON(almacen, claveIndice(prod)); if (j && typeof j === 'object') contadores.push(j.operaciones); return j; };
   let masNuevoMs = -Infinity;
   for (const prod of productos) {
     if (!PRODUCTOS[prod]) continue;
@@ -378,6 +380,8 @@ export async function correr({
     if (!PRODUCTOS[prod] || productos.includes(prod) || est[prod]) continue;
     leidosRet.push([prod, await leerIndiceJ(prod)]);
   }
+  // [r2 · T5 · Codex v1] el contador de un producto que SLIDER no listó (o que quedó afuera por un corte) también cuenta: puede ser el mayor
+  for (const prod of productos) if (PRODUCTOS[prod] && !leidosJ.has(prod)) await leerIndiceJ(prod);
   // [r2 · T5] el contador y la proyección, con lo leído (antes de gastar nada en la corrida)
   const C = contadorInicial(contadores, ahoraMs), margen = acotarMargen(margenOtros30d), PJ = proyectar(C, ahoraMs, margen);
   const alarma = PJ.total > umbral, apagados = alarma ? [...noEsenciales] : [];
@@ -390,8 +394,8 @@ export async function correr({
     nota: 'Clase A que hace ESTE precocido (PUT con reintentos). La proyección suma un margen fijo para los otros depósitos: no es el total real de la cuenta.' });
   /** el índice de un producto, con el contador al día (después de las teselas, como siempre) */
   const escribirIndice = async (prod, e) => {
-    e.ind.operaciones = contadorAhora(1);
-    const ok = await escribirR(claveIndice(prod), JSON.stringify(e.ind), { tipo: 'application/json', cache: CACHE_INDICE });
+    // [Codex v1] el cuerpo se arma en cada intento: si el primero falla, el reintento lleva el contador con los dos
+    const ok = await escribirR(claveIndice(prod), () => { e.ind.operaciones = contadorAhora(1); return JSON.stringify(e.ind); }, { tipo: 'application/json', cache: CACHE_INDICE });
     if (ok) { indiceEscrito = true; avisoSinGuardar = false; }
     return ok;
   };

@@ -721,3 +721,27 @@ test('[r2 · T5] principal: sin SMTP en el entorno, el aviso no sale y el regist
   for (const s of ['SATCHI_SMTP_HOST', 'SATCHI_SMTP_PORT', 'SATCHI_SMTP_USER', 'SATCHI_SMTP_PASS', 'SATCHI_SMTP_FROM', 'SATCHI_VIGIA_DESTINO']) assert.match(y, new RegExp('secrets\\.' + s));
   assert.match(y, /vigia\/lib/); assert.match(y, /PRECOCIDO_MARGEN_OTROS_30D/);
 });
+
+/* [r2 · T5 · Codex n3-r2-contador-mes v1] los dos números que se perdían */
+test('[r2 · T5] si SLIDER no lista el producto que tenía el contador MAYOR, igual se lee su índice y no se pierde nada', async () => {
+  const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir);
+  await correr({ almacen: base, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: P.PRODUCTOS_PRE });
+  // gremlin con 1000, geocolor con 900 (del mismo mes)
+  for (const [p, n] of [['gremlin', 1000], ['geocolor', 900]]) {
+    const ind = leerIndice(dir, p); ind.operaciones = { ...ind.operaciones, clase_a: n };
+    fs.writeFileSync(path.join(dir, 'slider', p, 'indice.json'), JSON.stringify(ind));
+  }
+  const { c, alm } = contarPut(base), s = sliderFalso({ tiempos: T.slice(-2) });
+  const sinGremlin = async (url, o) => (url.includes('/gremlin/latest_times') ? new Response('no', { status: 500 }) : s.fetchFn(url, o));
+  const r = await correr({ almacen: alm, fetchFn: sinGremlin, productos: P.PRODUCTOS_PRE, ahoraMs: AHORA + 600e3 });
+  assert.equal(r.productos_caidos, 1); assert.ok(c.put > 0);
+  assert.equal(mayor(dir).clase_a, 1000 + c.put, 'el mayor (el de GREMLIN) más los PUT de la corrida');
+});
+
+test('[r2 · T5] el índice que se reintenta lleva el contador con TODOS sus intentos', async () => {
+  const f = r2Falso((m, k, n) => (m === 'PUT' && k.endsWith('indice.json') && n === 1 ? 500 : null));
+  const r = await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  const puts = f.pedidos.filter((p) => p.startsWith('PUT')).length;
+  assert.equal(r.reintentos, 1); assert.equal(puts, porTiempo + 2);
+  assert.equal(f.indice().operaciones.clase_a, puts, 'el índice que quedó cuenta su intento fallido y el bueno');
+});

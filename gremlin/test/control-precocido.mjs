@@ -80,6 +80,8 @@ const MUTANTES = [
   ['contador: sin el margen de otros', F, 'const otros = Math.round(margen30d * dias / 30);', 'const otros = 0;'],
   ['contador: el umbral en 1 M', F, 'export const UMBRAL_CLASE_A = 850000;', 'export const UMBRAL_CLASE_A = 1000000;'],
   ['contador: el aviso que salió sin anotar', F, 'if (avisoSinGuardar && !indiceEscrito && !cortarAlmacen) {', 'if (false) {'],
+  ['contador: no lee el índice del producto que SLIDER no listó', F, '  for (const prod of productos) if (PRODUCTOS[prod] && !leidosJ.has(prod)) await leerIndiceJ(prod);', ''],
+  ['contador: el cuerpo del índice armado una sola vez', F, '() => { e.ind.operaciones = contadorAhora(1); return JSON.stringify(e.ind); }', '(e.ind.operaciones = contadorAhora(1), JSON.stringify(e.ind))'],
   ['contador: el registro con el mensaje del mail', F, "log('precocido · aviso: el mail no salió (' + categoriaError(err) + ')')", "log('precocido · aviso: el mail no salió (' + err.message + ')')"],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];
