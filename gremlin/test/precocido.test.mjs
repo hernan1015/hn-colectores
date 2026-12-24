@@ -887,3 +887,24 @@ test('[r2 · índice retirado] el DELETE del índice con R2 en 500: se reintenta
     assert.equal(r.indices_borrados, 1);
   }
 });
+
+test('[r2 · índice retirado · Codex v1] si falla el PUT del índice después de borrar las teselas, el conteo dice lo que nombra el índice QUE QUEDÓ', async () => {
+  let fallar = false;
+  const f = r2Falso((m, k) => (fallar && m === 'PUT' && k === 'slider/band_02/indice.json' ? 500 : null));
+  await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+  await corrida(f.almacen, '04:40', '05:05', AMBAS);                      // el tiempo pasa a `borrar`
+  fallar = true;
+  const logs = [];
+  let resumen = null;
+  await assert.rejects(corrida(f.almacen, '04:50', '05:15', { ...AMBAS, log: (l) => logs.push(String(l)) }), (e) => { resumen = e.resumen; return true; });
+  const porT = P.clavesTiempo('band_02', T.at(-1)).length;
+  assert.deepEqual(resumen.drenado.band_02, { borradas: porT, quedan_tiempos: 1, quedan_teselas: porT });
+  assert.ok(logs.includes(`precocido · drenado band_02: ${porT} teselas borradas en la corrida · quedan 1 tiempos (${porT} teselas)`), logs.join('\n'));
+  // la próxima, con R2 sano: vuelve a borrar (DELETE gratis), escribe el índice vacío y recién ahí quedan 0
+  fallar = false;
+  const r = await corrida(f.almacen, '05:00', '05:25', AMBAS);
+  assert.deepEqual(r.drenado.band_02, { borradas: porT, quedan_tiempos: 0, quedan_teselas: 0 });
+  assert.equal(r.indices_borrados, 0);
+  const r2 = await corrida(f.almacen, '05:10', '05:35', AMBAS);
+  assert.equal(r2.indices_borrados, 1);
+});

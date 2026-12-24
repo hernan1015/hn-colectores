@@ -288,6 +288,7 @@ const leerJSON = async (almacen, clave) => {
   try { return JSON.parse(b.toString('utf8')); } catch { return null; }
 };
 const RE_T = /^20\d{12}$/;
+const nombraIndice = (ind) => [...Object.keys(ind.tiempos), ...ind.borrar.map((x) => x.t)];   // [r2 · índice retirado] lo que el índice nombra
 /** [Codex · 1 y 2] el índice leído, VALIDADO: tiempos con forma, `borrar` = [{ t, salio }] con forma, y los dos disjuntos. Si no valida,
  *  se arma uno nuevo y `roto` = true: con un índice roto no se borra nada. */
 export function indiceDe(j, prod, retirado = false) {
@@ -421,7 +422,8 @@ export async function correr({
     }
     if (drenarRetirados !== true) continue;                 // [r2 · índice retirado] sin el drenado, un índice con tiempos no se toca
     if (apagados.includes('drenar-retirados')) continue;   // [r2 · T5] no esencial: con la alarma, queda para cuando baje
-    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;
+    // [r2 · índice retirado · Codex v1] `guardado`: lo que nombra el índice QUE QUEDÓ en R2 (el conteo no puede usar lo que sólo cambió en memoria)
+    est[prod] = { tiempos: [], retirado: true, ...r, guardado: nombraIndice(r.ind) }; retiradosLeidos++;
   }
   // 2) qué falta: dentro de la retención, sin completar y sin agotar los intentos; del más nuevo al más viejo, intercalando productos
   // [Codex · 2] la retención se mide contra SLIDER (el más nuevo de latest_times); el reloj sólo sirve si coincide (± 1 h)
@@ -539,7 +541,7 @@ export async function correr({
         viejos.forEach((t) => { delete e.ind.tiempos[t]; if (!e.ind.borrar.some((x) => x.t === t)) e.ind.borrar.push({ t, salio: ahoraMs }); });
         res.sacados += viejos.length; cambio = true;
       }
-      if (cambio && !(await escribirIndice(prod, e))) res.indices_fallidos++;
+      if (cambio) { if (await escribirIndice(prod, e)) { if (e.retirado) e.guardado = nombraIndice(e.ind); } else res.indices_fallidos++; }
     }
     if (fallas) { res.estado = 'borrado-con-fallas'; log(`precocido · retención: ${fallas} borrados fallaron; quedan para la próxima`); }
   }
@@ -548,7 +550,7 @@ export async function correr({
   res.drenado = {};
   for (const [prod, e] of Object.entries(est)) {
     if (!e.retirado) continue;
-    const quedan = [...Object.keys(e.ind.tiempos), ...e.ind.borrar.map((x) => x.t)];
+    const quedan = e.guardado;   // [Codex v1] si el PUT del índice falló, el que quedó todavía nombra lo que se borró
     const teselas = quedan.reduce((a, t) => a + clavesTiempo(prod, t, Z_MIN, Math.max(zM, Number(e.ind.z_max) || Z_MAX)).length, 0);
     res.drenado[prod] = { borradas: drenadas[prod] || 0, quedan_tiempos: quedan.length, quedan_teselas: teselas };
     log(`precocido · drenado ${prod}: ${drenadas[prod] || 0} teselas borradas en la corrida · quedan ${quedan.length} tiempos (${teselas} teselas)`);
