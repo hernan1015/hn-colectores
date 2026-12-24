@@ -49,6 +49,40 @@ const MUTANTES = [
   ['borra aunque falle el índice', F, 'if (noBorrar || cortarAlmacen) {', 'if (false) {'],
   ['sin tope de escrituras fallidas', F, 'if (res.escrituras_fallidas >= TOPE_ESCRITURAS_FALLIDAS) cortarAlmacen = true;', ''],
   ['el log del reintento con el mensaje', F, "log(`precocido: reintento:${categoriaError(e).replace(/^error:/, '')} (${i + 2}/${total})`);", 'log(`precocido: reintento:${e.message} (${i + 2}/${total})`);'],
+  // [r2 · T1] el visible fuera del precocido; lo que quedó se drena
+  ['band_02 de vuelta en el precocido', F, "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);", "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'band_02', 'gremlin']);"],
+  ['los retirados no se drenan', F, '    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;', '    retiradosLeidos++;'],
+  ['drena los retirados sin el OK del maker', F, 'export const DRENAR_RETIRADOS = false;', 'export const DRENAR_RETIRADOS = true;'],
+  ['el retirado sin la marca en el índice', F, '...(retirado ? { retirado: true } : {}),', ''],
+  // [r2 · T2] z5 sólo en la caja de la Argentina y sus bordes; el borrado, con la geometría entera
+  ['z5 sin la caja', F, '      if ((!caja || enCaja(z, x, y)) && !validarTesela(prod, z, x, y)', '      if (!validarTesela(prod, z, x, y)'],
+  ['el borrado sólo con la caja', F, 'for (const [x, y] of teselasDe(prod, z, { caja: false })) out.push(claveTesela(prod, t, z, x, y));', 'for (const [x, y] of teselasDe(prod, z)) out.push(claveTesela(prod, t, z, x, y));'],
+  ['la caja sin el borde', F, 'export const BORDE_TESELAS_Z5 = 1;', 'export const BORDE_TESELAS_Z5 = 0;'],
+  ['la caja sin Misiones', F, 'este: -53.637383,', 'este: -57,'],
+  ['la caja también en z4', F, 'if (z < Z_CAJA) return true;', 'if (z < Z_CAJA - 1) return true;'],
+  ['el índice sin z_caja', F, '  z_caja: { [Z_CAJA]: cajaZ(Z_CAJA) },', ''],
+  ['el índice sin la caja', F, '[Z_CAJA]: cajaZ(Z_CAJA), ', ''],
+  // [r2 · T3] sólo medir las transparentes (se escriben igual), «ok» aparte de «con falla», sin contar dos veces
+  ['transparente: la falla contada como ok', F, 'const ok = rp.faltan === 0 && s.nat.every((k) => imgs.has(k)), vacia', 'const ok = true, vacia'],
+  ['transparente: deja de escribirlas', F, 'if (vacia) v[ok ? 2 : 3]++;\n      }', 'if (vacia) v[ok ? 2 : 3]++;\n        if (vacia) continue;\n      }'],
+  ['transparente: el alfa mal mirado', F, 'for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 0) return false;', 'for (let i = 0; i < rgba.length; i += 4) if (rgba[i] !== 0) return false;'],
+  ['transparente: no descuenta al rehacer', F, 'if (previo && previo.tr) acumularMedicion(acum, diaDeT(t), previo.tr, -1);', ''],
+  ['transparente: la medición fuera del índice', F, ', tr: med };', ' };'],
+  ['transparente: el acumulado sin recorte de días', F, '  for (const dia of Object.keys(out).sort().slice(0, -DIAS_MEDICION)) delete out[dia];', ''],
+  // [r2 · T5] el contador del mes: cada PUT intentado, leído del índice anterior; aviso uno por mes; GREMLIN y GeoColor intactos
+  ['contador: no cuenta los PUT', F, 'escribir: (...a) => { ops.a++; return crudo.escribir(...a); },', 'escribir: (...a) => crudo.escribir(...a),'],
+  ['contador: sin el PUT del propio índice', F, 'e.ind.operaciones = contadorAhora(1);', 'e.ind.operaciones = contadorAhora(0);'],
+  ['contador: arranca de cero cada corrida', F, 'const C = contadorInicial(contadores, ahoraMs)', 'const C = contadorInicial([], ahoraMs)'],
+  ['contador: toma el menor del mes', F, 'const del = validos.filter((c) => c.mes === mes).sort((a, b) => b.clase_a - a.clase_a)[0];', 'const del = validos.filter((c) => c.mes === mes).sort((a, b) => a.clase_a - b.clase_a)[0];'],
+  ['contador: un mail por corrida', F, 'if (alarma && avisoMes !== C.mes) {', 'if (alarma) {'],
+  ['contador: anota el aviso aunque falle', F, "} catch (err) { log('precocido · aviso: el mail no salió ('", "} catch (err) { avisoMes = C.mes; log('precocido · aviso: el mail no salió ('"],
+  ['contador: la alarma recorta GREMLIN', F, '    cola.push({ prod, t, ms });', "    if (!(alarma && prod === 'gremlin')) cola.push({ prod, t, ms });"],
+  ['contador: sin el margen de otros', F, 'const otros = Math.round(margen30d * dias / 30);', 'const otros = 0;'],
+  ['contador: el umbral en 1 M', F, 'export const UMBRAL_CLASE_A = 850000;', 'export const UMBRAL_CLASE_A = 1000000;'],
+  ['contador: el aviso que salió sin anotar', F, 'if (avisoSinGuardar && !indiceEscrito && !cortarAlmacen) {', 'if (false) {'],
+  ['contador: no lee el índice del producto que SLIDER no listó', F, '  for (const prod of productos) if (PRODUCTOS[prod] && !leidosJ.has(prod)) await leerIndiceJ(prod);', ''],
+  ['contador: el cuerpo del índice armado una sola vez', F, '() => { e.ind.operaciones = contadorAhora(1); return JSON.stringify(e.ind); }', '(e.ind.operaciones = contadorAhora(1), JSON.stringify(e.ind))'],
+  ['contador: el registro con el mensaje del mail', F, "log('precocido · aviso: el mail no salió (' + categoriaError(err) + ')')", "log('precocido · aviso: el mail no salió (' + err.message + ')')"],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];
 function correrCon(nombre, archivo, viejo, nuevo) {
@@ -70,9 +104,12 @@ const base = correrCon('sin romper', null);
 if (base.codigo !== 0) { console.log(`la copia SIN romper falla (${base.fallan} tests): el control no vale`); process.exit(2); }
 console.log('copia sin romper: pasa entera');
 let detectados = 0;
-for (const [nombre, archivo, viejo, nuevo] of MUTANTES) {
+// MUTANTES_FILTRO=<expresión> corre sólo los mutantes cuyo nombre la cumple (para controlar una tanda nueva sin correr los ~40)
+const FILTRO = process.env.MUTANTES_FILTRO ? new RegExp(process.env.MUTANTES_FILTRO) : null;
+const ELEGIDOS = FILTRO ? MUTANTES.filter(([n]) => FILTRO.test(n)) : MUTANTES;
+for (const [nombre, archivo, viejo, nuevo] of ELEGIDOS) {
   const r = correrCon(nombre, archivo, viejo, nuevo); const ok = r.codigo !== 0; if (ok) detectados++;
   console.log(`${ok ? 'detectado ' : 'NO DETECTADO'} · ${nombre} · tests que fallan: ${r.fallan}`);
 }
-console.log(`\n${detectados} de ${MUTANTES.length} mutantes detectados`);
-process.exit(detectados === MUTANTES.length ? 0 : 1);
+console.log(`\n${detectados} de ${ELEGIDOS.length} mutantes detectados${FILTRO ? ' (filtro: ' + FILTRO.source + ')' : ''}`);
+process.exit(detectados === ELEGIDOS.length ? 0 : 1);

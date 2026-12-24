@@ -21,15 +21,22 @@ const correr = (o) => P.correr({ ahoraMs: AHORA, llave: 'si', pausaMs: 0, espera
 const pngs = (dir) => { const out = []; const r = (d) => { if (!fs.existsSync(d)) return; for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) r(p); else if (p.endsWith('.png')) out.push(path.relative(dir, p).split(path.sep).join('/')); } }; r(dir); return out.sort(); };
 const leerIndice = (dir, prod) => JSON.parse(fs.readFileSync(path.join(dir, 'slider', prod, 'indice.json'), 'utf8'));
 const porTiempo = P.teselasDe('gremlin', 3).length + P.teselasDe('gremlin', 4).length + P.teselasDe('gremlin', 5).length;
+// [r2 · T2] lo que se BORRA es la geometría entera (106: también las z5 de afuera de la caja que escribió la versión anterior)
+const porTiempoEntero = [3, 4, 5].reduce((a, z) => a + P.teselasDe('gremlin', z, { caja: false }).length, 0);
+// [r2 · T2] las nativas de GREMLIN por tiempo: zs 0 (1), zs 1 (4) y zs 2 (las de la caja de z5)
+const natPorTiempo = P.planTiempo('gremlin', T.at(-1)).nativas.size;
+// [r2 · T3] la medición de un tiempo con las nativas opacas del SLIDER falso: ninguna transparente
+const TR_OPACO = { 3: [9, 0, 0, 0], 4: [25, 0, 0, 0], 5: [35, 0, 0, 0] };
 
 test('la copia de la lib del relevo es textual (sha256 de hn-agro netlify/functions/lib/satelite-slider.mjs @ af3412df)', () => {
   const b = fs.readFileSync(new URL('satelite-slider.copia.mjs', LIB));
   assert.equal(crypto.createHash('sha256').update(b).digest('hex'), '8ee5d250cbe1652289d259aafa9d69cd78b6895649cf42396600c8cdf98ca593');
 });
 
-test('la geometría: z3-z5 del recorte entero, 106 teselas por tiempo y producto (9 + 25 + 72)', () => {
-  assert.deepEqual([3, 4, 5].map((z) => P.teselasDe('geocolor', z).length), [9, 25, 72]);
-  assert.equal(porTiempo, 106);
+test('la geometría [r2 · T2]: z3 y z4 del recorte entero, z5 sólo en la caja de la Argentina: 69 teselas por tiempo y producto (9 + 25 + 35)', () => {
+  assert.deepEqual([3, 4, 5].map((z) => P.teselasDe('geocolor', z).length), [9, 25, 35]);
+  assert.deepEqual([3, 4, 5].map((z) => P.teselasDe('geocolor', z, { caja: false }).length), [9, 25, 72]);
+  assert.equal(porTiempo, 69); assert.equal(porTiempoEntero, 106); assert.equal(natPorTiempo, 1 + 4 + 6);
   assert.equal(P.Z_MIN, 3); assert.equal(P.Z_MAX, 5);
   assert.equal(P.claveTesela('geocolor', '20261118223021', 5, 10, 18), 'slider/geocolor/20261118223021/5/10/18.png');
   assert.equal(P.claveIndice('band_02'), 'slider/band_02/indice.json');
@@ -70,11 +77,11 @@ test('real: las teselas en slider/{producto}/{tiempo}/{z}/{x}/{y}.png, PNG váli
   const ind = leerIndice(dir, 'gremlin');
   assert.equal(ind.v, 1); assert.equal(ind.z_min, 3); assert.equal(ind.z_max, 5); assert.equal(ind.ruta, 'slider/gremlin/{tiempo}/{z}/{x}/{y}.png');
   assert.equal(ind.cita, 'GREMLIN (CIRA) · GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER');
-  assert.deepEqual(ind.tiempos[t], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5] });
+  assert.deepEqual(ind.tiempos[t], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5], tr: TR_OPACO });
   // UA en todos, y sólo las nativas que hacen falta (zs 0, 1 y 2)
   assert.ok(delColector.every((p) => p.ua === 'hn-colector/1.0'));
   const nat = delColector.filter((p) => p.url.endsWith('.png'));
-  assert.equal(nat.length, 1 + 4 + 9);
+  assert.equal(nat.length, natPorTiempo);
   assert.ok(nat.every((p) => /\/0[012]\/\d{3}_\d{3}\.png$/.test(p.url)));
 });
 
@@ -98,8 +105,9 @@ test('idempotente: la segunda corrida no pide nativas ni escribe', async () => {
 
 test('del más nuevo al más viejo, intercalando productos, y el tope de pedidos', async () => {
   const dir = carpetaTemporal(), s = sliderFalso({ tiempos: T });
-  const r = await correr({ almacen: ALM.almacenCarpeta(dir), fetchFn: s.fetchFn, productos: ['gremlin', 'geocolor'], tope: 2 + 14 * 2 + 5 });
-  assert.ok(r.pedidos <= 2 + 14 * 2 + 5);
+  const tope = 2 + natPorTiempo * 2 + 5;   // entran los dos más nuevos (uno por producto), no un tercero
+  const r = await correr({ almacen: ALM.almacenCarpeta(dir), fetchFn: s.fetchFn, productos: ['gremlin', 'geocolor'], tope });
+  assert.ok(r.pedidos <= tope);
   assert.equal(r.guardados, 2);
   assert.ok(leerIndice(dir, 'gremlin').tiempos[T.at(-1)]); assert.ok(leerIndice(dir, 'geocolor').tiempos[T.at(-1)]);
   assert.equal(Object.keys(leerIndice(dir, 'gremlin').tiempos).length, 1);
@@ -136,7 +144,7 @@ test('los intentos tienen tope (4) y fuera de la retención no se pide nada', as
   /* la retención se mide contra SLIDER: con el más nuevo a las 22:30, lo de 8 h antes queda afuera */
   const viejo = sliderFalso({ tiempos: [...tiemposHasta(AHORA - 8 * 3600e3, 3), T.at(-1)] });
   const r = await correr({ almacen: ALM.almacenCarpeta(carpetaTemporal()), fetchFn: viejo.fetchFn });
-  assert.equal(r.pendientes, 1); assert.equal(viejo.teselasPedidas().length, 14);
+  assert.equal(r.pendientes, 1); assert.equal(viejo.teselasPedidas().length, natPorTiempo);
 });
 
 test('un 429 corta la corrida', async () => {
@@ -167,7 +175,7 @@ test('la retención DIFERIDA: sale del índice en una corrida, se borra recién 
   assert.equal(r2.borrados, 0);
   // la corrida siguiente (10 min): ahora sí, todo
   const r3 = await correr({ almacen: alm, fetchFn: nuevoSlider('04:50').fetchFn, retencionH: 6, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
-  assert.equal(r3.borrados, 2 * porTiempo);
+  assert.equal(r3.borrados, 2 * porTiempoEntero);   // [r2 · T2] se borra la geometría entera (un DELETE de una clave que no está es gratis)
   assert.equal(pngs(dir).filter((k) => k.includes(T.at(-1)) || k.includes(T.at(-2))).length, 0);
   assert.deepEqual(leerIndice(dir, 'gremlin').borrar, []);
 });
@@ -248,7 +256,7 @@ test('el visible de noche: tesela transparente sin pedir nativas para ella', asy
   const dir = carpetaTemporal(), noche = ['20261119033000'];   // 00:30 ART: noche en casi todo el recorte
   const s = sliderFalso({ tiempos: noche });
   const r = await correr({ almacen: ALM.almacenCarpeta(dir), fetchFn: s.fetchFn, productos: ['band_02'], ahoraMs: Date.parse('2026-11-19T03:50:00Z') });
-  assert.ok(r.teselas_noche > 50, 'casi todas de noche: ' + r.teselas_noche); assert.ok(s.teselasPedidas().length < 1 + 4 + 9); assert.equal(r.completos, 1);
+  assert.ok(r.teselas_noche > 50, 'casi todas de noche: ' + r.teselas_noche); assert.ok(s.teselasPedidas().length < natPorTiempo); assert.equal(r.completos, 1);
   assert.equal(pngs(dir).length, porTiempo);
   const img = SS.decodificarPng(fs.readFileSync(path.join(dir, 'slider/band_02', noche[0], '5/10/18.png')));
   assert.ok(img.rgba.every((v, i) => i % 4 !== 3 || v === 0));
@@ -325,7 +333,7 @@ test('[reintento] un 500 intermitente de R2 se reintenta y el tiempo queda compl
   assert.equal(r.completos, 1); assert.equal(r.escrituras_fallidas, 0); assert.equal(r.sin_publicar, 0);
   assert.ok(r.reintentos > 0); assert.equal(f.teselas().length, porTiempo);
   assert.equal(f.intentos('PUT', 'slider/gremlin/indice.json'), 3);
-  assert.deepEqual(f.indice().tiempos[T.at(-1)], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5] });
+  assert.deepEqual(f.indice().tiempos[T.at(-1)], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5], tr: TR_OPACO });
   assert.ok(lineas.some((l) => l === 'precocido: reintento:almacen http 500 (2/4)'));
   assert.ok(lineas.at(-1).includes(r.reintentos + ' reintentos · 0 escrituras fallidas'));
 });
@@ -365,7 +373,7 @@ test('[reintento] 500 persistentes en UNA tesela: el tiempo NO se publica (ni ga
   // la próxima corrida, con R2 sano, lo rehace como primer intento
   romper = false;
   const r2 = await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-2) }).fetchFn });
-  assert.equal(r2.completos, 1); assert.deepEqual(f.indice().tiempos[T.at(-1)], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5] });
+  assert.equal(r2.completos, 1); assert.deepEqual(f.indice().tiempos[T.at(-1)], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5], tr: TR_OPACO });
 });
 
 test('[reintento] con 20 escrituras fallidas en la corrida se corta (error:almacen tope-de-fallas) y no se empieza otro tiempo', async () => {
@@ -374,7 +382,7 @@ test('[reintento] con 20 escrituras fallidas en la corrida se corta (error:almac
   assert.equal(P.TOPE_ESCRITURAS_FALLIDAS, 20);
   assert.equal(P.categoriaError(e), 'error:almacen tope-de-fallas');
   assert.ok(e.resumen.escrituras_fallidas >= 20 && e.resumen.escrituras_fallidas < 20 + P.PARALELO_ESCRITURA, String(e.resumen.escrituras_fallidas));
-  assert.equal(e.resumen.guardados, 0); assert.equal(s.teselasPedidas().length, 14, 'sólo las nativas del primer tiempo');
+  assert.equal(e.resumen.guardados, 0); assert.equal(s.teselasPedidas().length, natPorTiempo, 'sólo las nativas del primer tiempo');
   assert.ok(f.pedidos.filter((p) => p.startsWith('PUT')).length <= 4 * (20 + P.PARALELO_ESCRITURA));
   assert.equal(f.indice(), null);
 });
@@ -386,7 +394,7 @@ test('[reintento] un 403 (o un 400) de R2 NO se reintenta y corta la corrida, co
     assert.ok(e); assert.equal(P.categoriaError(e), 'error:almacen http ' + st);
     const puts = f.pedidos.filter((p) => p.startsWith('PUT'));
     assert.ok(puts.length >= 1 && puts.length <= P.PARALELO_ESCRITURA); assert.equal(new Set(puts).size, puts.length, 'ninguna clave dos veces');
-    assert.equal(f.indice(), null); assert.equal(s.teselasPedidas().length, 14);
+    assert.equal(f.indice(), null); assert.equal(s.teselasPedidas().length, natPorTiempo);
   }
 });
 
@@ -411,7 +419,7 @@ test('[reintento] un DELETE con 500 o error de red intermitente se reintenta y e
   await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-2) }).fetchFn, retencionH: 6 });
   await correr({ almacen: f.almacen, fetchFn: nuevoSlider('04:40').fetchFn, retencionH: 6, ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
   const r = await correr({ almacen: f.almacen, fetchFn: nuevoSlider('04:50').fetchFn, retencionH: 6, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
-  assert.equal(r.borrados, 2 * porTiempo); assert.equal(r.reintentos, 2 * porTiempo); assert.equal(f.teselas().length, 0);
+  assert.equal(r.borrados, 2 * porTiempoEntero); assert.equal(r.reintentos, 2 * porTiempoEntero); assert.equal(f.teselas().length, 0);
   assert.deepEqual(f.indice().borrar, []);
 });
 
@@ -430,4 +438,310 @@ test('[reintento] el registro: «reintento:almacen http 500 (n/4)» o «reintent
     assert.ok(lineas.some((l) => / \d+ reintentos · \d+ escrituras fallidas/.test(l)));
     assert.equal(lineas.at(-1), 'precocido: falló (error:almacen tope-de-fallas)');
   }
+});
+
+/* [r2 · T1 · 24/12] EL VISIBLE (band_02) SALE DEL PRECOCIDO: ni pedidos a SLIDER ni teselas nuevas; lo que quedó se drena y listo */
+test('[r2 · T1] band_02 fuera: los productos son GeoColor y GREMLIN; una corrida con los de siempre no pide ni escribe nada de band_02', async () => {
+  assert.deepEqual([...P.PRODUCTOS_PRE], ['geocolor', 'gremlin']);
+  assert.deepEqual([...P.PRODUCTOS_RETIRADOS], ['band_02']);
+  const dir = carpetaTemporal(), s = sliderFalso({ tiempos: T.slice(-1) }), escritas = [];
+  const base = ALM.almacenCarpeta(dir), alm = { ...base, escribir: async (k, b, o) => { escritas.push(k); return base.escribir(k, b, o); } };
+  const r = await correr({ almacen: alm, fetchFn: s.fetchFn, productos: P.PRODUCTOS_PRE });
+  assert.equal(r.completos, 2);
+  assert.equal(s.pedidos.filter((p) => p.url.includes('band_02')).length, 0, 'ni latest_times ni nativas de band_02');
+  assert.equal(escritas.filter((k) => k.includes('band_02')).length, 0, 'ninguna clave de band_02');
+  assert.ok(escritas.some((k) => k.startsWith('slider/geocolor/')) && escritas.some((k) => k.startsWith('slider/gremlin/')));
+});
+
+test('[r2 · T1] CON EL OK (drenarRetirados) lo que quedó de band_02 se DRENA con la retención diferida (sin pedirle nada a SLIDER) y después no se escribe más', async () => {
+  const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir), escritas = [];
+  const alm = { ...base, escribir: async (k, b, o) => { escritas.push(k); return base.escribir(k, b, o); } };
+  // el estado de antes: un tiempo de band_02 precocido (como lo dejaba la versión vieja)
+  await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+  const viejas = pngs(dir).filter((k) => k.startsWith('slider/band_02/')).length;
+  assert.ok(viejas > 0);
+  // 05:05: vence (6 h contra SLIDER, que va por las 04:40): sale del índice de band_02, que queda «retirado»; no se borra todavía
+  const s1 = nuevoSlider('04:40');
+  const r1 = await correr({ almacen: alm, fetchFn: s1.fetchFn, productos: P.PRODUCTOS_PRE, drenarRetirados: true, ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
+  assert.equal(s1.pedidos.filter((p) => p.url.includes('band_02')).length, 0);
+  const i1 = leerIndice(dir, 'band_02');
+  assert.equal(i1.retirado, true); assert.deepEqual(i1.tiempos, {}); assert.deepEqual(i1.borrar.map((x) => x.t), [T.at(-1)]);
+  assert.equal(r1.borrados, 0);
+  // 05:15: se borran sus teselas
+  const r2 = await correr({ almacen: alm, fetchFn: nuevoSlider('04:50').fetchFn, productos: P.PRODUCTOS_PRE, drenarRetirados: true, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
+  assert.ok(r2.borrados >= viejas);
+  assert.equal(pngs(dir).filter((k) => k.startsWith('slider/band_02/')).length, 0, 'ninguna tesela de band_02');
+  assert.deepEqual(leerIndice(dir, 'band_02').borrar, []);
+  // 05:25 en adelante: drenado, ni una escritura más de band_02
+  escritas.length = 0;
+  await correr({ almacen: alm, fetchFn: nuevoSlider('05:00').fetchFn, productos: P.PRODUCTOS_PRE, drenarRetirados: true, ahoraMs: Date.parse('2026-11-19T05:25:00Z') });
+  assert.equal(escritas.filter((k) => k.includes('band_02')).length, 0);
+});
+
+/* [r2 · T2 · 24/12] z5 SÓLO EN LA CAJA DE LA ARGENTINA (con Malvinas) MÁS UNA TESELA Z5 DE BORDE; z3 y z4, todo el recorte */
+const tz = (lon, lat, z) => { const r = lat * Math.PI / 180, n = 2 ** z; return [Math.floor((lon + 180) / 360 * n), Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n)]; };
+// los extremos del contorno (Georef/IGN; los vértices que fijan la caja) y las esquinas de Malvinas
+const EXTREMOS = { norte_jujuy: [-66.220983, -21.780857], sur_cabo_san_pio: [-66.547554, -55.063507], este_misiones: [-53.637383, -26.249682],
+  oeste_santa_cruz: [-73.566589, -50.020386], malvinas_no: [-61.458897, -50.996547], malvinas_se: [-57.686973, -52.919994] };
+test('[r2 · T2] la caja: cada extremo de la Argentina (y Malvinas) con su tesela z5 y las 8 vecinas adentro; la constante y su escala', () => {
+  assert.deepEqual(P.cajaZ(5), { x0: 8, x1: 12, y0: 16, y1: 22 });
+  assert.deepEqual(P.cajaZ(6), { x0: 16, x1: 25, y0: 32, y1: 45 });
+  assert.equal(P.Z_CAJA, 5); assert.equal(P.BORDE_TESELAS_Z5, 1);
+  for (const [nom, [lon, lat]] of Object.entries(EXTREMOS)) {
+    assert.ok(lon >= P.ARGENTINA.oeste && lon <= P.ARGENTINA.este && lat >= P.ARGENTINA.sur && lat <= P.ARGENTINA.norte, nom + ' dentro de ARGENTINA');
+    const [x, y] = tz(lon, lat, 5);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) assert.ok(P.enCaja(5, x + dx, y + dy), nom + ' y su borde: ' + (x + dx) + '/' + (y + dy));
+  }
+  // un paso más afuera del borde ya no (la caja no es todo el recorte)
+  assert.ok(!P.enCaja(5, 7, 18) && !P.enCaja(5, 13, 18) && !P.enCaja(5, 10, 15));
+  assert.ok(P.enCaja(3, 0, 0) && P.enCaja(4, 0, 0), 'z3 y z4: sin caja');
+  for (const p of ['geocolor', 'gremlin']) {
+    assert.deepEqual(P.teselasDe(p, 3), P.teselasDe(p, 3, { caja: false })); assert.deepEqual(P.teselasDe(p, 4), P.teselasDe(p, 4, { caja: false }));
+    assert.ok(P.teselasDe(p, 5).every(([x, y]) => P.enCaja(5, x, y)));
+    assert.equal(P.teselasDe(p, 5, { caja: false }).filter(([x, y]) => P.enCaja(5, x, y)).length, 35, 'ninguna z5 de la caja se pierde');
+  }
+});
+
+test('[r2 · T2] una corrida real: z5 sólo de la caja, z3 y z4 enteros, y el índice dice la caja', async () => {
+  const dir = carpetaTemporal(), s = sliderFalso({ tiempos: T.slice(-1) });
+  const r = await correr({ almacen: ALM.almacenCarpeta(dir), fetchFn: s.fetchFn, productos: ['geocolor'] });
+  assert.equal(r.completos, 1); assert.equal(r.teselas, 69);
+  const z5 = pngs(dir).filter((k) => /\/5\/\d+\/\d+\.png$/.test(k)).map((k) => k.split('/').slice(-2).map((v) => parseInt(v, 10)));
+  assert.equal(z5.length, 35); assert.ok(z5.every(([x, y]) => x >= 8 && x <= 12 && y >= 16 && y <= 22));
+  assert.equal(pngs(dir).filter((k) => /\/[34]\/\d+\/\d+\.png$/.test(k)).length, 9 + 25);
+  const ind = leerIndice(dir, 'geocolor');
+  assert.equal(ind.caja.desde_z, 5); assert.deepEqual(ind.caja['5'], { x0: 8, x1: 12, y0: 16, y1: 22 });
+  assert.deepEqual(ind.caja.argentina, { ...P.ARGENTINA }); assert.equal(ind.z_max, 5);
+  assert.deepEqual(ind.z_caja, { 5: { x0: 8, x1: 12, y0: 16, y1: 22 } }, 'el campo que lee el relevo de hn-agro');
+  assert.deepEqual(ind.tiempos[T.at(-1)], { ...ind.tiempos[T.at(-1)], estado: 'completo', n: 69, faltan: 0 }, 'completo con las 69 de adentro');
+});
+
+test('[r2 · T2] el borrado se lleva también las z5 de afuera de la caja que escribió la versión anterior', async () => {
+  const dir = carpetaTemporal(), alm = ALM.almacenCarpeta(dir);
+  await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  // lo que dejaba la versión anterior: las 72 z5 del recorte entero
+  const t = T.at(-1), afuera = P.teselasDe('gremlin', 5, { caja: false }).filter(([x, y]) => !P.enCaja(5, x, y));
+  assert.equal(afuera.length, 72 - 35);
+  for (const [x, y] of afuera) await alm.escribir(P.claveTesela('gremlin', t, 5, x, y), Buffer.from('vieja'));
+  assert.equal(pngs(dir).length, porTiempoEntero);
+  await correr({ almacen: alm, fetchFn: nuevoSlider('04:40').fetchFn, ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
+  await correr({ almacen: alm, fetchFn: nuevoSlider('04:50').fetchFn, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
+  assert.equal(pngs(dir).filter((k) => k.includes('/' + t + '/')).length, 0, 'ni una del tiempo vencido, de adentro o de afuera de la caja');
+});
+
+/* [r2 · T3 · 24/12] SÓLO MEDIR LAS TRANSPARENTES (alfa 0 en todo), por producto y zoom, «ok» (todas las nativas) o «con falla»; se escriben igual */
+const nativaVacia = Buffer.from(SS.codificarPng(678, 678, new Uint8Array(678 * 678 * 4)));   // una nativa de SLIDER toda transparente
+test('[r2 · T3] todaTransparente: alfa 0 en todos los píxeles; un solo píxel con alfa ya no', () => {
+  const a = new Uint8Array(256 * 256 * 4);
+  assert.equal(P.todaTransparente(a), true);
+  a[3 + 4 * 1000] = 1; assert.equal(P.todaTransparente(a), false);
+  const b = new Uint8Array(256 * 256 * 4).fill(255); for (let i = 3; i < b.length; i += 4) b[i] = 0;
+  assert.equal(P.todaTransparente(b), true, 'el color no importa, sólo el alfa');
+});
+
+test('[r2 · T3] una corrida con nativas transparentes: todas cuentan como transparentes «ok», en el registro y en el índice, y SE ESCRIBEN IGUAL', async () => {
+  const dir = carpetaTemporal(), logs = [], s = sliderFalso({ tiempos: T.slice(-1), tesela: () => nativaVacia });
+  const r = await correr({ almacen: ALM.almacenCarpeta(dir), fetchFn: s.fetchFn, log: (l) => logs.push(String(l)) });
+  assert.equal(r.completos, 1); assert.equal(pngs(dir).length, porTiempo, 'todavía se escriben todas');
+  assert.deepEqual(r.transparentes.gremlin, { 3: [9, 0, 9, 0], 4: [25, 0, 25, 0], 5: [35, 0, 35, 0] });
+  const ind = leerIndice(dir, 'gremlin'), t = T.at(-1), dia = t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8);
+  assert.deepEqual(ind.tiempos[t].tr, { 3: [9, 0, 9, 0], 4: [25, 0, 25, 0], 5: [35, 0, 35, 0] });
+  assert.deepEqual(ind.transparentes, { [dia]: { tiempos: 1, z: { 3: [9, 0, 9, 0], 4: [25, 0, 25, 0], 5: [35, 0, 35, 0] } } });
+  const l = logs.find((x) => x.startsWith('precocido · transparentes gremlin:'));
+  assert.equal(l, 'precocido · transparentes gremlin: z3 9/9 ok · 0/0 con falla · z4 25/25 ok · 0/0 con falla · z5 35/35 ok · 0/0 con falla');
+  assert.ok(/^[^A-Za-z]*precocido · transparentes gremlin:[ 0-9/·zokncfal]*$/.test(l), 'sólo números');
+});
+
+test('[r2 · T3] con nativas de verdad (opacas) no hay transparentes; con una nativa que falta, sus teselas van a «con falla», nunca a «ok»', async () => {
+  const dir = carpetaTemporal();
+  const r = await correr({ almacen: ALM.almacenCarpeta(dir), fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  assert.deepEqual(Object.values(r.transparentes.gremlin).map((v) => v[2] + v[3]), [0, 0, 0]);
+  // nativas transparentes y UNA que falta (404): las teselas que la usaban son «con falla» (y transparentes); ninguna «ok» de más
+  const dir2 = carpetaTemporal();
+  const s = sliderFalso({ tiempos: T.slice(-1), tesela: (t, f, c) => (f === 2 && c === 1 ? { status: 404 } : nativaVacia) });
+  const r2 = await correr({ almacen: ALM.almacenCarpeta(dir2), fetchFn: s.fetchFn });
+  const m = r2.transparentes.gremlin, conFalla = Object.values(m).reduce((a, v) => a + v[1], 0);
+  assert.equal(conFalla, r2.teselas_faltantes); assert.ok(conFalla > 0);
+  for (const v of Object.values(m)) { assert.equal(v[2], v[0] - v[1], 'las ok son todas transparentes'); assert.equal(v[3], v[1], 'las con falla, también, pero aparte'); }
+});
+
+test('[r2 · T3] un tiempo que se rehace no se cuenta dos veces en el acumulado del día; el acumulado valida y guarda 14 días', async () => {
+  const dir = carpetaTemporal(), alm = ALM.almacenCarpeta(dir); let romper = true;
+  const s = sliderFalso({ tiempos: T.slice(-1), tesela: (t, f, c) => (romper && f === 2 && c === 1 ? { status: 404 } : nativaVacia) });
+  await correr({ almacen: alm, fetchFn: s.fetchFn });
+  romper = false;
+  await correr({ almacen: alm, fetchFn: s.fetchFn });
+  const ind = leerIndice(dir, 'gremlin'), d = Object.values(ind.transparentes);
+  assert.equal(d.length, 1); assert.equal(d[0].tiempos, 1);
+  assert.deepEqual(d[0].z, { 3: [9, 0, 9, 0], 4: [25, 0, 25, 0], 5: [35, 0, 35, 0] });
+  // validación: algo raro → de cero; más de 14 días → los últimos 14
+  assert.deepEqual(P.medicionDe({ '2026-12-01': { tiempos: -1, z: {} } }), {});
+  assert.deepEqual(P.medicionDe({ 'x': { tiempos: 1, z: {} } }), {});
+  const muchos = {}; for (let i = 1; i <= 20; i++) muchos['2026-12-' + String(i).padStart(2, '0')] = { tiempos: 1, z: { 3: [1, 0, 1, 0] } };
+  const k = Object.keys(P.medicionDe(muchos)); assert.equal(k.length, 14); assert.equal(k[0], '2026-12-07');
+});
+
+test('[r2 · T1] SIN el OK del maker (así viene) lo que quedó de band_02 NO SE TOCA: ni se lee su índice, ni se borra una tesela', async () => {
+  assert.equal(P.DRENAR_RETIRADOS, false);
+  const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir), toques = [];
+  await correr({ almacen: base, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+  const antes = pngs(dir).filter((k) => k.startsWith('slider/band_02/')), indAntes = JSON.stringify(leerIndice(dir, 'band_02'));
+  const alm = { ...base, leer: async (k) => { toques.push('leer ' + k); return base.leer(k); }, escribir: async (k, b, o) => { toques.push('escribir ' + k); return base.escribir(k, b, o); }, borrar: async (k) => { toques.push('borrar ' + k); return base.borrar(k); } };
+  for (const [hhmm, ahora] of [['04:40', '05:05'], ['04:50', '05:15'], ['05:00', '05:25']])
+    await correr({ almacen: alm, fetchFn: nuevoSlider(hhmm).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T' + ahora + ':00Z') });
+  assert.equal(toques.filter((x) => x.includes('band_02')).length, 0);
+  assert.deepEqual(pngs(dir).filter((k) => k.startsWith('slider/band_02/')), antes);
+  assert.equal(JSON.stringify(leerIndice(dir, 'band_02')), indAntes);
+});
+
+/* [r2 · T5 · 24/12] EL CONTADOR DEL MES: clase A del precocido (cada intento de PUT), en el índice que ya se escribe, leído del anterior */
+const contarPut = (base) => { const c = { put: 0 }; return { c, alm: { ...base, escribir: async (...a) => { c.put++; return base.escribir(...a); } } }; };
+const opsDe = (dir) => ['geocolor', 'gremlin', 'band_02'].map((p) => { try { return leerIndice(dir, p).operaciones; } catch { return null; } }).filter(Boolean);
+const mayor = (dir) => opsDe(dir).sort((a, b) => b.clase_a - a.clase_a)[0];
+test('[r2 · T5] proyectar: acumulado + ritmo × horas que faltan, más el margen de otros prorrateado; sin 24 h, el ritmo del mes anterior', () => {
+  const dic10 = Date.parse('2026-12-11T00:00:00Z'), c = { mes: '2026-12', clase_a: 240000, clase_b: 0, desde: Date.parse('2026-12-01T00:00:00Z'), ritmo_previo_h: null };
+  const p = P.proyectar(c, dic10, 193000);
+  assert.equal(p.base, 'mes'); assert.equal(p.ritmo_h, 1000); assert.equal(p.precocido, 240000 + 1000 * 21 * 24);
+  assert.equal(p.otros, Math.round(193000 * 31 / 30)); assert.equal(p.total, p.precocido + p.otros);
+  const nuevo = { ...c, clase_a: 500, desde: dic10 - 3600e3, ritmo_previo_h: 800 };
+  const q = P.proyectar(nuevo, dic10, 193000); assert.equal(q.base, 'mes-anterior'); assert.equal(q.precocido, 500 + 800 * 21 * 24);
+  const r = P.proyectar({ ...nuevo, ritmo_previo_h: null }, dic10, 0); assert.equal(r.base, 'sin-datos'); assert.equal(r.total, 500);
+  assert.equal(P.acotarMargen('x'), P.MARGEN_OTROS_30D); assert.equal(P.acotarMargen('-5'), 0); assert.equal(P.acotarMargen('99999999'), P.MARGEN_MAX);
+  assert.equal(P.UMBRAL_CLASE_A, 850000); assert.equal(P.MARGEN_OTROS_30D, 193000);
+});
+
+test('[r2 · T5] contadorInicial: el MAYOR del mes; con sólo el mes anterior, empieza de cero con su ritmo; lo inválido no cuenta', () => {
+  const ahora = Date.parse('2026-12-05T12:00:00Z'), d = Date.parse('2026-12-01T00:00:00Z');
+  const c = P.contadorInicial([{ v: 1, mes: '2026-12', clase_a: 10, clase_b: 1, desde: d }, { v: 1, mes: '2026-12', clase_a: 30, clase_b: 2, desde: d }, null, { v: 1, mes: '2026-12', clase_a: -1, clase_b: 0, desde: d }], ahora);
+  assert.equal(c.clase_a, 30); assert.equal(c.desde, d);
+  const nov = { v: 1, mes: '2026-11', clase_a: 720000, clase_b: 0, desde: Date.parse('2026-11-01T00:00:00Z') };
+  const c2 = P.contadorInicial([nov], ahora);
+  assert.equal(c2.mes, '2026-12'); assert.equal(c2.clase_a, 0); assert.equal(c2.desde, ahora); assert.equal(c2.ritmo_previo_h, 720000 / (30 * 24));
+  assert.equal(P.contadorDe({ ...nov, mes: '2026-13' }, ahora), null);
+  assert.equal(P.contadorDe({ ...nov, desde: ahora + 7200e3, mes: '2026-12' }, ahora), null, 'desde en el futuro');
+  assert.equal(P.contadorDe({ ...nov, mes: '2026-12' }, ahora), null, 'desde de otro mes');
+});
+
+test('[r2 · T5] el índice lleva el acumulado del mes = TODOS los PUT intentados (teselas e índices), y sobrevive al reinicio', async () => {
+  const dir = carpetaTemporal(), { c, alm } = contarPut(ALM.almacenCarpeta(dir));
+  const r1 = await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-2, -1) }).fetchFn, productos: P.PRODUCTOS_PRE });
+  assert.equal(mayor(dir).clase_a, c.put); assert.equal(r1.clase_a_corrida, c.put); assert.equal(c.put, 2 * (porTiempo + 1));
+  assert.equal(mayor(dir).mes, '2026-11'); assert.equal(mayor(dir).v, 1);
+  // otra corrida (otro proceso: lo único que sabe es el índice) con un tiempo nuevo
+  const r2 = await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-2) }).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: AHORA + 600e3 });
+  assert.equal(mayor(dir).clase_a, c.put); assert.equal(r2.clase_a_mes, c.put);
+  assert.ok(mayor(dir).clase_b > 0, 'las lecturas, aparte');
+});
+
+test('[r2 · T5] los reintentos cuentan: con 500 intermitentes, el contador = los PUT que llegaron a R2', async () => {
+  const f = r2Falso((m, k, n) => (m === 'PUT' && k.endsWith('/5/10/18.png') && n === 1 ? 500 : null));
+  const r = await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  const puts = f.pedidos.filter((p) => p.startsWith('PUT')).length;
+  assert.ok(r.reintentos >= 1); assert.equal(f.indice().operaciones.clase_a, puts); assert.equal(puts, porTiempo + 1 + 1);
+});
+
+test('[r2 · T5] cambio de mes: el contador vuelve a cero y guarda el ritmo del mes anterior', async () => {
+  const dir = carpetaTemporal(), alm = ALM.almacenCarpeta(dir);
+  await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  const ind = leerIndice(dir, 'gremlin'); ind.operaciones = { v: 1, mes: '2026-10', clase_a: 744000, clase_b: 0, desde: Date.parse('2026-10-01T00:00:00Z') };
+  fs.writeFileSync(path.join(dir, 'slider/gremlin/indice.json'), JSON.stringify(ind));
+  await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-2) }).fetchFn, ahoraMs: AHORA + 600e3 });
+  const o = leerIndice(dir, 'gremlin').operaciones;
+  assert.equal(o.mes, '2026-11'); assert.equal(o.clase_a, porTiempo + 1); assert.equal(o.ritmo_previo_h, 744000 / (31 * 24));
+});
+
+/** deja en el índice de gremlin un contador del mes con `clase_a` desde el 1/11 (la proyección del 18/11 22:50 escala ×1,62) */
+const plantarContador = (dir, clase_a, extra = {}) => {
+  const ind = leerIndice(dir, 'gremlin'); ind.operaciones = { v: 1, mes: '2026-11', clase_a, clase_b: 0, desde: Date.parse('2026-11-01T00:00:00Z'), ...extra };
+  fs.writeFileSync(path.join(dir, 'slider/gremlin/indice.json'), JSON.stringify(ind));
+};
+test('[r2 · T5] la alarma: UN mail por mes con números, los no esenciales apagados (el drenado), y GREMLIN y GeoColor IGUAL que sin alarma', async () => {
+  const dir = carpetaTemporal(), alm = ALM.almacenCarpeta(dir), mails = [], logs = [];
+  // un band_02 retirado con un tiempo por drenar
+  await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-3, -2) }).fetchFn, productos: ['band_02', 'gremlin'], retirados: [] });
+  plantarContador(dir, 600000);
+  const avisar = async (m) => { mails.push(m); };
+  const b0 = JSON.stringify(leerIndice(dir, 'band_02'));
+  const r = await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-2) }).fetchFn, productos: P.PRODUCTOS_PRE, drenarRetirados: true, avisar, log: (l) => logs.push(String(l)), ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
+  assert.equal(r.alarma, true); assert.deepEqual(r.apagados, ['drenar-retirados']);
+  assert.equal(mails.length, 1); assert.match(mails[0].asunto, /2026-11 pasa de 850000/);
+  assert.match(mails[0].cuerpo, /NO es el total real de la cuenta/); assert.match(mails[0].cuerpo, /GREMLIN y GeoColor siguen cada 10 min/);
+  assert.match(mails[0].cuerpo, /drenar-retirados/);
+  assert.equal(JSON.stringify(leerIndice(dir, 'band_02')), b0, 'el drenado (no esencial) quedó apagado');
+  assert.equal(mayor(dir).aviso_mes, '2026-11'); assert.equal(mayor(dir).alarma, true);
+  assert.ok(logs.some((l) => /alarma SÍ · apagado: drenar-retirados/.test(l)));
+  // GREMLIN y GeoColor: lo mismo que sin alarma (los dos tiempos nuevos, todas las teselas)
+  const dir2 = carpetaTemporal();
+  const r0 = await correr({ almacen: ALM.almacenCarpeta(dir2), fetchFn: sliderFalso({ tiempos: T.slice(-2) }).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
+  assert.equal(r0.alarma, false);
+  assert.equal(r.teselas, r0.teselas); assert.equal(r.guardados, r0.guardados); assert.equal(r.nativas, r0.nativas);
+  // la corrida siguiente: no repite el mail
+  await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: P.PRODUCTOS_PRE, avisar, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
+  assert.equal(mails.length, 1);
+});
+
+test('[r2 · T5] sin alarma no hay mail ni apagado; un mail que falla no se anota y se reintenta; si ningún índice se escribía, UN PUT lo anota', async () => {
+  const dir = carpetaTemporal(), alm = ALM.almacenCarpeta(dir), mails = [];
+  await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  plantarContador(dir, 100000);
+  const r = await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T.slice(-2) }).fetchFn, avisar: async (m) => { mails.push(m); }, ahoraMs: AHORA + 600e3 });
+  assert.equal(r.alarma, false); assert.deepEqual(r.apagados, []); assert.equal(mails.length, 0);
+  plantarContador(dir, 600000);
+  const logs = [];
+  // con un tiempo NUEVO (el índice SE escribe en esta corrida): el aviso que no salió igual no se anota
+  const T3 = tiemposHasta(Date.parse('2026-11-18T22:40:00Z'), 3);
+  const rf = await correr({ almacen: alm, fetchFn: sliderFalso({ tiempos: T3 }).fetchFn, avisar: async () => { throw new Error('SMTP 535 usuario@x clave'); }, log: (l) => logs.push(String(l)), ahoraMs: AHORA + 600e3 });
+  assert.equal(rf.guardados, 1, 'el índice se escribió');
+  assert.ok(!leerIndice(dir, 'gremlin').operaciones.aviso_mes, 'el aviso que no salió no se anota');
+  assert.ok(logs.some((l) => l === 'precocido · aviso: el mail no salió (error:interno)'), 'sin el mensaje');
+  assert.ok(!logs.some((l) => /usuario@x|clave|535/.test(l)));
+  // nada nuevo que escribir (idempotente) pero el mail sale: un PUT del índice para anotarlo
+  const { c, alm: alm2 } = contarPut(alm);
+  await correr({ almacen: alm2, fetchFn: sliderFalso({ tiempos: T3 }).fetchFn, avisar: async (m) => { mails.push(m); }, ahoraMs: AHORA + 600e3 });
+  assert.equal(mails.length, 1); assert.equal(c.put, 1); assert.equal(leerIndice(dir, 'gremlin').operaciones.aviso_mes, '2026-11');
+});
+
+test('[r2 · T5] nunca un esencial en la lista de no esenciales; la lista de la constante', async () => {
+  assert.deepEqual([...P.TRABAJOS_NO_ESENCIALES], ['drenar-retirados']);
+  assert.ok(!P.TRABAJOS_NO_ESENCIALES.some((t) => ['geocolor', 'gremlin'].includes(t)));
+  await assert.rejects(correr({ almacen: ALM.almacenCarpeta(carpetaTemporal()), fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, noEsenciales: ['gremlin'] }), /esencial/);
+});
+
+test('[r2 · T5] principal: sin SMTP en el entorno, el aviso no sale y el registro dice sólo la categoría; el workflow trae el SMTP del vigía', async () => {
+  const { principal } = await import(new URL('../precocido.mjs', import.meta.url).href);
+  const dir = carpetaTemporal(), logs = [];
+  await P.correr({ almacen: ALM.almacenCarpeta(dir), ahoraMs: AHORA, llave: 'si', pausaMs: 0, esperar: sinEspera, log: callado, productos: ['gremlin'], fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  plantarContador(dir, 600000);
+  const real = Date.now; Date.now = () => AHORA + 600e3;
+  try {
+    await principal({ env: { PRECOCIDO_ON: 'si', PUBLICO_CARPETA: dir, TOPE: '20' }, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, log: (l) => logs.push(String(l)), logError: (l) => logs.push(String(l)) });
+  } finally { Date.now = real; }
+  assert.ok(logs.some((l) => l === 'precocido · aviso: el mail no salió (error:interno sin-smtp)'), logs.filter((l) => /aviso/.test(l)).join(' | '));
+  const y = fs.readFileSync(path.join(RAIZ_REPO, 'gremlin', 'precocido.workflow.yml.txt'), 'utf8');
+  for (const s of ['SATCHI_SMTP_HOST', 'SATCHI_SMTP_PORT', 'SATCHI_SMTP_USER', 'SATCHI_SMTP_PASS', 'SATCHI_SMTP_FROM', 'SATCHI_VIGIA_DESTINO']) assert.match(y, new RegExp('secrets\\.' + s));
+  assert.match(y, /vigia\/lib/); assert.match(y, /PRECOCIDO_MARGEN_OTROS_30D/);
+});
+
+/* [r2 · T5 · Codex n3-r2-contador-mes v1] los dos números que se perdían */
+test('[r2 · T5] si SLIDER no lista el producto que tenía el contador MAYOR, igual se lee su índice y no se pierde nada', async () => {
+  const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir);
+  await correr({ almacen: base, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: P.PRODUCTOS_PRE });
+  // gremlin con 1000, geocolor con 900 (del mismo mes)
+  for (const [p, n] of [['gremlin', 1000], ['geocolor', 900]]) {
+    const ind = leerIndice(dir, p); ind.operaciones = { ...ind.operaciones, clase_a: n };
+    fs.writeFileSync(path.join(dir, 'slider', p, 'indice.json'), JSON.stringify(ind));
+  }
+  const { c, alm } = contarPut(base), s = sliderFalso({ tiempos: T.slice(-2) });
+  const sinGremlin = async (url, o) => (url.includes('/gremlin/latest_times') ? new Response('no', { status: 500 }) : s.fetchFn(url, o));
+  const r = await correr({ almacen: alm, fetchFn: sinGremlin, productos: P.PRODUCTOS_PRE, ahoraMs: AHORA + 600e3 });
+  assert.equal(r.productos_caidos, 1); assert.ok(c.put > 0);
+  assert.equal(mayor(dir).clase_a, 1000 + c.put, 'el mayor (el de GREMLIN) más los PUT de la corrida');
+});
+
+test('[r2 · T5] el índice que se reintenta lleva el contador con TODOS sus intentos', async () => {
+  const f = r2Falso((m, k, n) => (m === 'PUT' && k.endsWith('indice.json') && n === 1 ? 500 : null));
+  const r = await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  const puts = f.pedidos.filter((p) => p.startsWith('PUT')).length;
+  assert.equal(r.reintentos, 1); assert.equal(puts, porTiempo + 2);
+  assert.equal(f.indice().operaciones.clase_a, puts, 'el índice que quedó cuenta su intento fallido y el bueno');
 });
