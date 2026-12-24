@@ -10,6 +10,7 @@
 // `juntarHechos` es lo único que lee (con todo inyectado); `diagnosticar` es PURA; `ejecutar` es lo único que actúa.
 import { marcaNueva, marcaPuestaDesde } from '../../estaciones-privadas/cortes.mjs';
 import { PARSEO } from './fuentes.mjs';
+import { claveMarca, FUENTES_HELADAS, tocaTemporadaHeladas } from '../../estaciones-parseo/parsear.mjs';
 
 const H = 3600e3, MIN = 60e3;
 export const MARGEN_ORIGEN_MIN = 10;     // el origen tiene que estar al menos 10 min adelante de lo nuestro para ser «nuevo»
@@ -27,8 +28,68 @@ export function msDeClaveR2(clave) {
   return t;
 }
 
+// [r2 · 24/12] EL ÚLTIMO ARCHIVO DE UNA RED SALE DE LAS MARCAS DE LAS RONDAS, no de un LIST (clase A) por día.
+// La ronda horaria (estaciones-privadas/ronda.mjs) anota en `_rondas/<AAAA-MM-DDTHH UTC>.json` las claves que guardó esa
+// hora (`claves`); el parseo ya las lee así (estaciones-parseo/parsear.mjs, de donde salen claveMarca y la temporada de
+// heladas). Acá se leen con GET (clase B) de la hora más nueva para atrás, y se para en la primera que trae un archivo de
+// la red: ése es el último, el mismo que daría el LIST. Vuelve al LIST de respaldo (con el MISMO resultado de antes):
+//   · si NINGUNA hora de los dos días tiene marca (la cadena parada, o una carpeta de prueba sin _rondas);
+//   · si una marca más nueva que el archivo encontrado no tiene `claves` (de antes del cambio, o una ronda cortada o que
+//     sigue corriendo: puede haber escrito archivos que no anotó todavía), es ilegible o trae una clave rara;
+//   · si el GET de una marca falla, o si el archivo encontrado no está en R2 (la ronda anota ANTES de escribir: un PUT
+//     que no llegó queda en la marca);
+//   · para las redes de la mini-ronda de heladas, si los dos días tocan la temporada (no escriben marca).
+// Las marcas se leen una vez por vuelta (`memoMarcas`, compartido entre las fuentes del mismo diagnóstico).
+const inicioDiaAR = (dia) => Date.parse(dia + 'T03:00:00Z');     // la carpeta del día argentino empieza a las 03 UTC
+
+async function leerMarcaMemo(almacen, h, memo, cuenta) {
+  const k = claveMarca(h);
+  if (memo && memo.has(k)) return memo.get(k);
+  cuenta.marcas++;
+  const p = (async () => {
+    const b = await almacen.leer(k);
+    if (!b) return null;
+    let m;
+    try { m = JSON.parse(b.toString('utf8')); } catch { return 'ilegible'; }
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : 'ilegible';
+  })();
+  if (memo) memo.set(k, p);
+  return p;
+}
+
+/** → { ultimo: ms | null } si las marcas alcanzan, o { respaldo: motivo } para ir al LIST. `cuenta` suma los GET. */
+export async function ultimoDeMarcas(almacen, fuente, dias, ahoraMs, { memo = null, cuenta = { marcas: 0, comprobados: 0 } } = {}) {
+  const desde = Math.min(...dias.map(inicioDiaAR));
+  if (FUENTES_HELADAS.includes(fuente.id) && tocaTemporadaHeladas(desde, ahoraMs)) return { respaldo: 'heladas' };
+  const prefijos = dias.map((d) => fuente.r2 + d + '/');
+  let alguna = false;
+  // desde la hora SIGUIENTE a la de ahora (una ronda que arrancó mientras corre el robot) hasta el comienzo del día de ayer
+  for (let h = Math.floor(ahoraMs / H) * H + H; h >= desde; h -= H) {
+    let marca;
+    try { marca = await leerMarcaMemo(almacen, h, memo, cuenta); } catch { return { respaldo: 'marca_no_se_pudo_leer' }; }
+    if (marca === null) continue;
+    alguna = true;
+    if (marca === 'ilegible' || !Array.isArray(marca.claves)) return { respaldo: 'marca_sin_claves' };
+    let top = null;
+    for (const k of marca.claves) {
+      if (typeof k !== 'string') return { respaldo: 'marca_rara' };
+      if (!prefijos.some((p) => k.startsWith(p))) continue;
+      const t = msDeClaveR2(k);
+      if (t == null) continue;
+      if (Math.floor(t / H) * H !== h) return { respaldo: 'marca_rara' };   // una clave de otra hora: no es de fiar
+      if (!top || t > top.t) top = { t, k };
+    }
+    if (!top) continue;
+    cuenta.comprobados++;
+    let b;
+    try { b = await almacen.leer(top.k); } catch { return { respaldo: 'archivo_no_se_pudo_leer' }; }
+    return b ? { ultimo: top.t } : { respaldo: 'archivo_anotado_falta' };
+  }
+  return alguna ? { ultimo: null } : { respaldo: 'sin_marcas' };
+}
+
 /** Lee lo que hace falta para diagnosticar UNA fuente. Cada parte que falla queda en null (no corta el resto). */
-export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen, repoVisible } = {}) {
+export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen, repoVisible, memoMarcas = null } = {}) {
   const hechos = { origen: null, corridas: null, pasoFallido: null, token: null, r2UltimoMs: null, marca: undefined };
   if (sondear) { try { hechos.origen = await sondear(fuente.id); } catch { hechos.origen = { estado: 'no-contesta', ultimoMs: null }; } }
   if (actions && fuente.workflow) {
@@ -42,13 +103,21 @@ export async function juntarHechos(fuente, { ahoraMs, sondear, actions, almacen,
     try { hechos.token = (await repoVisible()) ? 'ok' : 'sin-permiso'; } catch (e) { hechos.token = (e && e.http) === 401 || /HTTP 401\b/.test(String(e && e.message)) ? 'vencido' : 'error'; }
   }
   if (almacen && fuente.r2) {
-    try {
-      let ult = null;
-      for (const d of [diaAR(ahoraMs - 24 * H), diaAR(ahoraMs)]) {
-        for (const k of await almacen.listar(fuente.r2 + d + '/')) { const t = msDeClaveR2(k); if (t != null && (ult == null || t > ult)) ult = t; }
-      }
-      hechos.r2UltimoMs = ult;
-    } catch { hechos.r2UltimoMs = undefined; }
+    const dias = [diaAR(ahoraMs - 24 * H), diaAR(ahoraMs)];
+    const cuenta = { marcas: 0, comprobados: 0 };
+    const r = await ultimoDeMarcas(almacen, fuente, dias, ahoraMs, { memo: memoMarcas, cuenta });
+    hechos.r2Ops = { origen: r.respaldo ? 'listado_' + r.respaldo : 'marcas', listados: 0, marcas: cuenta.marcas, comprobados: cuenta.comprobados };
+    if (!r.respaldo) hechos.r2UltimoMs = r.ultimo;
+    else {
+      try {
+        let ult = null;
+        for (const d of dias) {
+          hechos.r2Ops.listados++;
+          for (const k of await almacen.listar(fuente.r2 + d + '/')) { const t = msDeClaveR2(k); if (t != null && (ult == null || t > ult)) ult = t; }
+        }
+        hechos.r2UltimoMs = ult;
+      } catch { hechos.r2UltimoMs = undefined; }
+    }
     if (fuente.marca) {
       try { const b = await almacen.leer(fuente.r2 + '_cortes.json'); hechos.marca = b ? JSON.parse(b.toString()) : null; } catch { hechos.marca = undefined; }
     }

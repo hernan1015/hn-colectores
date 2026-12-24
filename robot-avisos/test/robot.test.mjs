@@ -498,3 +498,214 @@ test('sondas: 4 s entre pedidos (el radar prueba hasta 3 turnos y corta en el pr
   assert.equal(r.estado, 'ok');
   assert.ok(urls.slice(2).every(([, m]) => m === 'HEAD'));
 });
+
+// ── [r2 · 24/12] el último archivo de R2 sale de las marcas _rondas (GET), con el LIST de respaldo: MISMO resultado
+import { juntarHechos, ultimoDeMarcas } from '../lib/diagnostico.mjs';
+import { claveMarca } from '../../estaciones-parseo/parsear.mjs';
+
+/** R2 falso que cuenta los LIST y los GET, y puede fallar los GET de las marcas. */
+function almacenContado(objetos = {}, { fallaMarcas = false } = {}) {
+  const o = { ...objetos }, c = { listar: 0, leer: 0, leidas: [] };
+  return {
+    c,
+    async leer(k) { c.leer++; c.leidas.push(k); if (fallaMarcas && k.includes('/_rondas/')) throw new Error('R2 leer: HTTP 500'); return k in o ? Buffer.from(o[k]) : null; },
+    async escribir(k, v) { o[k] = String(v); return true; },
+    async listar(pref) { c.listar++; return Object.keys(o).filter((k) => k.startsWith(pref)).sort(); },
+  };
+}
+const diaARt = (ms) => new Date(ms - 3 * H).toISOString().slice(0, 10);
+const claveRonda = (red, t, ext = '.json') => `estaciones-internas/${red}/${diaARt(t)}/${new Date(t).toISOString().slice(11, 16).replace(':', '')}${ext}`;
+/** Lo de antes: el LIST de los dos días (la referencia de «mismo resultado»). */
+function porLista(objetos, fuente, ahoraMs) {
+  let ult = null;
+  for (const d of [diaARt(ahoraMs - 24 * H), diaARt(ahoraMs)])
+    for (const k of Object.keys(objetos).filter((x) => x.startsWith(fuente.r2 + d + '/'))) { const t = msDeClaveR2(k); if (t != null && (ult == null || t > ult)) ult = t; }
+  return ult;
+}
+const hechosR2 = (fuente, alm, ahoraMs = AHORA, memoMarcas = null) => juntarHechos(fuente, { ahoraMs, almacen: alm, memoMarcas });
+
+test('r2 · con marcas: el último archivo sale de los GET, sin ningún LIST, y es el mismo del LIST', async () => {
+  const siga = POR_ID.siga, t1 = AHORA - 3 * H + 11 * MIN, t2 = AHORA - 1 * H + 11 * MIN;
+  const obj = {
+    [claveRonda('siga', t1)]: '{}', [claveRonda('siga', t2)]: '{}', [claveRonda('ina', AHORA + 11 * MIN - H)]: '{}',
+    [claveMarca(t1)]: JSON.stringify({ empezo: 'x', claves: [claveRonda('siga', t1)] }),
+    [claveMarca(t2)]: JSON.stringify({ empezo: 'x', claves: [claveRonda('siga', t2), claveRonda('ina', AHORA + 11 * MIN - H)] }),
+  };
+  const alm = almacenContado(obj);
+  const h = await hechosR2(siga, alm);
+  assert.equal(h.r2UltimoMs, t2);
+  assert.equal(h.r2UltimoMs, porLista(obj, siga, AHORA));
+  assert.equal(alm.c.listar, 0, 'ningún LIST (clase A)');
+  // la hora siguiente, la de ahora (sin marca) y la de t2; el archivo de t2 se comprueba con un GET
+  assert.deepEqual(h.r2Ops, { origen: 'marcas', listados: 0, marcas: 3, comprobados: 1 });
+  assert.ok(alm.c.leidas.includes(claveRonda('siga', t2)));
+});
+
+test('r2 · una red sin archivos en los dos días, con todas las marcas en regla: null, sin LIST', async () => {
+  const ina = POR_ID.ina, obj = {};
+  for (let h = Date.parse(diaARt(AHORA - 24 * H) + 'T03:00:00Z'); h <= AHORA; h += H) {
+    obj[claveRonda('siga', h + 11 * MIN)] = '{}';
+    obj[claveMarca(h)] = JSON.stringify({ empezo: 'x', claves: [claveRonda('siga', h + 11 * MIN)] });
+  }
+  const alm = almacenContado(obj);
+  const h = await hechosR2(ina, alm);
+  assert.equal(h.r2UltimoMs, null);
+  assert.equal(porLista(obj, ina, AHORA), null);
+  assert.equal(alm.c.listar, 0);
+  assert.equal(h.r2Ops.origen, 'marcas');
+});
+
+for (const [nombre, armar, motivo] of [
+  ['ninguna marca en los dos días (la cadena parada)', (o) => o, 'sin_marcas'],
+  ['la ronda de ahora sigue corriendo (marca sin claves)', (o, t) => { o[claveMarca(AHORA)] = JSON.stringify({ empezo: 'x' }); o[claveRonda('siga', AHORA - 5 * MIN)] = '{}'; o[claveMarca(t)] = JSON.stringify({ claves: [claveRonda('siga', t)] }); return o; }, 'marca_sin_claves'],
+  ['una marca ilegible', (o, t) => { o[claveMarca(AHORA)] = '{roto'; o[claveMarca(t)] = JSON.stringify({ claves: [claveRonda('siga', t)] }); return o; }, 'marca_sin_claves'],
+  // la marca de t+2H anota la clave de t: si se le creyera, daría t, pero el último de verdad es el de t+H
+  ['una marca con una clave de otra hora', (o, t) => { o[claveRonda('siga', t + H)] = '{}'; o[claveMarca(t + H)] = JSON.stringify({ claves: [claveRonda('siga', t + H)] }); o[claveMarca(t + 2 * H)] = JSON.stringify({ claves: [claveRonda('siga', t)] }); return o; }, 'marca_rara'],
+  ['una marca con una clave que no es texto', (o, t) => { o[claveMarca(t)] = JSON.stringify({ claves: [7] }); return o; }, 'marca_rara'],
+  ['el archivo anotado no llegó a R2 (el PUT falló)', (o, t) => { o[claveMarca(t + H)] = JSON.stringify({ claves: [claveRonda('siga', t + H)] }); o[claveMarca(t)] = JSON.stringify({ claves: [claveRonda('siga', t)] }); return o; }, 'archivo_anotado_falta'],
+]) {
+  test(`r2 · respaldo al LIST: ${nombre} → mismo resultado que antes`, async () => {
+    const siga = POR_ID.siga, t = AHORA - 4 * H + 11 * MIN;
+    const obj = armar({ [claveRonda('siga', t)]: '{}', [claveRonda('siga', t - 2 * H)]: '{}' }, t);
+    const alm = almacenContado(obj);
+    const h = await hechosR2(siga, alm);
+    assert.equal(h.r2UltimoMs, porLista(obj, siga, AHORA));
+    assert.ok(h.r2UltimoMs != null);
+    assert.equal(alm.c.listar, 2, 'el LIST de los dos días, como antes');
+    assert.equal(h.r2Ops.origen, 'listado_' + motivo);
+    assert.equal(h.r2Ops.listados, 2);
+  });
+}
+
+test('r2 · el GET de las marcas falla → LIST de respaldo; y si el LIST también falla, «no se pudo leer» (undefined)', async () => {
+  const siga = POR_ID.siga, t = AHORA - 2 * H;
+  const obj = { [claveRonda('siga', t)]: '{}', [claveMarca(t)]: JSON.stringify({ claves: [claveRonda('siga', t)] }) };
+  const alm = almacenContado(obj, { fallaMarcas: true });
+  const h = await hechosR2(siga, alm);
+  assert.equal(h.r2UltimoMs, t);
+  assert.equal(h.r2Ops.origen, 'listado_marca_no_se_pudo_leer');
+  const roto = { leer: async () => { throw new Error('R2 leer: HTTP 500'); }, listar: async () => { throw new Error('R2 listar: HTTP 500'); } };
+  assert.equal((await hechosR2(siga, roto)).r2UltimoMs, undefined);
+});
+
+test('r2 · temporada de heladas: las redes de la mini-ronda van por el LIST; las otras, por las marcas', async () => {
+  const julio = Date.parse('2027-07-10T18:00:00Z'), t = julio - 2 * H + 11 * MIN, tMini = julio - 30 * MIN;
+  const obj = { [claveRonda('siga', t)]: '{}', [claveRonda('siga', tMini)]: '{}', [claveRonda('ina', t)]: '{}',
+    [claveMarca(t)]: JSON.stringify({ claves: [claveRonda('siga', t), claveRonda('ina', t)] }) };
+  const a1 = almacenContado(obj);
+  const hs = await hechosR2(POR_ID.siga, a1, julio);
+  assert.equal(hs.r2UltimoMs, tMini, 'la mini-ronda (sin marca) se ve por el LIST');
+  assert.equal(hs.r2Ops.origen, 'listado_heladas');
+  const a2 = almacenContado(obj);
+  const hi = await hechosR2(POR_ID.ina, a2, julio);
+  assert.equal(hi.r2UltimoMs, t);
+  assert.equal(a2.c.listar, 0);
+});
+
+test('r2 · de 00 a 02 UTC la carpeta es la del día argentino anterior: mismo resultado sin LIST', async () => {
+  const ahora = Date.parse('2026-12-23T01:40:00Z'), t = Date.parse('2026-12-23T01:11:00Z');
+  const k = claveRonda('weatherlink', t, '.jsonl');
+  assert.ok(k.includes('/2026-12-22/0111.jsonl'));
+  const obj = { [k]: '{}', [claveMarca(t)]: JSON.stringify({ claves: [k] }) };
+  const alm = almacenContado(obj);
+  const h = await hechosR2(POR_ID.weatherlink, alm, ahora);
+  assert.equal(h.r2UltimoMs, t);
+  assert.equal(h.r2UltimoMs, porLista(obj, POR_ID.weatherlink, ahora));
+  assert.equal(alm.c.listar, 0);
+});
+
+test('r2 · las marcas se leen UNA vez por vuelta aunque haya varias redes en incidente', async () => {
+  const t = AHORA - 1 * H + 11 * MIN;
+  const obj = { [claveRonda('siga', t)]: '{}', [claveMarca(t)]: JSON.stringify({ claves: [claveRonda('siga', t)] }) };
+  const alm = almacenContado(obj), memo = new Map();
+  const h1 = await hechosR2(POR_ID.ina, alm, AHORA, memo);      // ina no tiene archivos: recorre todas las horas
+  const tras1 = alm.c.leidas.filter((k) => k.includes('/_rondas/')).length;
+  assert.equal(h1.r2Ops.marcas, tras1);
+  const h2 = await hechosR2(POR_ID.siga, alm, AHORA, memo);
+  assert.equal(alm.c.leidas.filter((k) => k.includes('/_rondas/')).length, tras1, 'la segunda red no repite los GET');
+  assert.equal(h2.r2Ops.marcas, 0);
+  assert.equal(h2.r2UltimoMs, t);
+  // y por la vuelta entera (robot.mjs pasa el memo): dos redes calladas, ningún LIST
+  const a2 = almacenContado(obj);
+  await correr({ lecturas: lecturas(AHORA, { siga: { ultimoDato: AHORA - 6 * H }, ina: { ultimoDato: AHORA - 6 * H } }), deps: { actions: actionsFalso(), almacen: a2 } });
+  assert.equal(a2.c.listar, 0);
+  const marcasLeidas = a2.c.leidas.filter((k) => k.includes('/_rondas/'));
+  assert.equal(new Set(marcasLeidas).size, marcasLeidas.length, 'ninguna marca se pide dos veces');
+});
+
+test('r2 · el registro lleva sólo conteos y una categoría', async () => {
+  const t = AHORA - 1 * H + 11 * MIN;
+  const obj = { [claveRonda('siga', t)]: '{}', [claveMarca(t)]: JSON.stringify({ claves: [claveRonda('siga', t)] }) };
+  const v = await correr({ lecturas: lecturas(AHORA, { siga: { ultimoDato: AHORA - 6 * H } }), deps: { actions: actionsFalso(), almacen: almacenContado(obj) } });
+  const e = v.eventos.find((x) => x.clave === 'fuente:siga');
+  assert.deepEqual(Object.keys(e.r2).sort(), ['comprobados', 'listados', 'marcas', 'origen']);
+  assert.match(e.r2.origen, /^[a-z_]+$/);
+  for (const k of ['comprobados', 'listados', 'marcas']) assert.equal(typeof e.r2[k], 'number');
+});
+
+test('r2 · 400 R2 al azar (marcas en regla, a medias, ilegibles, PUT perdidos, basura): SIEMPRE el mismo resultado que el LIST', async () => {
+  let s = 20261224;
+  const azar = () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const redes = [['siga', '.json'], ['ina', '.json'], ['weatherlink', '.jsonl']];
+  let porMarcas = 0, porLista2 = 0;
+  for (let i = 0; i < 400; i++) {
+    const ahora = Date.parse('2026-12-10T00:00:00Z') + Math.floor(azar() * 14 * 24 * 60) * MIN;
+    const obj = {};
+    const desde = Date.parse(diaARt(ahora - 24 * H) + 'T03:00:00Z');
+    for (let h = desde - 2 * H; h <= ahora; h += H) {
+      const r = azar();
+      const tope = Math.min(59, Math.floor((ahora - h) / MIN));
+      const claves = [];
+      for (const [red, ext] of redes) {
+        if (azar() < 0.4) continue;
+        const k = claveRonda(red, h + Math.floor(azar() * (tope + 1)) * MIN, ext);
+        claves.push(k);
+        if (r >= 0.6 || azar() < 0.93) obj[k] = '{}';      // a veces el PUT no llegó (queda sólo en la marca)
+      }
+      if (r < 0.25) { for (const k of claves) delete obj[k]; continue; }                 // esa hora no hubo ronda
+      if (r < 0.85) obj[claveMarca(h)] = JSON.stringify({ empezo: 'x', resumen: {}, claves });
+      else if (r < 0.95) obj[claveMarca(h)] = JSON.stringify({ empezo: 'x' });          // a medias / corriendo / vieja
+      else obj[claveMarca(h)] = 'no es json';
+      if (azar() < 0.1) obj[`estaciones-internas/siga/${diaARt(h)}/basura.txt`] = 'x';
+    }
+    if (azar() < 0.1) for (const k of Object.keys(obj)) if (k.includes('/_rondas/')) delete obj[k];
+    for (const [red] of redes) {
+      const f = POR_ID[red], alm = almacenContado(obj);
+      const h = await hechosR2(f, alm, ahora);
+      assert.equal(h.r2UltimoMs, porLista(obj, f, ahora), `caso ${i} ${red}`);
+      if (h.r2Ops.origen === 'marcas') { porMarcas++; assert.equal(alm.c.listar, 0); } else porLista2++;
+    }
+  }
+  assert.ok(porMarcas > 300 && porLista2 > 100, `se probaron los dos caminos (${porMarcas} por marcas, ${porLista2} por LIST)`);
+});
+
+test('r2 · ultimoDeMarcas: un archivo de la red de AL LADO con el mismo prefijo no cuenta (siga ≠ sigaX)', async () => {
+  const t = AHORA - 1 * H + 11 * MIN, k = `estaciones-internas/sigax/${diaARt(t)}/1711.json`;
+  const alm = almacenContado({ [k]: '{}', [claveMarca(t)]: JSON.stringify({ claves: [k] }) });
+  assert.deepEqual(await ultimoDeMarcas(alm, POR_ID.siga, [diaARt(AHORA - 24 * H), diaARt(AHORA)], AHORA), { ultimo: null });
+});
+
+test('r2 · dos archivos de la red en la misma hora: el último, como el LIST', async () => {
+  const h = Math.floor((AHORA - 2 * H) / H) * H, a = claveRonda('siga', h + 11 * MIN), b = claveRonda('siga', h + 45 * MIN);
+  const obj = { [a]: '{}', [b]: '{}', [claveMarca(h)]: JSON.stringify({ claves: [b, a] }) };
+  const r = await hechosR2(POR_ID.siga, almacenContado(obj));
+  assert.equal(r.r2UltimoMs, h + 45 * MIN);
+  assert.equal(r.r2UltimoMs, porLista(obj, POR_ID.siga, AHORA));
+  assert.equal(r.r2Ops.origen, 'marcas');
+});
+
+test('r2 · el único archivo es de la primera hora de la carpeta de AYER: lo encuentra recorriendo todas las marcas', async () => {
+  const desde = Date.parse(diaARt(AHORA - 24 * H) + 'T03:00:00Z'), t = desde + 11 * MIN, obj = {};
+  for (let h = desde; h <= AHORA; h += H) {
+    const ks = [claveRonda('ina', h + 11 * MIN)].concat(h === desde ? [claveRonda('siga', t)] : []);
+    for (const k of ks) obj[k] = '{}';
+    obj[claveMarca(h)] = JSON.stringify({ claves: ks });
+  }
+  const alm = almacenContado(obj);
+  const r = await hechosR2(POR_ID.siga, alm);
+  assert.equal(r.r2UltimoMs, t);
+  assert.equal(r.r2UltimoMs, porLista(obj, POR_ID.siga, AHORA));
+  assert.equal(alm.c.listar, 0);
+  // y la hora de ANTES de la carpeta de ayer no se pide (no está en el LIST de antes)
+  assert.ok(!alm.c.leidas.includes(claveMarca(desde - H)));
+});

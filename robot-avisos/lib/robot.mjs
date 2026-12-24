@@ -112,6 +112,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
   const { abiertas, evaluadas } = condiciones({ lecturas, ahoraMs, claves });
   const iso = new Date(ahoraMs).toISOString();
   const inc = {}, avisos = [], eventos = [], historial = [...(prev.historial || [])];
+  const memoMarcas = new Map();   // [r2] las marcas _rondas se leen una vez por vuelta (GET), para todas las fuentes
 
   for (const c of abiertas) {
     const p = prev.incidentes[c.clave];
@@ -120,9 +121,10 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     i.nombre = c.fuente ? c.fuente.nombre : c.nombre;
     const fuente = c.fuente;
     const toca = !p || p.esperando || ahoraMs - Date.parse(p.ultimoDiag || p.desde) >= REDIAG_H * H;
-    let hizo = [];
+    let hizo = [], r2Ops = null;
     if (fuente && toca && (c.tipo === 'fuente' || c.tipo === 'lectura')) {
-      const hechos = await juntarHechos(fuente, { ahoraMs, ...deps, sondear: c.tipo === 'fuente' ? deps.sondear : null });
+      const hechos = await juntarHechos(fuente, { ahoraMs, ...deps, memoMarcas, sondear: c.tipo === 'fuente' ? deps.sondear : null });
+      r2Ops = hechos.r2Ops || null;
       const d = c.tipo === 'fuente' ? diagnosticar(fuente, hechos, { nuestroMs: c.nuestroMs, ahoraMs })
         : { causa: 'lectura', hallazgos: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? [`El RADAR_TOKEN ${hechos.token === 'vencido' ? 'está vencido o revocado' : 'no tiene permiso sobre hn-radar'}.`] : ['No se pudo leer hn-radar (¿la API de GitHub?).'],
           acciones: [], queHacer: hechos.token === 'vencido' || hechos.token === 'sin-permiso' ? 'renovar el secreto RADAR_TOKEN de hn-colectores (Settings → Secrets → Actions)' : null };
@@ -142,7 +144,7 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     // ¿mail ahora? Nunca dos veces; no mientras se espera la verificación de un arreglo; la lectura recién en la 2.ª vuelta.
     const silencioOrigen = origenAlResumen && i.causa === 'origen';
     if (!i.avisado && !i.esperando && !silencioOrigen && !(c.tipo === 'lectura' && !p)) avisos.push({ clave: c.clave, ...i });
-    if (!p || hizo.length) eventos.push({ clave: c.clave, evento: p ? 'arreglo' : 'abre', causa: i.causa, acciones: hizo.map((a) => a.tipo + (a.ok ? '' : ':falló')) });
+    if (!p || hizo.length) eventos.push({ clave: c.clave, evento: p ? 'arreglo' : 'abre', causa: i.causa, acciones: hizo.map((a) => a.tipo + (a.ok ? '' : ':falló')), ...(r2Ops ? { r2: r2Ops } : {}) });
     inc[c.clave] = i;
   }
 

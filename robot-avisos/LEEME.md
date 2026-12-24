@@ -24,7 +24,7 @@ El 20/12 llegaron 11 mails de SATCHI y el 21/12, 7, más unos 8 de estaciones, u
    - **Lo nuestro.** Mira, en este orden:
      - las corridas del workflow: si falló, en qué paso; si quedó trabada más allá de su tope;
      - el `RADAR_TOKEN`;
-     - el último archivo en R2 contra la base;
+     - el último archivo en R2 contra la base. Sale de las marcas `_rondas/<hora>.json` de la ronda, leídas con GET (clase B) de la hora más nueva para atrás, una vez por vuelta. Va al LIST de los dos días (clase A, como antes) sólo si no hay ninguna marca, si una marca más nueva no tiene `claves` o está rota, si un GET falla, si el archivo anotado no está en R2, o para las redes de heladas en temporada. Da el mismo resultado que el LIST: lo controlan 400 R2 al azar en los tests;
      - el freno `_cortes.json`.
 3. **Arreglo** (con un tope de 2 intentos por incidente):
    - cancela la vuelta trabada y relanza la Action;

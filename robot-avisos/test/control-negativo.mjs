@@ -74,6 +74,20 @@ const MUTANTES = [
   ['caché · sin clave escribe igual', ME, 'if (dir && clave) { try {', 'if (dir) { try {'],
   ['caché · acepta una copia en claro (plantada)', ME, 'JSON.parse(descifrar(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), \'utf8\'), clave))', 'JSON.parse(fs.readFileSync(path.join(dir, ARCHIVO_CACHE), \'utf8\'))'],
 
+  // [r2 · 24/12] el último archivo desde las marcas _rondas: mismo resultado que el LIST
+  ['r2 · no comprueba que el archivo anotado exista', D, "return b ? { ultimo: top.t } : { respaldo: 'archivo_anotado_falta' };", 'return { ultimo: top.t };'],
+  ['r2 · una marca sin claves no manda al LIST', D, "if (marca === 'ilegible' || !Array.isArray(marca.claves)) return { respaldo: 'marca_sin_claves' };", "if (marca === 'ilegible' || !Array.isArray(marca.claves)) continue;"],
+  ['r2 · sin ninguna marca da «nada» (no va al LIST)', D, "return alguna ? { ultimo: null } : { respaldo: 'sin_marcas' };", 'return { ultimo: null };'],
+  ['r2 · ignora la temporada de heladas', D, "if (FUENTES_HELADAS.includes(fuente.id) && tocaTemporadaHeladas(desde, ahoraMs)) return { respaldo: 'heladas' };", ''],
+  ['r2 · le cree a una clave de otra hora', D, "if (Math.floor(t / H) * H !== h) return { respaldo: 'marca_rara' };", ''],
+  ['r2 · toma el primero de la hora, no el último', D, 'if (!top || t > top.t) top = { t, k };', 'if (!top || t < top.t) top = { t, k };'],
+  ['r2 · no mira la hora de ahora', D, 'for (let h = Math.floor(ahoraMs / H) * H + H; h >= desde; h -= H)', 'for (let h = Math.floor(ahoraMs / H) * H - H; h >= desde; h -= H)'],
+  ['r2 · no mira el día de ayer entero', D, 'for (let h = Math.floor(ahoraMs / H) * H + H; h >= desde; h -= H)', 'for (let h = Math.floor(ahoraMs / H) * H + H; h >= desde + 12 * H; h -= H)'],
+  ['r2 · el GET que falla no manda al LIST', D, "catch { return { respaldo: 'marca_no_se_pudo_leer' }; }", 'catch { continue; }'],
+  ['r2 · sin memo (cada red relee las marcas)', D, 'if (memo && memo.has(k)) return memo.get(k);', ''],
+  ['r2 · la vuelta no comparte las marcas', RB, '...deps, memoMarcas, sondear:', '...deps, sondear:'],
+  ['r2 · el registro sin los conteos', RB, "...(r2Ops ? { r2: r2Ops } : {})", ''],
+
   ['público · imprime los ids de estación', M, 'const publico = { abiertos: clavesPublicas(Object.keys(estado.incidentes))', 'const publico = { abiertos: Object.keys(estado.incidentes)'],
 ];
 
