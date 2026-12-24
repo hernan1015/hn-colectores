@@ -6,16 +6,18 @@
 
 **El Visible (band_02) ya no se precocina** (r2 · T1, 24/12/2026, pedido de local con el OK del maker, para bajar las operaciones clase A de R2). De noche no muestra nada y a z3-z5 de día se ve como GeoColor. Está en `PRODUCTOS_RETIRADOS`:
 - no se le pide nada a SLIDER ni se escribe ninguna tesela nueva (`slider/band_02/{tiempo}/{z}/{x}/{y}.png` deja de existir para los tiempos nuevos);
-- lo que ya había se **drena** con la retención diferida de siempre: en ~6 h (más los 5 min de espera) sus tiempos pasan a `borrar` y sus teselas se borran;
-- su índice `slider/band_02/indice.json` queda con `retirado: true`, `tiempos: {}` y `borrar: []`, y ya no se reescribe. El relevo lo lee como «sin tiempos completos» y va a CIRA en vivo.
+- **lo que ya había NO SE TOCA** (borrar en R2 necesita el OK del maker): con `DRENAR_RETIRADOS = false`, como viene, ni se lee su índice. Quedan las teselas de los tiempos que estaban en la retención (6 h: unos 36 tiempos, más los que esperaban en `borrar`), a lo sumo ~37 × 106 ≈ 3.900 objetos (≈ 200 MB a ~55 KB por tesela), y `slider/band_02/indice.json` tal cual. El relevo sólo usa los tiempos que SLIDER todavía lista (~17 h): después, va a CIRA en vivo;
+- **para limpiarlo, con el OK:** `DRENAR_RETIRADOS = true`. La retención diferida de siempre lo drena sola en ~6 h (más los 5 min de espera): los tiempos pasan a `borrar`, se borran sus teselas (DELETE es gratis; unos 2 PUT de índice por corrida mientras dura) y el índice queda con `retirado: true`, `tiempos: {}` y `borrar: []`, sin reescribirse más. Sin el OK, la retención **no** las saca sola.
 
 **z5 sólo en la caja de la Argentina** (r2 · T2, 24/12/2026, mismo pedido):
 - `ARGENTINA`: los extremos de la Argentina **con Malvinas**, sin la Antártida ni las Georgias y Sandwich del Sur. Salen de Georef Argentina (IGN), provincias (hn-agro `tools/datos/georef-provincias-2026-10-07.geojson`): oeste −73,566589 (Santa Cruz), este −53,637383 (Misiones), sur −55,063507 (cabo San Pío, Tierra del Fuego), norte −21,780857 (Jujuy). Malvinas (−61,46 a −57,69; −52,92 a −51,00) queda adentro.
 - `BORDE_TESELAS_Z5 = 1`: una tesela z5 (11,25° de longitud) de borde alrededor. La caja queda en las teselas z5 x 8 a 12 e y 16 a 22, o sea de −90° a −33,75° y de 0° a −61,6° (el recorte la corta en −60° y −20°). Son 35 teselas z5.
 - Sin el borde serían 15 teselas z5 (x 9 a 11, y 17 a 21); con la caja aproximada del pedido (O −76, E −50, S −56, N −20), 18. Con el contorno real más un anillo de una tesela (en vez de una caja), 30.
 - z3 y z4 siguen para todo el recorte. Fuera de la caja, z5 lo arma el relevo en vivo.
-- El índice lo dice en `caja`: `{ desde_z: 5, "5": { x0: 8, x1: 12, y0: 16, y1: 22 }, argentina, borde_teselas_z5 }` (el formato x0/x1/y0/y1 del relevo).
+- Un tiempo queda `completo` con todas las teselas de adentro de la caja (las de afuera no se cuentan como faltantes: no forman parte del plan).
+- El índice lo dice en `z_caja: { "5": { x0: 8, x1: 12, y0: 16, y1: 22 } }` (el campo que lee el relevo de hn-agro, _v1984: índices de tesela z5, bordes incluidos) y, con más detalle, en `caja`: `{ desde_z: 5, "5": { x0: 8, x1: 12, y0: 16, y1: 22 }, argentina, borde_teselas_z5 }` (el formato x0/x1/y0/y1 del relevo).
 - **El borrado usa siempre la geometría entera** (las 106), así también se van las z5 de afuera de la caja que escribió la versión anterior. Un DELETE de una clave que no está es gratis.
+- **Las cuentas de PUT** (revisión n3-r2-z5-argentina v1 de Codex): en régimen, cada corrida suma un tiempo nuevo y vence otro por producto, así que el índice se escribe **dos veces** por producto (después de las teselas y en la retención). Por corrida y producto: 69 teselas + 2 índices = 71. Por día: 144 × 2 × 71 = **20.448** (antes de T1: 144 × 3 × 108 = 46.656; con T1 sola: 144 × 2 × 108 = 31.104). Por mes: **613.440** en 30 días y **633.888** en 31, sin reintentos. Con los otros depósitos (~193.000 por 30 días): ≈ **806.000** (30 días) y ≈ **833.000** (31 días). Un tiempo incompleto que se rehace, o varios tiempos pendientes, suman índices.
 
 **La medición de las teselas transparentes** (r2 · T3, 24/12/2026; **sólo se mide, todavía se escriben todas**):
 - Por tesela: ¿alfa 0 en los 65.536 píxeles? Y aparte: ¿tuvo **todas** sus nativas («ok») o **alguna falla** (una nativa que faltó, un error o un timeout)? Las «con falla» son las que hoy no se escriben (la regla de la _v1829); se cuentan para saber cuántas serían, pero nunca podrían declararse «transparentes».
@@ -69,7 +71,7 @@ PRECOCIDO_ON=si MODO=seco PUBLICO_CARPETA=/una/carpeta node gremlin/precocido.mj
 
 ```
 cd gremlin
-node --test test/precocido.test.mjs     # 40 tests, sin red
+node --test test/precocido.test.mjs     # 41 tests, sin red
 node test/control-precocido.mjs         # control negativo contado (mutantes), en una carpeta temporal fuera del repo
 ```
 

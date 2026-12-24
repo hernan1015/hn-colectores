@@ -52,6 +52,7 @@ const MUTANTES = [
   // [r2 · T1] el visible fuera del precocido; lo que quedó se drena
   ['band_02 de vuelta en el precocido', F, "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);", "export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'band_02', 'gremlin']);"],
   ['los retirados no se drenan', F, '    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;', '    retiradosLeidos++;'],
+  ['drena los retirados sin el OK del maker', F, 'export const DRENAR_RETIRADOS = false;', 'export const DRENAR_RETIRADOS = true;'],
   ['el retirado sin la marca en el índice', F, '...(retirado ? { retirado: true } : {}),', ''],
   // [r2 · T2] z5 sólo en la caja de la Argentina y sus bordes; el borrado, con la geometría entera
   ['z5 sin la caja', F, '      if ((!caja || enCaja(z, x, y)) && !validarTesela(prod, z, x, y)', '      if (!validarTesela(prod, z, x, y)'],
@@ -59,6 +60,7 @@ const MUTANTES = [
   ['la caja sin el borde', F, 'export const BORDE_TESELAS_Z5 = 1;', 'export const BORDE_TESELAS_Z5 = 0;'],
   ['la caja sin Misiones', F, 'este: -53.637383,', 'este: -57,'],
   ['la caja también en z4', F, 'if (z < Z_CAJA) return true;', 'if (z < Z_CAJA - 1) return true;'],
+  ['el índice sin z_caja', F, '  z_caja: { [Z_CAJA]: cajaZ(Z_CAJA) },', ''],
   ['el índice sin la caja', F, '[Z_CAJA]: cajaZ(Z_CAJA), ', ''],
   // [r2 · T3] sólo medir las transparentes (se escriben igual), «ok» aparte de «con falla», sin contar dos veces
   ['transparente: la falla contada como ok', F, 'const ok = rp.faltan === 0 && s.nat.every((k) => imgs.has(k)), vacia', 'const ok = true, vacia'],
