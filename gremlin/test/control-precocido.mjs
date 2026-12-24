@@ -60,6 +60,13 @@ const MUTANTES = [
   ['la caja sin Misiones', F, 'este: -53.637383,', 'este: -57,'],
   ['la caja también en z4', F, 'if (z < Z_CAJA) return true;', 'if (z < Z_CAJA - 1) return true;'],
   ['el índice sin la caja', F, '[Z_CAJA]: cajaZ(Z_CAJA), ', ''],
+  // [r2 · T3] sólo medir las transparentes (se escriben igual), «ok» aparte de «con falla», sin contar dos veces
+  ['transparente: la falla contada como ok', F, 'const ok = rp.faltan === 0 && s.nat.every((k) => imgs.has(k)), vacia', 'const ok = true, vacia'],
+  ['transparente: deja de escribirlas', F, 'if (vacia) v[ok ? 2 : 3]++;\n      }', 'if (vacia) v[ok ? 2 : 3]++;\n        if (vacia) continue;\n      }'],
+  ['transparente: el alfa mal mirado', F, 'for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 0) return false;', 'for (let i = 0; i < rgba.length; i += 4) if (rgba[i] !== 0) return false;'],
+  ['transparente: no descuenta al rehacer', F, 'if (previo && previo.tr) acumularMedicion(acum, diaDeT(t), previo.tr, -1);', ''],
+  ['transparente: la medición fuera del índice', F, ', tr: med };', ' };'],
+  ['transparente: el acumulado sin recorte de días', F, '  for (const dia of Object.keys(out).sort().slice(0, -DIAS_MEDICION)) delete out[dia];', ''],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];
 function correrCon(nombre, archivo, viejo, nuevo) {

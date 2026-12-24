@@ -25,6 +25,8 @@ const porTiempo = P.teselasDe('gremlin', 3).length + P.teselasDe('gremlin', 4).l
 const porTiempoEntero = [3, 4, 5].reduce((a, z) => a + P.teselasDe('gremlin', z, { caja: false }).length, 0);
 // [r2 · T2] las nativas de GREMLIN por tiempo: zs 0 (1), zs 1 (4) y zs 2 (las de la caja de z5)
 const natPorTiempo = P.planTiempo('gremlin', T.at(-1)).nativas.size;
+// [r2 · T3] la medición de un tiempo con las nativas opacas del SLIDER falso: ninguna transparente
+const TR_OPACO = { 3: [9, 0, 0, 0], 4: [25, 0, 0, 0], 5: [35, 0, 0, 0] };
 
 test('la copia de la lib del relevo es textual (sha256 de hn-agro netlify/functions/lib/satelite-slider.mjs @ af3412df)', () => {
   const b = fs.readFileSync(new URL('satelite-slider.copia.mjs', LIB));
@@ -75,7 +77,7 @@ test('real: las teselas en slider/{producto}/{tiempo}/{z}/{x}/{y}.png, PNG váli
   const ind = leerIndice(dir, 'gremlin');
   assert.equal(ind.v, 1); assert.equal(ind.z_min, 3); assert.equal(ind.z_max, 5); assert.equal(ind.ruta, 'slider/gremlin/{tiempo}/{z}/{x}/{y}.png');
   assert.equal(ind.cita, 'GREMLIN (CIRA) · GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER');
-  assert.deepEqual(ind.tiempos[t], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5] });
+  assert.deepEqual(ind.tiempos[t], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5], tr: TR_OPACO });
   // UA en todos, y sólo las nativas que hacen falta (zs 0, 1 y 2)
   assert.ok(delColector.every((p) => p.ua === 'hn-colector/1.0'));
   const nat = delColector.filter((p) => p.url.endsWith('.png'));
@@ -331,7 +333,7 @@ test('[reintento] un 500 intermitente de R2 se reintenta y el tiempo queda compl
   assert.equal(r.completos, 1); assert.equal(r.escrituras_fallidas, 0); assert.equal(r.sin_publicar, 0);
   assert.ok(r.reintentos > 0); assert.equal(f.teselas().length, porTiempo);
   assert.equal(f.intentos('PUT', 'slider/gremlin/indice.json'), 3);
-  assert.deepEqual(f.indice().tiempos[T.at(-1)], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5] });
+  assert.deepEqual(f.indice().tiempos[T.at(-1)], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5], tr: TR_OPACO });
   assert.ok(lineas.some((l) => l === 'precocido: reintento:almacen http 500 (2/4)'));
   assert.ok(lineas.at(-1).includes(r.reintentos + ' reintentos · 0 escrituras fallidas'));
 });
@@ -371,7 +373,7 @@ test('[reintento] 500 persistentes en UNA tesela: el tiempo NO se publica (ni ga
   // la próxima corrida, con R2 sano, lo rehace como primer intento
   romper = false;
   const r2 = await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-2) }).fetchFn });
-  assert.equal(r2.completos, 1); assert.deepEqual(f.indice().tiempos[T.at(-1)], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5] });
+  assert.equal(r2.completos, 1); assert.deepEqual(f.indice().tiempos[T.at(-1)], { estado: 'completo', n: porTiempo, faltan: 0, intentos: 1, z: [3, 5], tr: TR_OPACO });
 });
 
 test('[reintento] con 20 escrituras fallidas en la corrida se corta (error:almacen tope-de-fallas) y no se empieza otro tiempo', async () => {
@@ -523,4 +525,56 @@ test('[r2 · T2] el borrado se lleva también las z5 de afuera de la caja que es
   await correr({ almacen: alm, fetchFn: nuevoSlider('04:40').fetchFn, ahoraMs: Date.parse('2026-11-19T05:05:00Z') });
   await correr({ almacen: alm, fetchFn: nuevoSlider('04:50').fetchFn, ahoraMs: Date.parse('2026-11-19T05:15:00Z') });
   assert.equal(pngs(dir).filter((k) => k.includes('/' + t + '/')).length, 0, 'ni una del tiempo vencido, de adentro o de afuera de la caja');
+});
+
+/* [r2 · T3 · 24/12] SÓLO MEDIR LAS TRANSPARENTES (alfa 0 en todo), por producto y zoom, «ok» (todas las nativas) o «con falla»; se escriben igual */
+const nativaVacia = Buffer.from(SS.codificarPng(678, 678, new Uint8Array(678 * 678 * 4)));   // una nativa de SLIDER toda transparente
+test('[r2 · T3] todaTransparente: alfa 0 en todos los píxeles; un solo píxel con alfa ya no', () => {
+  const a = new Uint8Array(256 * 256 * 4);
+  assert.equal(P.todaTransparente(a), true);
+  a[3 + 4 * 1000] = 1; assert.equal(P.todaTransparente(a), false);
+  const b = new Uint8Array(256 * 256 * 4).fill(255); for (let i = 3; i < b.length; i += 4) b[i] = 0;
+  assert.equal(P.todaTransparente(b), true, 'el color no importa, sólo el alfa');
+});
+
+test('[r2 · T3] una corrida con nativas transparentes: todas cuentan como transparentes «ok», en el registro y en el índice, y SE ESCRIBEN IGUAL', async () => {
+  const dir = carpetaTemporal(), logs = [], s = sliderFalso({ tiempos: T.slice(-1), tesela: () => nativaVacia });
+  const r = await correr({ almacen: ALM.almacenCarpeta(dir), fetchFn: s.fetchFn, log: (l) => logs.push(String(l)) });
+  assert.equal(r.completos, 1); assert.equal(pngs(dir).length, porTiempo, 'todavía se escriben todas');
+  assert.deepEqual(r.transparentes.gremlin, { 3: [9, 0, 9, 0], 4: [25, 0, 25, 0], 5: [35, 0, 35, 0] });
+  const ind = leerIndice(dir, 'gremlin'), t = T.at(-1), dia = t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8);
+  assert.deepEqual(ind.tiempos[t].tr, { 3: [9, 0, 9, 0], 4: [25, 0, 25, 0], 5: [35, 0, 35, 0] });
+  assert.deepEqual(ind.transparentes, { [dia]: { tiempos: 1, z: { 3: [9, 0, 9, 0], 4: [25, 0, 25, 0], 5: [35, 0, 35, 0] } } });
+  const l = logs.find((x) => x.startsWith('precocido · transparentes gremlin:'));
+  assert.equal(l, 'precocido · transparentes gremlin: z3 9/9 ok · 0/0 con falla · z4 25/25 ok · 0/0 con falla · z5 35/35 ok · 0/0 con falla');
+  assert.ok(/^[^A-Za-z]*precocido · transparentes gremlin:[ 0-9/·zokncfal]*$/.test(l), 'sólo números');
+});
+
+test('[r2 · T3] con nativas de verdad (opacas) no hay transparentes; con una nativa que falta, sus teselas van a «con falla», nunca a «ok»', async () => {
+  const dir = carpetaTemporal();
+  const r = await correr({ almacen: ALM.almacenCarpeta(dir), fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn });
+  assert.deepEqual(Object.values(r.transparentes.gremlin).map((v) => v[2] + v[3]), [0, 0, 0]);
+  // nativas transparentes y UNA que falta (404): las teselas que la usaban son «con falla» (y transparentes); ninguna «ok» de más
+  const dir2 = carpetaTemporal();
+  const s = sliderFalso({ tiempos: T.slice(-1), tesela: (t, f, c) => (f === 2 && c === 1 ? { status: 404 } : nativaVacia) });
+  const r2 = await correr({ almacen: ALM.almacenCarpeta(dir2), fetchFn: s.fetchFn });
+  const m = r2.transparentes.gremlin, conFalla = Object.values(m).reduce((a, v) => a + v[1], 0);
+  assert.equal(conFalla, r2.teselas_faltantes); assert.ok(conFalla > 0);
+  for (const v of Object.values(m)) { assert.equal(v[2], v[0] - v[1], 'las ok son todas transparentes'); assert.equal(v[3], v[1], 'las con falla, también, pero aparte'); }
+});
+
+test('[r2 · T3] un tiempo que se rehace no se cuenta dos veces en el acumulado del día; el acumulado valida y guarda 14 días', async () => {
+  const dir = carpetaTemporal(), alm = ALM.almacenCarpeta(dir); let romper = true;
+  const s = sliderFalso({ tiempos: T.slice(-1), tesela: (t, f, c) => (romper && f === 2 && c === 1 ? { status: 404 } : nativaVacia) });
+  await correr({ almacen: alm, fetchFn: s.fetchFn });
+  romper = false;
+  await correr({ almacen: alm, fetchFn: s.fetchFn });
+  const ind = leerIndice(dir, 'gremlin'), d = Object.values(ind.transparentes);
+  assert.equal(d.length, 1); assert.equal(d[0].tiempos, 1);
+  assert.deepEqual(d[0].z, { 3: [9, 0, 9, 0], 4: [25, 0, 25, 0], 5: [35, 0, 35, 0] });
+  // validación: algo raro → de cero; más de 14 días → los últimos 14
+  assert.deepEqual(P.medicionDe({ '2026-12-01': { tiempos: -1, z: {} } }), {});
+  assert.deepEqual(P.medicionDe({ 'x': { tiempos: 1, z: {} } }), {});
+  const muchos = {}; for (let i = 1; i <= 20; i++) muchos['2026-12-' + String(i).padStart(2, '0')] = { tiempos: 1, z: { 3: [1, 0, 1, 0] } };
+  const k = Object.keys(P.medicionDe(muchos)); assert.equal(k.length, 14); assert.equal(k[0], '2026-12-07');
 });

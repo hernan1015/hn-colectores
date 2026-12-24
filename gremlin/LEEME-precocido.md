@@ -17,13 +17,21 @@
 - El índice lo dice en `caja`: `{ desde_z: 5, "5": { x0: 8, x1: 12, y0: 16, y1: 22 }, argentina, borde_teselas_z5 }` (el formato x0/x1/y0/y1 del relevo).
 - **El borrado usa siempre la geometría entera** (las 106), así también se van las z5 de afuera de la caja que escribió la versión anterior. Un DELETE de una clave que no está es gratis.
 
+**La medición de las teselas transparentes** (r2 · T3, 24/12/2026; **sólo se mide, todavía se escriben todas**):
+- Por tesela: ¿alfa 0 en los 65.536 píxeles? Y aparte: ¿tuvo **todas** sus nativas («ok») o **alguna falla** (una nativa que faltó, un error o un timeout)? Las «con falla» son las que hoy no se escriben (la regla de la _v1829); se cuentan para saber cuántas serían, pero nunca podrían declararse «transparentes».
+- Por corrida, en el registro (sólo números): `precocido · transparentes gremlin: z3 a/b ok · c/d con falla · z4 …`, donde a = transparentes con todas sus nativas, b = teselas con todas, c = transparentes con falla y d = teselas con falla.
+- En el índice que ya se escribe (sin PUT de más):
+  - cada tiempo lleva `tr: { "3": [teselas, con_falla, transparentes_ok, transparentes_con_falla], "4": …, "5": … }`;
+  - `transparentes`: el acumulado por **día UTC del tiempo**, `{ "AAAA-MM-DD": { tiempos, z: { "3": [las mismas 4 cuentas] } } }`, de los últimos 14 días. Un tiempo que se rehace (estaba incompleto) descuenta lo que se había contado: no se cuenta dos veces.
+- Para la decisión de la tarea 3 (no escribirlas): leer los dos índices unos días, con y sin tormentas, y mirar la columna transparentes_ok contra teselas.
+
 **Cita:** «GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER». En GREMLIN, «GREMLIN (CIRA) · …». Va en cada índice.
 
 ## Qué queda en el depósito público (`PRECOCIDO_DEPOSITO`, `satchi-slider` por defecto)
 
 ```
 slider/{producto}/{tiempo}/{z}/{x}/{y}.png    una tesela de 256 × 256 (RGBA), Cache-Control: public, max-age=86400, immutable
-slider/{producto}/indice.json                 { v, producto, z_min, z_max, recorte, caja, ruta, cita, tiempos: { t: { estado, n, faltan, intentos } }, borrar }
+slider/{producto}/indice.json                 { v, producto, z_min, z_max, recorte, caja, ruta, cita, tiempos: { t: { estado, n, faltan, intentos, z, tr } }, borrar, transparentes }
 ```
 
 ## Las reglas
@@ -61,7 +69,7 @@ PRECOCIDO_ON=si MODO=seco PUBLICO_CARPETA=/una/carpeta node gremlin/precocido.mj
 
 ```
 cd gremlin
-node --test test/precocido.test.mjs     # 36 tests, sin red
+node --test test/precocido.test.mjs     # 40 tests, sin red
 node test/control-precocido.mjs         # control negativo contado (mutantes), en una carpeta temporal fuera del repo
 ```
 

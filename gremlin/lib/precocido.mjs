@@ -15,6 +15,10 @@
 // siguen para todo el recorte (Sudamérica); z5, sólo en CAJA_Z5 (la Argentina con Malvinas, más UNA tesela z5 de borde). Fuera de la
 // caja, z5 lo arma el relevo en vivo. El índice lo dice en `caja` (en teselas por zoom, el formato x0/x1/y0/y1 del relevo). El
 // borrado usa SIEMPRE la geometría entera (sin la caja), así también se van las z5 de afuera que escribió la versión anterior.
+// [r2 · T3 · 24/12/2026] SÓLO SE MIDE CUÁNTAS TESELAS SALEN TRANSPARENTES (alfa 0 en los 65.536 píxeles), por producto y zoom, separando
+// las que tuvieron TODAS sus nativas («ok») de las que tuvieron alguna falla («falla»). TODAVÍA SE ESCRIBEN TODAS, igual que antes. El
+// conteo va al registro (sólo números) y al índice que ya se escribe, sin PUT de más: en cada tiempo (`tr`) y acumulado por día UTC del
+// tiempo (`transparentes`, los últimos DIAS_MEDICION días). Un tiempo que se rehace descuenta su medición anterior: no se cuenta dos veces.
 // LA REGLA DE LA _v1829: un fallo parcial nunca es una imagen buena. Una tesela a la que le faltó una nativa NO SE ESCRIBE (la página y el
 // relevo, al no encontrarla, van a CIRA como hoy); el tiempo queda «incompleto» con la cantidad que falta, y se reintenta.
 // EL ORDEN DE LAS ESCRITURAS: primero las teselas, después el índice (el índice nunca nombra un tiempo cuyas teselas no estén). Al borrar,
@@ -102,6 +106,33 @@ export async function conReintento(fn, { esperar, log, reloj = Date.now, vence =
     }
   }
 }
+// ---------- [r2 · T3] la medición de las transparentes ----------
+export const DIAS_MEDICION = 14;
+/** ¿alfa 0 en todos los píxeles? (RGBA) */
+export function todaTransparente(rgba) { for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 0) return false; return true; }
+/** la medición de un tiempo, vacía: por zoom [teselas, con_falla, transparentes_ok, transparentes_con_falla] */
+export const medicionVacia = (zMin, zMax) => { const m = {}; for (let z = zMin; z <= zMax; z++) m[z] = [0, 0, 0, 0]; return m; };
+const medOk = (m) => !!m && typeof m === 'object' && !Array.isArray(m) && Object.entries(m).every(([z, v]) => /^\d$/.test(z) && Array.isArray(v) && v.length === 4 && v.every((n) => Number.isInteger(n) && n >= 0));
+/** suma (signo +1) o resta (−1) la medición de un tiempo al acumulado por día: { 'AAAA-MM-DD': { tiempos, z: { '3': [..4] } } } */
+export function acumularMedicion(acum, dia, m, signo = 1) {
+  if (!medOk(m)) return acum;
+  const d = acum[dia] || (acum[dia] = { tiempos: 0, z: {} });
+  d.tiempos = Math.max(0, d.tiempos + signo);
+  for (const [z, v] of Object.entries(m)) { const a = d.z[z] || (d.z[z] = [0, 0, 0, 0]); for (let i = 0; i < 4; i++) a[i] = Math.max(0, a[i] + signo * v[i]); }
+  return acum;
+}
+/** el acumulado leído del índice, validado y recortado a los últimos DIAS_MEDICION días (si no valida, se empieza de cero) */
+export function medicionDe(j) {
+  const out = {};
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return out;
+  for (const [dia, d] of Object.entries(j)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dia) || !d || !Number.isInteger(d.tiempos) || d.tiempos < 0 || !medOk(d.z)) return {};
+    out[dia] = { tiempos: d.tiempos, z: Object.fromEntries(Object.entries(d.z).map(([z, v]) => [z, v.slice()])) };
+  }
+  for (const dia of Object.keys(out).sort().slice(0, -DIAS_MEDICION)) delete out[dia];
+  return out;
+}
+const diaDeT = (t) => t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8);
 export const CACHE_TESELA = 'public, max-age=86400, immutable';
 export const CACHE_INDICE = 'public, max-age=30';
 const HORA = 3600000;
@@ -194,7 +225,8 @@ export function indiceDe(j, prod, retirado = false) {
     if (vistos.has(b.t) || Object.prototype.hasOwnProperty.call(j.tiempos, b.t)) return nuevo;   // disjuntos, sin repetidos
     vistos.add(b.t);
   }
-  return { ind: { ...cabecera(prod, retirado), tiempos: { ...j.tiempos }, borrar: borrar.map((b) => ({ t: String(b.t), salio: b.salio })) }, roto: false };
+  return { ind: { ...cabecera(prod, retirado), tiempos: { ...j.tiempos }, borrar: borrar.map((b) => ({ t: String(b.t), salio: b.salio })),
+    transparentes: medicionDe(j.transparentes) }, roto: false };
 }
 async function enParalelo(lista, n, fn) {
   const out = new Array(lista.length); let i = 0;
@@ -216,7 +248,7 @@ export async function correr({
   const vence = reloj() + presupuestoMs;
   const res = { estado: 'ok', pedidos: 0, nativas: 0, nativas_malas: 0, tiempos_slider: 0, pendientes: 0, guardados: 0, completos: 0, incompletos: 0,
     teselas: 0, teselas_noche: 0, teselas_faltantes: 0, bytes: 0, sacados: 0, borrados: 0, productos_caidos: 0,
-    reintentos: 0, escrituras_fallidas: 0, sin_publicar: 0, indices_fallidos: 0 };
+    reintentos: 0, escrituras_fallidas: 0, sin_publicar: 0, indices_fallidos: 0, transparentes: {} };
   if (llave !== 'si') { log('precocido: llave apagada (PRECOCIDO_ON no vale «si»): no hago nada'); return { ...res, estado: 'apagado' }; }
   if (!almacen) throw new Error('precocido: sin almacén (faltan las llaves del depósito público o PUBLICO_CARPETA)');
   const maxPedidos = acotarTope(tope), ret = acotarRetencion(retencionH), zM = Math.max(Z_MIN, Math.min(6, Number(zMax) || Z_MAX));
@@ -307,11 +339,15 @@ export async function correr({
     }
     let faltan = 0, escritas = 0;
     const transparente = codificarPng(TESELA, TESELA, new Uint8Array(TESELA * TESELA * 4));
-    const aEscribir = [];
+    const aEscribir = [], med = medicionVacia(Z_MIN, zM);
     for (const s of plan.teselas) {
       if (s.noche) { aEscribir.push({ s, png: transparente }); res.teselas_noche++; continue; }
       const m = new Map(s.nat.map((k) => [k.slice(k.indexOf(':') + 1), imgs.get(k)]));
       const rp = reproyectar(prod, t, s.z, s.x, s.y, m);
+      { // [r2 · T3] SÓLO MEDIR: ¿todas sus nativas? ¿alfa 0 en todo? (se escribe igual que antes)
+        const ok = rp.faltan === 0 && s.nat.every((k) => imgs.has(k)), vacia = todaTransparente(rp.rgba), v = med[s.z];
+        v[0]++; if (!ok) v[1]++; if (vacia) v[ok ? 2 : 3]++;
+      }
       if (rp.faltan > 0) { faltan++; continue; }   // a un píxel le faltó su nativa: NO se escribe (la regla de la _v1829)
       aEscribir.push({ s, png: codificarPng(TESELA, TESELA, rp.rgba) });
     }
@@ -323,12 +359,19 @@ export async function correr({
       escritas++; res.bytes += b.length;
     });
     res.teselas += escritas; res.teselas_faltantes += faltan;
+    { const rp = res.transparentes[prod] || (res.transparentes[prod] = medicionVacia(Z_MIN, zM));   // [r2 · T3] por corrida, lo procesado
+      for (const [z, v] of Object.entries(med)) { const a = rp[z] || (rp[z] = [0, 0, 0, 0]); for (let i = 0; i < 4; i++) a[i] += v[i]; } }
     if (fallidas > 0) {   // [reintento] el almacén no tomó alguna tesela: el tiempo NO se publica ni gasta un intento; la próxima lo rehace
       res.sin_publicar++; log(`precocido: un tiempo con ${fallidas} teselas que el almacén no tomó; no lo publico`);
       continue;
     }
     const estado = faltan === 0 ? 'completo' : 'incompleto', previo = e.ind.tiempos[t];
-    e.ind.tiempos[t] = { estado, n: escritas, faltan, intentos: (previo?.intentos || 0) + 1, z: [Z_MIN, zM] };
+    e.ind.tiempos[t] = { estado, n: escritas, faltan, intentos: (previo?.intentos || 0) + 1, z: [Z_MIN, zM], tr: med };
+    // [r2 · T3] al acumulado del día del tiempo: si se rehace, primero se descuenta lo que se había contado
+    const acum = e.ind.transparentes || (e.ind.transparentes = {});
+    if (previo && previo.tr) acumularMedicion(acum, diaDeT(t), previo.tr, -1);
+    acumularMedicion(acum, diaDeT(t), med, 1);
+    for (const dia of Object.keys(acum).sort().slice(0, -DIAS_MEDICION)) delete acum[dia];
     e.ind.actualizado = new Date(ahoraMs).toISOString();
     if (!(await escribirR(claveIndice(prod), JSON.stringify(e.ind), { tipo: 'application/json', cache: CACHE_INDICE }))) {   // después de las teselas
       res.indices_fallidos++; noBorrar = true; continue;   // [reintento] el índice no quedó: en esta corrida no se borra nada
@@ -367,6 +410,11 @@ export async function correr({
       if (cambio && !(await escribirR(claveIndice(prod), JSON.stringify(e.ind), { tipo: 'application/json', cache: CACHE_INDICE }))) res.indices_fallidos++;
     }
     if (fallas) { res.estado = 'borrado-con-fallas'; log(`precocido · retención: ${fallas} borrados fallaron; quedan para la próxima`); }
+  }
+  // [r2 · T3] la medición en el registro: SÓLO NÚMEROS. Por producto y zoom: transparentes con todas las nativas / teselas con todas,
+  // y transparentes con falla / teselas con falla.
+  for (const [prod, m] of Object.entries(res.transparentes)) {
+    log(`precocido · transparentes ${prod}: ` + Object.entries(m).map(([z, v]) => `z${z} ${v[2]}/${v[0] - v[1]} ok · ${v[3]}/${v[1]} con falla`).join(' · '));
   }
   if (cortar) { res.estado = 'cortada'; }
   if (res.escrituras_fallidas) res.estado = cortarAlmacen ? 'cortada-almacen' : 'escritura-con-fallas';
