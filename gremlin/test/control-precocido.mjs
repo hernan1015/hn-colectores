@@ -83,6 +83,18 @@ const MUTANTES = [
   ['contador: no lee el índice del producto que SLIDER no listó', F, '  for (const prod of productos) if (PRODUCTOS[prod] && !leidosJ.has(prod)) await leerIndiceJ(prod);', ''],
   ['contador: el cuerpo del índice armado una sola vez', F, '() => { e.ind.operaciones = contadorAhora(1); return JSON.stringify(e.ind); }', '(e.ind.operaciones = contadorAhora(1), JSON.stringify(e.ind))'],
   ['contador: el registro con el mensaje del mail', F, "log('precocido · aviso: el mail no salió (' + categoriaError(err) + ')')", "log('precocido · aviso: el mail no salió (' + err.message + ')')"],
+  // [r2 · índice retirado] primero el drenado; el índice, sólo vacío y con su llave; el conteo; nada de los productos vigentes
+  ['índice: la llave prendida por defecto', F, 'export const BORRAR_INDICE_RETIRADOS = false;', 'export const BORRAR_INDICE_RETIRADOS = true;'],
+  ['índice: se borra aunque todavía nombre teselas', F, "    if (drenarRetirados !== true) continue;                 // [r2 · índice retirado]", "    if (borrarIndiceRetirados === true) { indicesDrenados.push(prod); continue; }\n    if (drenarRetirados !== true) continue;                 // [r2 · índice retirado]"],
+  ['índice: sin el drenado igual se drena', F, "    if (drenarRetirados !== true) continue;                 // [r2 · índice retirado]", ''],
+  ['índice: se borra sin la marca retirado', F, 'if (borrarIndiceRetirados === true && j.retirado === true) indicesDrenados.push(prod);', 'if (borrarIndiceRetirados) indicesDrenados.push(prod);'],
+  ['índice: el DELETE sin reintento', F, '    const ok = await conReintento(() => almacen.borrar(claveIndice(prod)), reint).then(', '    const ok = await almacen.borrar(claveIndice(prod)).then('],
+  ['índice: la falla del DELETE no sale en rojo', F, "    else { res.estado = 'borrado-con-fallas'; log(`precocido · drenado ${prod}: el índice", "    else { log(`precocido · drenado ${prod}: el índice"],
+  ['índice: el conteo sin lo de borrar', F, 'const nombraIndice = (ind) => [...Object.keys(ind.tiempos), ...ind.borrar.map((x) => x.t)];', 'const nombraIndice = (ind) => [...Object.keys(ind.tiempos)];'],
+  ['índice: el conteo con lo que sólo cambió en memoria', F, '    const quedan = e.guardado;', '    const quedan = nombraIndice(e.ind);'],
+  ['índice: el conteo de la corrida sin contar', F, 'if (e.retirado) drenadas[prod] = (drenadas[prod] || 0) + claves.length - mal;', ''],
+  ['índice: el drenado borra claves de otro producto', F, 'const claves = clavesTiempo(prod, q.t, Z_MIN, Math.max(zM, Number(e.ind.z_max) || Z_MAX));', "const claves = [...(e.retirado ? clavesTiempo('gremlin', '20261119044000', Z_MIN, Z_MAX).slice(0, 1) : []), ...clavesTiempo(prod, q.t, Z_MIN, Math.max(zM, Number(e.ind.z_max) || Z_MAX))];"],
+  ['índice: drena con la alarma del mes', F, "    if (apagados.includes('drenar-retirados')) continue;   // [r2 · T5] no esencial", '    if (false) continue;   // [r2 · T5] no esencial'],
   ['la copia de la lib tocada', 'satelite-slider.copia.mjs', 'export const BORDE_GRADOS = 1;', 'export const BORDE_GRADOS = 2;'],
 ];
 function correrCon(nombre, archivo, viejo, nuevo) {

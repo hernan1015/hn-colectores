@@ -5,6 +5,12 @@
 // pide nada a SLIDER ni se escribe ninguna tesela nueva. LO QUE YA HABÍA NO SE TOCA (pedido del coordinador, 24/12: borrar necesita el OK
 // del maker): con DRENAR_RETIRADOS = false (así viene) ni se lee su índice. Con el OK, DRENAR_RETIRADOS = true lo DRENA: su índice pasa
 // por la retención diferida de siempre hasta quedar vacío, con `retirado: true`, y se borran sus teselas; drenado, no se le escribe más.
+// [r2 · índice retirado · 24/12/2026] (pedidos de local 2026-12-24_1533 y _1541, el OK del maker por el canal; las llaves las prende el
+// coordinador) EL ORDEN QUE NO DEJA NADA HUÉRFANO: 1) DRENAR_RETIRADOS borra las teselas guiándose por el índice viejo (la primera corrida
+// pasa todos sus tiempos a `borrar` y el índice ya no ofrece nada al relevo; las siguientes borran hasta TOPE_BORRADOS por corrida);
+// 2) recién cuando el índice no nombra ninguna tesela (`tiempos` y `borrar` vacíos, `retirado: true`), BORRAR_INDICE_RETIRADOS = true lo
+// borra con UN DELETE (gratis), una vez. Un índice que todavía nombra teselas NUNCA se borra: es lo único que dice cuáles son. Cada
+// corrida con un retirado en drenado dice, sólo con números, cuántas teselas borró y cuántas quedan. Las dos llaves vienen en false.
 //
 // Una corrida, por cada producto: 1 pedido a latest_times.json; después, los tiempos que faltan dentro de la retención, DEL MÁS NUEVO
 // AL MÁS VIEJO (la película arranca por el último), intercalando los productos. Para cada tiempo se piden las nativas de SLIDER que
@@ -62,7 +68,10 @@ export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);
 /** [r2 · T1] los que ya no se precocinan: sólo se drena lo que quedó (retención diferida, sin pedidos a SLIDER ni teselas nuevas) */
 export const PRODUCTOS_RETIRADOS = Object.freeze(['band_02']);
 /** [r2 · T1] ¿se drena lo que quedó de los retirados? NO sin el OK del maker (borra teselas de R2). Con el OK, true. */
-export const DRENAR_RETIRADOS = false;
+export const DRENAR_RETIRADOS = true;
+/** [r2 · índice retirado] ¿se borra el índice de un retirado YA DRENADO (sin tiempos ni `borrar`, con `retirado: true`)? NO sin el OK del
+ *  maker. Con el OK, true. Nunca antes del drenado: un índice que todavía nombra teselas no se toca (quedarían huérfanas). */
+export const BORRAR_INDICE_RETIRADOS = true;
 export const Z_MIN = 3, Z_MAX = 5;                   // la vista continente: hasta el zoom 6 del mapa la página pide z5 como máximo
 export const RETENCION_DEF_H = 6, RETENCION_MIN_H = 1, RETENCION_MAX_H = 24;
 export const TOPE_DEFECTO = 120, TOPE_MIN = 20, TOPE_MAX = 400;   // pedidos a SLIDER por corrida (los latest_times incluidos)
@@ -279,6 +288,7 @@ const leerJSON = async (almacen, clave) => {
   try { return JSON.parse(b.toString('utf8')); } catch { return null; }
 };
 const RE_T = /^20\d{12}$/;
+const nombraIndice = (ind) => [...Object.keys(ind.tiempos), ...ind.borrar.map((x) => x.t)];   // [r2 · índice retirado] lo que el índice nombra
 /** [Codex · 1 y 2] el índice leído, VALIDADO: tiempos con forma, `borrar` = [{ t, salio }] con forma, y los dos disjuntos. Si no valida,
  *  se arma uno nuevo y `roto` = true: con un índice roto no se borra nada. */
 export function indiceDe(j, prod, retirado = false) {
@@ -310,14 +320,14 @@ async function enParalelo(lista, n, fn) {
  */
 export async function correr({
   almacen, fetchFn = fetch, ahoraMs = Date.now(), llave, modo = 'real', tope = TOPE_DEFECTO, retencionH = RETENCION_DEF_H,
-  productos = PRODUCTOS_PRE, retirados = PRODUCTOS_RETIRADOS, drenarRetirados = DRENAR_RETIRADOS, pausaMs = PAUSA_MS, esperar = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, zMax = Z_MAX,
+  productos = PRODUCTOS_PRE, retirados = PRODUCTOS_RETIRADOS, drenarRetirados = DRENAR_RETIRADOS, borrarIndiceRetirados = BORRAR_INDICE_RETIRADOS, pausaMs = PAUSA_MS, esperar = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, zMax = Z_MAX,
   reloj = Date.now, presupuestoMs = PRESUPUESTO_MS, azar = Math.random,
   margenOtros30d = MARGEN_OTROS_30D, umbral = UMBRAL_CLASE_A, noEsenciales = TRABAJOS_NO_ESENCIALES, avisar = null,
 }) {
   const vence = reloj() + presupuestoMs;
   const res = { estado: 'ok', pedidos: 0, nativas: 0, nativas_malas: 0, tiempos_slider: 0, pendientes: 0, guardados: 0, completos: 0, incompletos: 0,
     teselas: 0, teselas_noche: 0, teselas_faltantes: 0, bytes: 0, sacados: 0, borrados: 0, productos_caidos: 0,
-    reintentos: 0, escrituras_fallidas: 0, sin_publicar: 0, indices_fallidos: 0, transparentes: {} };
+    reintentos: 0, escrituras_fallidas: 0, sin_publicar: 0, indices_fallidos: 0, transparentes: {}, indices_borrados: 0 };
   if (llave !== 'si') { log('precocido: llave apagada (PRECOCIDO_ON no vale «si»): no hago nada'); return { ...res, estado: 'apagado' }; }
   if (!almacen) throw new Error('precocido: sin almacén (faltan las llaves del depósito público o PUBLICO_CARPETA)');
   // [r2 · T5] cada operación al depósito, contada al intentarla (los reintentos también): PUT y LIST son clase A; GET, clase B; DELETE, gratis
@@ -376,7 +386,8 @@ export async function correr({
   // con el índice ya vacío, no hay nada que hacer (ni una escritura).
   let retiradosLeidos = 0;
   const leidosRet = [];
-  for (const prod of drenarRetirados === true ? retirados : []) {   // sin el OK del maker, nada: ni se lee
+  // [r2 · índice retirado] también con la llave del índice: para saber si ya quedó drenado
+  for (const prod of drenarRetirados === true || borrarIndiceRetirados === true ? retirados : []) {   // sin el OK del maker, nada: ni se lee
     if (!PRODUCTOS[prod] || productos.includes(prod) || est[prod]) continue;
     leidosRet.push([prod, await leerIndiceJ(prod)]);
   }
@@ -399,12 +410,20 @@ export async function correr({
     if (ok) { indiceEscrito = true; avisoSinGuardar = false; }
     return ok;
   };
+  const indicesDrenados = [];   // [r2 · índice retirado] los retirados ya drenados del todo, cuyo índice se borra en esta corrida
   for (const [prod, j] of leidosRet) {
     if (j == null) continue;
-    if (apagados.includes('drenar-retirados')) continue;   // [r2 · T5] no esencial: con la alarma, queda para cuando baje
     const r = indiceDe(j, prod, true);
-    if (!r.roto && !Object.keys(r.ind.tiempos).length && !r.ind.borrar.length) continue;   // ya drenado
-    est[prod] = { tiempos: [], retirado: true, ...r }; retiradosLeidos++;
+    if (!r.roto && !Object.keys(r.ind.tiempos).length && !r.ind.borrar.length) {   // ya drenado
+      // [r2 · índice retirado] el índice se borra SÓLO si ya no nombra ninguna tesela y el drenado lo dejó marcado `retirado: true`
+      if (borrarIndiceRetirados === true && j.retirado === true) indicesDrenados.push(prod);
+      else log(`precocido · drenado ${prod}: terminado · quedan 0 tiempos (0 teselas)`);
+      continue;
+    }
+    if (drenarRetirados !== true) continue;                 // [r2 · índice retirado] sin el drenado, un índice con tiempos no se toca
+    if (apagados.includes('drenar-retirados')) continue;   // [r2 · T5] no esencial: con la alarma, queda para cuando baje
+    // [r2 · índice retirado · Codex v1] `guardado`: lo que nombra el índice QUE QUEDÓ en R2 (el conteo no puede usar lo que sólo cambió en memoria)
+    est[prod] = { tiempos: [], retirado: true, ...r, guardado: nombraIndice(r.ind) }; retiradosLeidos++;
   }
   // 2) qué falta: dentro de la retención, sin completar y sin agotar los intentos; del más nuevo al más viejo, intercalando productos
   // [Codex · 2] la retención se mide contra SLIDER (el más nuevo de latest_times); el reloj sólo sirve si coincide (± 1 h)
@@ -421,6 +440,7 @@ export async function correr({
   log(`precocido · clase A del mes ${C.mes} (este precocido): ${C.clase_a} · proyección: ${PJ.precocido} precocido + ${PJ.otros} margen de otros = ${PJ.total} (umbral ${umbral}; base ${PJ.base}) · alarma ${alarma ? 'SÍ' : 'no'}${apagados.length ? ' · apagado: ' + apagados.join(', ') : ''}`);
   if (modo === 'seco') {
     const nat = cola.reduce((a, q) => a + planTiempo(q.prod, q.t, Z_MIN, zM).nativas.size, 0);
+    if (indicesDrenados.length) log(`precocido (SECO) · drenado: borraría el índice de ${indicesDrenados.length} retirados ya drenados`);
     log(`precocido (SECO): ${Object.keys(est).length - retiradosLeidos} productos (${retiradosLeidos} retirados por drenar) · ${res.tiempos_slider} tiempos en SLIDER · ${cola.length} por hacer (${nat} nativas) · retención ${ret} h · z${Z_MIN}-${zM} · no bajo ni guardo nada`);
     return { ...res, estado: 'seco' };
   }
@@ -494,6 +514,7 @@ export async function correr({
   // 4) la retención, DIFERIDA y contra SLIDER: (a) se borran las teselas de lo que salió del índice en una corrida anterior (hace más de
   //    ESPERA_BORRADO_MS), vencido según SLIDER; (b) lo que vence ahora sale del índice (y se borra en la próxima). Con el reloj lejos de
   //    SLIDER (más de 1 h), o un índice que no valida, no se borra nada.
+  const drenadas = {};
   if (noBorrar || cortarAlmacen) {
     log('precocido · retención: el almacén falló al escribir; en esta corrida no borro nada');
   } else if (!refOk) {
@@ -511,6 +532,7 @@ export async function correr({
         const r = await enParalelo(claves, PARALELO, (k) => conReintento(() => almacen.borrar(k), reint).then(() => true, (err) => { if (!reintentable(err)) throw err; return false; }));
         const mal = r.filter((x) => !x).length;
         presupuesto -= claves.length; res.borrados += claves.length - mal;
+        if (e.retirado) drenadas[prod] = (drenadas[prod] || 0) + claves.length - mal;   // [r2 · índice retirado] el conteo del drenado
         if (mal) { fallas += mal; continue; }   // queda en `borrar`: la próxima vuelve a probar
         e.ind.borrar = e.ind.borrar.filter((x) => x.t !== q.t); cambio = true;
       }
@@ -519,9 +541,27 @@ export async function correr({
         viejos.forEach((t) => { delete e.ind.tiempos[t]; if (!e.ind.borrar.some((x) => x.t === t)) e.ind.borrar.push({ t, salio: ahoraMs }); });
         res.sacados += viejos.length; cambio = true;
       }
-      if (cambio && !(await escribirIndice(prod, e))) res.indices_fallidos++;
+      if (cambio) { if (await escribirIndice(prod, e)) { if (e.retirado) e.guardado = nombraIndice(e.ind); } else res.indices_fallidos++; }
     }
     if (fallas) { res.estado = 'borrado-con-fallas'; log(`precocido · retención: ${fallas} borrados fallaron; quedan para la próxima`); }
+  }
+  // [r2 · índice retirado] el conteo del drenado, SÓLO NÚMEROS: los DELETE de teselas de la corrida (gratis; un DELETE de una clave que no
+  // estaba también cuenta) y lo que el índice todavía nombra (tiempos y su tope de teselas, la geometría entera por tiempo)
+  res.drenado = {};
+  for (const [prod, e] of Object.entries(est)) {
+    if (!e.retirado) continue;
+    const quedan = e.guardado;   // [Codex v1] si el PUT del índice falló, el que quedó todavía nombra lo que se borró
+    const teselas = quedan.reduce((a, t) => a + clavesTiempo(prod, t, Z_MIN, Math.max(zM, Number(e.ind.z_max) || Z_MAX)).length, 0);
+    res.drenado[prod] = { borradas: drenadas[prod] || 0, quedan_tiempos: quedan.length, quedan_teselas: teselas };
+    log(`precocido · drenado ${prod}: ${drenadas[prod] || 0} teselas borradas en la corrida · quedan ${quedan.length} tiempos (${teselas} teselas)`);
+  }
+  // [r2 · índice retirado] el índice de un retirado YA DRENADO (no nombra ninguna tesela: `tiempos` y `borrar` vacíos, `retirado: true`):
+  // un DELETE (gratis), una sola vez; la corrida siguiente no lo encuentra y no hace nada. Con el almacén fallando, queda para la próxima.
+  if (indicesDrenados.length && (noBorrar || cortarAlmacen)) log('precocido · drenado: el almacén falló al escribir; el índice queda para la próxima');
+  else for (const prod of indicesDrenados) {
+    const ok = await conReintento(() => almacen.borrar(claveIndice(prod)), reint).then(() => true, (err) => { if (!reintentable(err)) throw err; return false; });
+    if (ok) { res.indices_borrados++; log(`precocido · drenado ${prod}: terminado · quedan 0 tiempos (0 teselas) · índice borrado`); }
+    else { res.estado = 'borrado-con-fallas'; log(`precocido · drenado ${prod}: el índice no se pudo borrar; queda para la próxima`); }
   }
   // [r2 · T5] el aviso salió pero ningún índice se escribió en la corrida: UN PUT para anotarlo (a lo sumo una vez por mes)
   if (avisoSinGuardar && !indiceEscrito && !cortarAlmacen) {

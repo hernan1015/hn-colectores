@@ -581,14 +581,14 @@ test('[r2 · T3] un tiempo que se rehace no se cuenta dos veces en el acumulado 
   const k = Object.keys(P.medicionDe(muchos)); assert.equal(k.length, 14); assert.equal(k[0], '2026-12-07');
 });
 
-test('[r2 · T1] SIN el OK del maker (así viene) lo que quedó de band_02 NO SE TOCA: ni se lee su índice, ni se borra una tesela', async () => {
-  assert.equal(P.DRENAR_RETIRADOS, false);
+test('[r2 · T1] con las llaves APAGADAS lo que quedó de band_02 NO SE TOCA: ni se lee su índice, ni se borra una tesela', async () => {
+  const OFF = { drenarRetirados: false, borrarIndiceRetirados: false };   /* [24/12] las llaves ya vienen prendidas (OK del maker): el apagado se pasa explícito */
   const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir), toques = [];
   await correr({ almacen: base, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
   const antes = pngs(dir).filter((k) => k.startsWith('slider/band_02/')), indAntes = JSON.stringify(leerIndice(dir, 'band_02'));
   const alm = { ...base, leer: async (k) => { toques.push('leer ' + k); return base.leer(k); }, escribir: async (k, b, o) => { toques.push('escribir ' + k); return base.escribir(k, b, o); }, borrar: async (k) => { toques.push('borrar ' + k); return base.borrar(k); } };
   for (const [hhmm, ahora] of [['04:40', '05:05'], ['04:50', '05:15'], ['05:00', '05:25']])
-    await correr({ almacen: alm, fetchFn: nuevoSlider(hhmm).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T' + ahora + ':00Z') });
+    await correr({ almacen: alm, fetchFn: nuevoSlider(hhmm).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: Date.parse('2026-11-19T' + ahora + ':00Z'), ...OFF });
   assert.equal(toques.filter((x) => x.includes('band_02')).length, 0);
   assert.deepEqual(pngs(dir).filter((k) => k.startsWith('slider/band_02/')), antes);
   assert.equal(JSON.stringify(leerIndice(dir, 'band_02')), indAntes);
@@ -744,4 +744,167 @@ test('[r2 · T5] el índice que se reintenta lleva el contador con TODOS sus int
   const puts = f.pedidos.filter((p) => p.startsWith('PUT')).length;
   assert.equal(r.reintentos, 1); assert.equal(puts, porTiempo + 2);
   assert.equal(f.indice().operaciones.clase_a, puts, 'el índice que quedó cuenta su intento fallido y el bueno');
+});
+
+/* [r2 · índice retirado · 24/12] EL ORDEN QUE NO DEJA NADA HUÉRFANO (pedidos de local 2026-12-24_1533 y _1541): primero el drenado borra las
+   teselas guiándose por el índice viejo; recién con el índice vacío, BORRAR_INDICE_RETIRADOS lo borra (un DELETE). Las dos llaves, en false. */
+/** el estado que dejó la versión vieja: un tiempo de band_02 precocido, con su índice; y un almacén que anota cada operación */
+const conBand02Viejo = async () => {
+  const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir);
+  await correr({ almacen: base, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+  const teselas = pngs(dir).filter((k) => k.startsWith('slider/band_02/'));
+  assert.ok(teselas.length > 0); assert.equal(Object.keys(leerIndice(dir, 'band_02').tiempos).length, 1);
+  const toques = [];
+  const alm = { ...base,
+    leer: async (k) => { toques.push('GET ' + k); return base.leer(k); },
+    escribir: async (k, b, o) => { toques.push('PUT ' + k); return base.escribir(k, b, o); },
+    borrar: async (k) => { toques.push('DELETE ' + k); return base.borrar(k); } };
+  return { dir, base, alm, teselas, toques, de: (m, p = 'band_02') => toques.filter((x) => x.startsWith(m + ' slider/' + p + '/')) };
+};
+const existeIndice = (dir, prod) => fs.existsSync(path.join(dir, 'slider', prod, 'indice.json'));
+const enHora = (hhmm) => Date.parse('2026-11-19T' + hhmm + ':00Z');
+const corrida = (alm, sl, ahora, o = {}) => correr({ almacen: alm, fetchFn: (typeof sl === 'string' ? nuevoSlider(sl) : sl).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: enHora(ahora), ...o });
+const AMBAS = { drenarRetirados: true, borrarIndiceRetirados: true };
+
+test('[r2 · índice retirado] las dos llaves PRENDIDAS: confirmación del maker en el chat de pc-nanci, 24/12/2026 (exactamente true)', () => {
+  assert.equal(P.DRENAR_RETIRADOS, true);
+  assert.equal(P.BORRAR_INDICE_RETIRADOS, true);
+});
+
+test('[r2 · índice retirado] la llave del índice SIN el drenado: un índice que todavía nombra teselas NO se borra ni se reescribe (nada huérfano)', async () => {
+  const b = await conBand02Viejo(), antes = fs.readFileSync(path.join(b.dir, 'slider', 'band_02', 'indice.json'), 'utf8');
+  for (const [hhmm, ahora] of [['04:40', '05:05'], ['04:50', '05:15'], ['05:00', '05:25']]) await corrida(b.alm, hhmm, ahora, { drenarRetirados: false, borrarIndiceRetirados: true });
+  assert.deepEqual(b.de('DELETE'), []); assert.deepEqual(b.de('PUT'), []);
+  assert.equal(fs.readFileSync(path.join(b.dir, 'slider', 'band_02', 'indice.json'), 'utf8'), antes);
+  assert.deepEqual(pngs(b.dir).filter((k) => k.startsWith('slider/band_02/')), b.teselas);
+  // un valor que no es exactamente true tampoco la prende (ni con el índice ya drenado)
+  const i = leerIndice(b.dir, 'band_02'); i.tiempos = {}; i.borrar = []; i.retirado = true;
+  fs.writeFileSync(path.join(b.dir, 'slider', 'band_02', 'indice.json'), JSON.stringify(i));
+  for (const v of ['si', 'true', 1]) await corrida(b.alm, '05:10', '05:35', { drenarRetirados: true, borrarIndiceRetirados: v });
+  assert.equal(existeIndice(b.dir, 'band_02'), true);
+});
+
+test('[r2 · índice retirado] EL DRENAJE COMPLETO hasta el índice final: tiempos a `borrar`, teselas borradas, índice vacío, índice borrado, y después nada', async () => {
+  const b = await conBand02Viejo(), logs = [], tViejo = Object.keys(leerIndice(b.dir, 'band_02').tiempos)[0];
+  const lg = { log: (l) => logs.push(String(l)) }, n = b.teselas.length, porT = P.clavesTiempo('band_02', tViejo).length;
+  // 1) 05:05: el tiempo vencido pasa a `borrar`; el índice ya no ofrece nada al relevo; no se borra ninguna tesela todavía
+  const r1 = await corrida(b.alm, '04:40', '05:05', { ...AMBAS, ...lg });
+  let i = leerIndice(b.dir, 'band_02');
+  assert.equal(i.retirado, true); assert.deepEqual(i.tiempos, {}); assert.deepEqual(i.borrar.map((x) => x.t), [tViejo]);
+  assert.equal(r1.borrados, 0); assert.deepEqual(r1.drenado.band_02, { borradas: 0, quedan_tiempos: 1, quedan_teselas: porT });
+  assert.ok(logs.includes(`precocido · drenado band_02: 0 teselas borradas en la corrida · quedan 1 tiempos (${porT} teselas)`), logs.join('\n'));
+  assert.equal(pngs(b.dir).filter((k) => k.startsWith('slider/band_02/')).length, n);
+  // 2) 05:15: se borran sus teselas; el índice queda vacío (y todavía existe)
+  logs.length = 0;
+  const r2 = await corrida(b.alm, '04:50', '05:15', { ...AMBAS, ...lg });
+  assert.equal(pngs(b.dir).filter((k) => k.startsWith('slider/band_02/')).length, 0, 'ninguna tesela de band_02');
+  i = leerIndice(b.dir, 'band_02');
+  assert.equal(i.retirado, true); assert.deepEqual(i.tiempos, {}); assert.deepEqual(i.borrar, []);
+  assert.deepEqual(r2.drenado.band_02, { borradas: porT, quedan_tiempos: 0, quedan_teselas: 0 });
+  assert.ok(logs.includes(`precocido · drenado band_02: ${porT} teselas borradas en la corrida · quedan 0 tiempos (0 teselas)`), logs.join('\n'));
+  assert.equal(r2.indices_borrados, 0, 'el índice se borra recién en la corrida siguiente, ya leído vacío');
+  // 3) 05:25: el índice vacío se borra con UN DELETE; ni un PUT de band_02
+  logs.length = 0; b.toques.length = 0;
+  const r3 = await corrida(b.alm, '05:00', '05:25', { ...AMBAS, ...lg });
+  assert.equal(r3.indices_borrados, 1); assert.equal(existeIndice(b.dir, 'band_02'), false);
+  assert.deepEqual(b.de('DELETE'), ['DELETE slider/band_02/indice.json']); assert.deepEqual(b.de('PUT'), []);
+  assert.ok(logs.includes('precocido · drenado band_02: terminado · quedan 0 tiempos (0 teselas) · índice borrado'), logs.join('\n'));
+  // 4) 05:35 en adelante: sólo el GET (no está), ni un DELETE ni un PUT
+  b.toques.length = 0;
+  const r4 = await corrida(b.alm, '05:10', '05:35', AMBAS);
+  assert.equal(r4.indices_borrados, 0);
+  assert.deepEqual(b.toques.filter((x) => x.includes('band_02')), ['GET slider/band_02/indice.json']);
+});
+
+test('[r2 · índice retirado] sin la llave del índice, el drenado deja el índice final vacío con `retirado: true` y no lo vuelve a escribir', async () => {
+  const b = await conBand02Viejo(), logs = [];
+  await corrida(b.alm, '04:40', '05:05', { drenarRetirados: true, borrarIndiceRetirados: false });
+  await corrida(b.alm, '04:50', '05:15', { drenarRetirados: true, borrarIndiceRetirados: false });
+  b.toques.length = 0;
+  await corrida(b.alm, '05:00', '05:25', { drenarRetirados: true, borrarIndiceRetirados: false, log: (l) => logs.push(String(l)) });
+  assert.deepEqual(b.de('DELETE'), []); assert.deepEqual(b.de('PUT'), []);
+  const i = leerIndice(b.dir, 'band_02'); assert.equal(i.retirado, true); assert.deepEqual(i.tiempos, {}); assert.deepEqual(i.borrar, []);
+  assert.ok(logs.includes('precocido · drenado band_02: terminado · quedan 0 tiempos (0 teselas)'));
+});
+
+test('[r2 · índice retirado] 37 tiempos (~3.900 teselas): el tope de 3.000 DELETE por corrida lo reparte en 2 corridas de borrado; 4 corridas en total con el índice', async () => {
+  const dir = carpetaTemporal(), base = ALM.almacenCarpeta(dir);
+  await correr({ almacen: base, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+  // el índice de la versión vieja con 37 tiempos (de 16:30 a 22:30 del 18/11), todos completos
+  const viejos = tiemposHasta(Date.parse('2026-11-18T22:30:00Z'), 37), i0 = leerIndice(dir, 'band_02');
+  i0.tiempos = Object.fromEntries(viejos.map((t) => [t, { estado: 'completo', n: 69, faltan: 0, intentos: 1, z: [3, 5] }]));
+  fs.writeFileSync(path.join(dir, 'slider', 'band_02', 'indice.json'), JSON.stringify(i0));
+  const porT = P.clavesTiempo('band_02', viejos[0]).length, enT = Math.floor(P.TOPE_BORRADOS / porT);
+  assert.equal(porT, 106); assert.equal(enT, 28);
+  const d = [];
+  for (const [hhmm, ahora] of [['04:40', '05:05'], ['04:50', '05:15'], ['05:00', '05:25'], ['05:10', '05:35']]) d.push((await corrida(base, hhmm, ahora, AMBAS)));
+  assert.deepEqual(d[0].drenado.band_02, { borradas: 0, quedan_tiempos: 37, quedan_teselas: 37 * 106 });
+  assert.deepEqual(d[1].drenado.band_02, { borradas: enT * 106, quedan_tiempos: 37 - enT, quedan_teselas: (37 - enT) * 106 });
+  assert.deepEqual(d[2].drenado.band_02, { borradas: (37 - enT) * 106, quedan_tiempos: 0, quedan_teselas: 0 });
+  assert.equal(d[3].indices_borrados, 1); assert.equal(existeIndice(dir, 'band_02'), false);
+  assert.equal(pngs(dir).filter((k) => k.startsWith('slider/band_02/')).length, 0);
+});
+
+test('[r2 · índice retirado] el drenado NUNCA borra una tesela de GeoColor ni de GREMLIN (con las dos en la retención y band_02 drenándose al lado)', async () => {
+  const b = await conBand02Viejo(), t0440 = tiemposHasta(enHora('04:40'), 1)[0];
+  // el índice viejo de band_02 nombra, además, otro tiempo vencido en `borrar`
+  const i0 = leerIndice(b.dir, 'band_02'); i0.borrar = [{ t: tiemposHasta(Date.parse('2026-11-18T20:00:00Z'), 1)[0], salio: enHora('04:00') }];
+  fs.writeFileSync(path.join(b.dir, 'slider', 'band_02', 'indice.json'), JSON.stringify(i0));
+  const s = sliderFalso({ tiempos: [t0440] });
+  await corrida(b.alm, s, '05:05', AMBAS);
+  const activas = pngs(b.dir).filter((k) => k.startsWith('slider/geocolor/') || k.startsWith('slider/gremlin/'));
+  assert.ok(activas.some((k) => k.startsWith('slider/geocolor/')) && activas.some((k) => k.startsWith('slider/gremlin/')));
+  for (const ahora of ['05:15', '05:25', '05:35', '05:45']) await corrida(b.alm, sliderFalso({ tiempos: [t0440] }), ahora, AMBAS);
+  assert.equal(existeIndice(b.dir, 'band_02'), false, 'terminó el drenado y el índice');
+  const borradas = b.toques.filter((x) => x.startsWith('DELETE '));
+  assert.ok(borradas.length > 0);
+  assert.deepEqual(borradas.filter((x) => !x.startsWith('DELETE slider/band_02/')), [], 'sólo claves de band_02');
+  assert.deepEqual(pngs(b.dir).filter((k) => k.startsWith('slider/geocolor/') || k.startsWith('slider/gremlin/')), activas);
+  assert.equal(pngs(b.dir).filter((k) => k.startsWith('slider/band_02/')).length, 0);
+});
+
+test('[r2 · índice retirado] en seco no se borra nada; con la alarma del mes, el drenado se apaga y el índice que nombra teselas sigue', async () => {
+  const b = await conBand02Viejo();
+  await corrida(b.alm, '04:40', '05:05', { ...AMBAS, modo: 'seco' });
+  assert.deepEqual(b.de('DELETE'), []); assert.deepEqual(b.de('PUT'), []);
+  await corrida(b.alm, '04:40', '05:05', { ...AMBAS, umbral: 0 });   // la proyección pasa del umbral: apagado drenar-retirados
+  assert.deepEqual(b.de('DELETE'), []); assert.deepEqual(b.de('PUT'), []);
+  assert.equal(Object.keys(leerIndice(b.dir, 'band_02').tiempos).length, 1);
+});
+
+test('[r2 · índice retirado] el DELETE del índice con R2 en 500: se reintenta, la corrida sale en rojo, el índice sigue; la próxima lo borra. Un 403 corta', async () => {
+  for (const cod of [500, 403]) {
+    let falla = true;
+    const f = r2Falso((m, k) => (falla && m === 'DELETE' && k === 'slider/band_02/indice.json' ? cod : null));
+    await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+    await corrida(f.almacen, '04:40', '05:05', AMBAS); await corrida(f.almacen, '04:50', '05:15', AMBAS);   // drenado
+    await assert.rejects(corrida(f.almacen, '05:00', '05:25', AMBAS));
+    const dels = f.pedidos.filter((p) => p === 'DELETE slider/band_02/indice.json').length;
+    assert.equal(dels, cod === 500 ? P.REINTENTO_ESPERAS_MS.length + 1 : 1);
+    assert.ok(f.pedidos.filter((p) => p === 'GET slider/band_02/indice.json').length > 0);
+    falla = false;
+    const r = await corrida(f.almacen, '05:10', '05:35', AMBAS);
+    assert.equal(r.indices_borrados, 1);
+  }
+});
+
+test('[r2 · índice retirado · Codex v1] si falla el PUT del índice después de borrar las teselas, el conteo dice lo que nombra el índice QUE QUEDÓ', async () => {
+  let fallar = false;
+  const f = r2Falso((m, k) => (fallar && m === 'PUT' && k === 'slider/band_02/indice.json' ? 500 : null));
+  await correr({ almacen: f.almacen, fetchFn: sliderFalso({ tiempos: T.slice(-1) }).fetchFn, productos: ['band_02'], retirados: [] });
+  await corrida(f.almacen, '04:40', '05:05', AMBAS);                      // el tiempo pasa a `borrar`
+  fallar = true;
+  const logs = [];
+  let resumen = null;
+  await assert.rejects(corrida(f.almacen, '04:50', '05:15', { ...AMBAS, log: (l) => logs.push(String(l)) }), (e) => { resumen = e.resumen; return true; });
+  const porT = P.clavesTiempo('band_02', T.at(-1)).length;
+  assert.deepEqual(resumen.drenado.band_02, { borradas: porT, quedan_tiempos: 1, quedan_teselas: porT });
+  assert.ok(logs.includes(`precocido · drenado band_02: ${porT} teselas borradas en la corrida · quedan 1 tiempos (${porT} teselas)`), logs.join('\n'));
+  // la próxima, con R2 sano: vuelve a borrar (DELETE gratis), escribe el índice vacío y recién ahí quedan 0
+  fallar = false;
+  const r = await corrida(f.almacen, '05:00', '05:25', AMBAS);
+  assert.deepEqual(r.drenado.band_02, { borradas: porT, quedan_tiempos: 0, quedan_teselas: 0 });
+  assert.equal(r.indices_borrados, 0);
+  const r2 = await corrida(f.almacen, '05:10', '05:35', AMBAS);
+  assert.equal(r2.indices_borrados, 1);
 });
