@@ -48,14 +48,14 @@ const MUTANTES = [
   // el sobre
   ['sobre sin caja', 'colector.mjs', 'zoom: ZOOM, resolucion: RESOLUCION, tesela_px: TESELA_PX, caja: { ...CAJA },', 'zoom: ZOOM, resolucion: RESOLUCION, tesela_px: TESELA_PX,'],
   ['sobre sin cita', 'slider.mjs', "  cita: 'GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER · GREMLIN (CIRA)',\n", ''],
-  ['sobre sin faltantes', 'colector.mjs', '      teselas, faltantes, generado: isoTiempo(ahoraMs),', '      teselas, faltantes: [], generado: isoTiempo(ahoraMs),'],
+  ['sobre (entrada del índice) sin el motivo de los faltantes', 'colector.mjs', '        teselas, faltantes_detalle: faltantes,', '        teselas, faltantes_detalle: [],'],
   ['sobre con el tiempo de la corrida', 'colector.mjs', 'tiempo: isoTiempo(tiempoMs(t)),', 'tiempo: isoTiempo(ahoraMs),'],
   ['índice sin faltantes', 'colector.mjs', 'faltantes: faltantes.map(nombreTesela), intentos,', 'faltantes: [], intentos,'],
   // 311b (revisión de Codex)
   ['visibilidad con H·(H − sx) (la de antes)', 'slider.mjs', 'if (sx * (H - sx) < sy * sy', 'if (H * (H - sx) < sy * sy'],
   ['sin el CRC de los chunks', 'slider.mjs', "!== buf.readUInt32BE(pos + 8 + largo)) return `PNG con el CRC de ${tipo} mal`;", "!== buf.readUInt32BE(pos + 8 + largo) && false) return 'x';"],
   ['sin descomprimir el IDAT', 'slider.mjs', "try { crudo = zlib.inflateSync(Buffer.concat(idat)); } catch { return 'PNG con el IDAT corrupto'; }", "try { crudo = zlib.inflateSync(Buffer.concat(idat)); } catch { crudo = Buffer.alloc(alto * (1 + Math.ceil((ancho * CANALES[color] * prof) / 8))); }"],
-  ['no recupera lo que quedó en R2 sin sobre', 'colector.mjs', "if (guardadas.has(nombreTesela(tes)) || !enR2.has(clave)) continue;", 'continue;'],
+  ['no recupera lo que quedó en R2 sin anotar', 'colector.mjs', '      if (guardadas.has(nombreTesela(tes))) continue;\n      const b = await almacen.leer(clave);', '      continue;\n      const b = await almacen.leer(clave);'],
   ['adopta lo de R2 sin validarlo', 'colector.mjs', '      if (!b || motivoTeselaMala(b)) continue;', '      if (!b) continue;'],
   // 311b, 3.ª vuelta (n3-311b-v2): el PNG según la especificación
   ['PLTE de cualquier largo', 'slider.mjs', "if (largo === 0 || largo % 3 !== 0) return 'PNG con una PLTE de largo inválido';", ''],
@@ -90,6 +90,14 @@ const MUTANTES = [
   ['[M3] índice sin borrar nunca', 'retencion.mjs', '      for (const k of indices) { await almacen.borrar(k); borrados++; }', ''],
   ['marca ilegible = empezar de cero', 'retencion.mjs', "catch { log('gremlin · retención: la marca no se puede leer; no borro nada'); return { estado: 'sin-marca', borrados: 0 }; }", 'catch { /* sigue */ }'],
   ['la corrida no limpia', 'colector.mjs', '  if (casos !== undefined) res.retencion = await limpiar(', '  if (false) res.retencion = await limpiar('],
+  // r2 (24/12): menos clase A, la misma frecuencia y el mismo contenido
+  ['[r2 · 2a] vuelve a listar la carpeta del tiempo', 'colector.mjs', '      if (guardadas.has(nombreTesela(tes))) continue;\n', '      if (guardadas.has(nombreTesela(tes))) continue;\n      await almacen.listar(clave);\n'],
+  ['[r2 · 2b] vuelve a escribir el sobre.json', 'colector.mjs', '    ind.v = VERSION_INDICE;\n', '    await almacen.escribir(claveSobre(t), "{}");\n    ind.v = VERSION_INDICE;\n'],
+  ['[r2 · 2b] la entrada del índice sin las teselas', 'colector.mjs', '        teselas, faltantes_detalle: faltantes,', '        faltantes_detalle: faltantes,'],
+  ['[r2 · 2b] no lee los sobres de la v1', 'colector.mjs', '    if (sobre) return sobre;\n', '\n'],
+  ['[r2 · 2b] ignora la entrada v2', 'colector.mjs', '  if (Array.isArray(entrada.teselas)) return entrada;\n', '\n'],
+  ['[r2 · 2b] v1 sin sobre: pierde los intentos', 'colector.mjs', '  return { intentos: entrada.intentos || 0, teselas: [] };', '  return null;'],
+  ['[r2 · 2b] índice sin la versión nueva', 'colector.mjs', '    ind.v = VERSION_INDICE;\n', '\n'],
   ['SLIDER caído escribe igual', 'colector.mjs', "    return { ...res, estado: 'slider-caido' };", '    tiempos = [];'],
 ];
 

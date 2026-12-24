@@ -2,7 +2,7 @@
 
 **Qué es GREMLIN:** radar sintético de CIRA, estimado desde GOES-19 (ABI + GLM) con una red neuronal entrenada en EE. UU. contra MRMS. **No es radar.** SLIDER lo publica cada 10 min, pero guarda sólo unas 17 h. Este colector lo guarda para validarlo después contra los casos de granizo y el radar.
 
-**Cita:** «GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER · GREMLIN (CIRA)». Va en cada sobre.
+**Cita:** «GOES-19 · NOAA · imágenes CIRA/RAMMB SLIDER · GREMLIN (CIRA)». Va en el índice de cada día (antes, también en cada sobre).
 
 ## Los nombres exactos (leídos el 16/11/2026)
 
@@ -40,13 +40,13 @@ Una tesela es un PNG de 678×678 con paleta de 8 bits (la de `mrms_merged_base_r
    Van **del más viejo al más nuevo**, porque los viejos son los primeros que SLIDER borra.
 4. **Cada tiempo, entero o nada.** Si sus teselas no entran en el tope de la corrida, el tiempo queda para la próxima. Para cada tiempo:
    - Pide sólo las teselas que no estén guardadas: las 9, o las faltantes de una corrida anterior.
-   - Antes, lista la carpeta del tiempo en R2 y **adopta las teselas que quedaron de una corrida cortada a mitad**, si validan (311b). Así no se vuelven a bajar.
+   - Antes, pide a R2 con un GET cada tesela esperada que el índice no tenga anotada, y **adopta las que quedaron de una corrida cortada a mitad**, si validan (311b). Así no se vuelven a bajar. Un 404 quiere decir que no está: se pide a SLIDER. Hasta el 24/12 se listaba la carpeta del tiempo (r2 · 2a: el LIST es clase A; el GET, clase B).
    - Una tesela se guarda sólo si cumple todo esto:
      - HTTP 200;
      - el tamaño coincide con el anunciado;
      - es un **PNG válido según la especificación, para paleta** (tipo 3, lo que trae SLIDER). Ver «Qué valida el PNG», abajo.
    - Si no, queda en `faltantes` con el motivo, y **en su clave no se escribe nada**.
-   - Escribe el sobre del tiempo y actualiza el índice del día.
+   - Actualiza el índice del día, con todo lo del tiempo adentro (r2 · 2b: hasta el 24/12 iba además un `sobre.json` por tiempo).
 5. **Resumen:** imprime sólo cantidades (el registro de Actions es público).
 
 **Un faltante** se reintenta en la corrida siguiente, y se pide sólo esa tesela. Se reintenta hasta 4 corridas por tiempo, mientras SLIDER lo siga listando. Después el tiempo queda `incompleto` para siempre. **En las zonas faltantes no se sabe nada: no es «sin ecos».**
@@ -64,14 +64,14 @@ Una tesela es un PNG de 678×678 con paleta de 8 bits (la de `mrms_merged_base_r
 
 ```
 gremlin/AAAA/MM/DD/AAAAMMDDhhmmss/03/FFF_CCC.png   una tesela (el PNG tal cual vino de SLIDER)
-gremlin/AAAA/MM/DD/AAAAMMDDhhmmss/sobre.json        el sobre del tiempo
+gremlin/AAAA/MM/DD/AAAAMMDDhhmmss/sobre.json        el sobre del tiempo: SÓLO los tiempos de hasta el 24/12 (v1); ya no se escribe
 gremlin/AAAA/MM/DD/indice.json                      el índice del día
 gremlin/alertas.txt                                 una línea por novedad (las últimas 500)
 ```
 
 El día de la clave es el **día UTC del tiempo de SLIDER**, no el de la corrida.
 
-**Sobre** (`sobre.json`):
+**Sobre de la v1** (`sobre.json`, hasta el 24/12; los que quedan se leen y los borra la retención con su día):
 
 ```json
 {
@@ -93,8 +93,14 @@ El día de la clave es el **día UTC del tiempo de SLIDER**, no el de la corrida
 **El índice del día** (`indice.json`) lleva la misma cabecera y, además, `tiempos`:
 
 ```
-{ "AAAAMMDDhhmmss": { "estado", "n", "faltantes": ["FFF_CCC"], "intentos", "sobre" } }
+v1 (hasta el 24/12): { "AAAAMMDDhhmmss": { "estado", "n", "faltantes": ["FFF_CCC"], "intentos", "sobre" } }
+v2 (desde el 24/12): { "AAAAMMDDhhmmss": { "estado", "n", "faltantes": ["FFF_CCC"], "intentos",
+                       "tiempo", "tiempo_slider", "generado", "nota",
+                       "teselas": [{ "fila", "col", "clave", "bytes", "sha256" }],
+                       "faltantes_detalle": [{ "fila", "col", "motivo" }] } }
 ```
+
+**r2 · 2b (24/12): el sobre va adentro del índice.** La entrada v2 de cada tiempo lleva todo lo que llevaba el sobre; la cabecera (producto, satélite, caja, zoom, `teselas_esperadas`, la fuente con la cita y la aclaración) es la del índice, con `"v": 2`. Un índice puede mezclar entradas v1 (con `"sobre"`) y v2 (con `"teselas"`): para una v1 incompleta, el colector lee su `sobre.json`, como antes. Nadie más lee los sobres: se buscó en hn-colectores, hn-agro y hn-cortex (24/12). La frecuencia, las teselas y su contenido no cambian.
 
 La idempotencia sale de acá:
 - un tiempo `completo` no se vuelve a pedir;
@@ -111,7 +117,7 @@ La idempotencia sale de acá:
   - La marca `gremlin/limpieza.json` dice hasta qué día ya se limpió.
   - Se toma el día siguiente a la marca, si ya se puede borrar. Se lista sólo ese día y se borran **hasta 300 objetos por corrida**, de a 8; el índice del día va último.
   - Cuando el día queda vacío, la marca avanza. Un día con caso se saltea, y la marca avanza igual.
-  - Un día lleno tiene unos 1.450 objetos, que se borran en 5 corridas.
+  - Un día lleno tiene unos 1.300 objetos (los de hasta el 24/12, con los sobres, unos 1.450), que se borran en 5 corridas.
   - Borrar no cuesta: el DELETE de R2 es gratis.
 - **Si la lista no es válida o la marca no se puede leer, no se borra nada.** Mejor guardar de más que perder un caso.
 - **Además, por ser código que borra** (revisión sustituta del 17/11, M1 a M3):
@@ -151,11 +157,11 @@ gremlin (SECO): 100 tiempos en SLIDER · 95 por bajar · 9 teselas por tiempo ·
 | Qué | Cuánto |
 |---|---|
 | Teselas por tiempo | **9** (zoom 3, 2 km) |
-| Peso por tiempo | ~450 KB, con 50 KB por tesela (medidas: 40 y 60 KB con tormentas; con cielo limpio pesan menos), más un sobre de ~3 KB |
+| Peso por tiempo | ~450 KB, con 50 KB por tesela (medidas: 40 y 60 KB con tormentas; con cielo limpio pesan menos). Desde el 24/12 no hay sobre: su contenido (~1,5 KB por tiempo) va en el índice del día |
 | Por día (144 tiempos) | **~65 MB** (entre ~40 y ~90 MB, según cuánta convección haya) |
 | Por mes / por año | ~2 GB / ~24 GB sin retención. **Con la retención de 90 días: ~5,9 GB fijos** (90 × 65 MB), más ~130 MB por cada día con caso |
 | R2 gratis | 10 GB, compartidos con rayos-hora (0,5 a 1,6 GB por año). Con la retención, GREMLIN queda en ~6 GB: **entra en el plan gratis** mientras los días con casos sumen menos de ~2 GB (unos 15) |
-| Operaciones en R2 | por corrida, ~11 escrituras y ~4 lecturas: ~1.600 escrituras por día, ~48.000 por mes (el plan gratis da 1 millón) |
+| Operaciones en R2 | **desde el 24/12 (r2 · 2a + 2b), clase A por corrida con un tiempo nuevo: 10** (9 teselas + el índice), sin LIST ni sobre: **1.440 por día**, ~43.200 por mes. Antes eran 12 (1 LIST + 9 + el sobre + el índice): 1.728 por día. Clase B: el índice y un GET por tesela no anotada (~10 por corrida). La retención suma su LIST y su marca sólo cuando limpia un día |
 | Pedidos a SLIDER | 10 por corrida, **1.440 por día**, ~65 MB por día |
 | Minutos de Actions | una corrida dura ~20-30 s (sparse checkout, Node, 10 pedidos con 1 s de pausa) y se cobra **1 min**: **144 min por día**, ~4.300 por mes. El repo es público, así que **no se cobran** |
 | Ponerse al día al prender | ~95 tiempos × 9 = ~855 teselas. Con el tope de 60 entran 6 tiempos por corrida, unas 16 corridas (~2,7 h): en ese lapso se pierden los tiempos más viejos. Si no se quiere perderlos, una corrida a mano con `tope: 300` hace 33 tiempos en ~5 min, así que 3 corridas a mano bastan |
@@ -193,8 +199,8 @@ gremlin (SECO): 100 tiempos en SLIDER · 95 por bajar · 9 teselas por tiempo ·
 
 ```bash
 cd gremlin
-npm test                          # 52 tests, sin red: SLIDER de mentira y almacén en carpeta
-node test/control-negativo.mjs    # 71 de 71 mutantes detectados
+npm test                          # 58 tests, sin red: SLIDER de mentira y almacén en carpeta
+node test/control-negativo.mjs    # 78 de 78 mutantes detectados
 ```
 
 Qué cubren:
@@ -204,7 +210,8 @@ Qué cubren:
   - puntos conocidos de adentro y de afuera;
   - la antípoda queda fuera del disco;
   - en una corrida se piden sólo esas 9, al zoom 3.
-- **El sobre y el índice:** todos los campos, la cita, los bytes y el sha256.
+- **El índice (con lo que era el sobre):** todos los campos, la cita, los bytes y el sha256; no se escribe `sobre.json`.
+- **r2 (24/12):** una corrida con un tiempo nuevo hace 10 escrituras y ningún LIST; los tiempos de la v1 (incompletos, completos, o sin sobre legible) se siguen leyendo y quedan en la forma nueva.
 - **La idempotencia:** una segunda corrida hace un solo pedido y no escribe nada; con un tiempo nuevo, baja sólo ése.
 - **Un faltante:**
   - un 404 queda como faltante y no deja nada en su clave;
@@ -218,6 +225,6 @@ Qué cubren:
 - **El workflow:** nace apagado, a mano corre en seco y usa los 4 secretos R2.
 
 **Control negativo contado:** `node test/control-negativo.mjs`.
-- Rompe a propósito una cosa por vez, en una copia de `lib/`. Hay 71 mutantes, de las claves, el recorte, la idempotencia, los faltantes, el tope, la cortesía, la llave y el sobre.
+- Rompe a propósito una cosa por vez, en una copia de `lib/`. Hay 78 mutantes, de las claves, el recorte, la idempotencia, los faltantes, el tope, la cortesía, la llave, el sobre y (r2) el LIST, el sobre.json y la lectura de la v1.
 - Cada mutante tiene que hacer fallar al menos un test.
 - Antes corre la copia sin romper, que tiene que pasar entera.
