@@ -68,10 +68,10 @@ export const PRODUCTOS_PRE = Object.freeze(['geocolor', 'gremlin']);
 /** [r2 · T1] los que ya no se precocinan: sólo se drena lo que quedó (retención diferida, sin pedidos a SLIDER ni teselas nuevas) */
 export const PRODUCTOS_RETIRADOS = Object.freeze(['band_02']);
 /** [r2 · T1] ¿se drena lo que quedó de los retirados? NO sin el OK del maker (borra teselas de R2). Con el OK, true. */
-export const DRENAR_RETIRADOS = true;
+export const DRENAR_RETIRADOS = false;
 /** [r2 · índice retirado] ¿se borra el índice de un retirado YA DRENADO (sin tiempos ni `borrar`, con `retirado: true`)? NO sin el OK del
  *  maker. Con el OK, true. Nunca antes del drenado: un índice que todavía nombra teselas no se toca (quedarían huérfanas). */
-export const BORRAR_INDICE_RETIRADOS = true;
+export const BORRAR_INDICE_RETIRADOS = false;
 export const Z_MIN = 3, Z_MAX = 5;                   // la vista continente: hasta el zoom 6 del mapa la página pide z5 como máximo
 export const RETENCION_DEF_H = 6, RETENCION_MIN_H = 1, RETENCION_MAX_H = 24;
 export const TOPE_DEFECTO = 120, TOPE_MIN = 20, TOPE_MAX = 400;   // pedidos a SLIDER por corrida (los latest_times incluidos)

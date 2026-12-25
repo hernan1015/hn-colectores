@@ -766,9 +766,9 @@ const enHora = (hhmm) => Date.parse('2026-11-19T' + hhmm + ':00Z');
 const corrida = (alm, sl, ahora, o = {}) => correr({ almacen: alm, fetchFn: (typeof sl === 'string' ? nuevoSlider(sl) : sl).fetchFn, productos: P.PRODUCTOS_PRE, ahoraMs: enHora(ahora), ...o });
 const AMBAS = { drenarRetirados: true, borrarIndiceRetirados: true };
 
-test('[r2 · índice retirado] las dos llaves PRENDIDAS: confirmación del maker en el chat de pc-nanci, 24/12/2026 (exactamente true)', () => {
-  assert.equal(P.DRENAR_RETIRADOS, true);
-  assert.equal(P.BORRAR_INDICE_RETIRADOS, true);
+test('[r2 · índice retirado] las dos llaves APAGADAS otra vez: el drenado terminó el 24/12/2026 (4.028 teselas, índice borrado)', () => {
+  assert.equal(P.DRENAR_RETIRADOS, false);
+  assert.equal(P.BORRAR_INDICE_RETIRADOS, false);
 });
 
 test('[r2 · índice retirado] la llave del índice SIN el drenado: un índice que todavía nombra teselas NO se borra ni se reescribe (nada huérfano)', async () => {
