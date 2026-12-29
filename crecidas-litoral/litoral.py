@@ -20,6 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 METODO_V = 'r79c-5'   # sube si cambia el método (marcas, fusión, paleta): obliga a regenerar
 ZONAS = ['corrientes', 'bellavista', 'reconquista', 'goya', 'esquina', 'lapaz', 'santotome', 'alvear', 'libres', 'caseros', 'concordia', 'colon', 'cdeluruguay']
 CMR = 'https://cmr.earthdata.nasa.gov/search/granules.umm_json?collection_concept_id=C2949811996-POCLOUD&page_size=200'
+CMR_PAGINA = 200
+CMR_PAGINAS = 10
 UA = 'hn-agro-colector-litoral/1'
 PAUSA = 1.0
 DIAS_DEF = 60     # días medidos por defecto
@@ -86,11 +88,16 @@ def cmr_granulos(caja, desde, hasta, pedir_=pedir):
     w, s, e, n = caja
     u = CMR + f'&bounding_box={w},{s},{e},{n}&temporal={desde}T00:00:00Z,{hasta}T23:59:59Z'
     out = {}
-    for g in json.loads(pedir_(u))['items']:
-        ur = g['umm'].get('GranuleUR')
-        urls = [x['URL'] for x in g['umm'].get('RelatedUrls', []) if str(x.get('URL', '')).startswith('https') and x['URL'].endswith('_B01_WTR.tif')]
-        if ur and urls: out[ur] = urls[0]
-    return out
+    # CMR corta en CMR_PAGINA: con una ventana más larga (60 días) una caja puede pasarlo. Se piden las páginas hasta una incompleta.
+    for n in range(1, CMR_PAGINAS + 1):
+        items = json.loads(pedir_(u + f'&page_num={n}'))['items']
+        for g in items:
+            ur = g['umm'].get('GranuleUR')
+            urls = [x['URL'] for x in g['umm'].get('RelatedUrls', []) if str(x.get('URL', '')).startswith('https') and x['URL'].endswith('_B01_WTR.tif')]
+            if ur and urls: out[ur] = urls[0]
+        if len(items) < CMR_PAGINA: return out
+        time.sleep(PAUSA)
+    raise ValueError('CMR: demasiadas páginas')   # lista incompleta: la caja cuenta como falla, nunca como completa
 
 
 class _SinRedireccion(urllib.request.HTTPRedirectHandler):

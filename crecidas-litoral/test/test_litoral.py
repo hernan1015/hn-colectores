@@ -1,6 +1,6 @@
 """[r79 · 10] Tests de litoral.py sin red: las alturas, las fechas, la firma y la llave. Correr: python -I -m unittest discover -s test -p "test_*.py"
 (dentro de crecidas-litoral/). La composición de las teselas la prueba prueba_componer.py."""
-import datetime, os, sys, tempfile, unittest
+import datetime, json, os, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import litoral as L  # noqa: E402
 
@@ -54,6 +54,22 @@ class Litoral(unittest.TestCase):
             calado = [u for u in urls if 'que=calado' in u]
             self.assertEqual(len(calado), len(L.ZONAS))
             self.assertTrue(all(u.endswith(f'&dias={n}') for u in calado))
+
+    def test_cmr_paginado(self):
+        def item(i):
+            return {'umm': {'GranuleUR': f'G{i}', 'RelatedUrls': [{'URL': f'https://x/G{i}_B01_WTR.tif'}]}}
+        urls = []
+
+        def falso(u):
+            urls.append(u)
+            n = int(u.rsplit('page_num=', 1)[1])
+            return json.dumps({'items': [item(i) for i in range((n - 1) * 200, min(n * 200, 450))]}).encode()
+        pausa, L.PAUSA = L.PAUSA, 0
+        try:
+            self.assertEqual(len(L.cmr_granulos((0, 0, 1, 1), '2026-10-01', '2026-12-29', falso)), 450)
+        finally:
+            L.PAUSA = pausa
+        self.assertEqual(len(urls), 3)
 
     def test_fin_con_la_mitad(self):
         alt = {'a': {'2026-11-18': {'h': 1, 'tipo': 'medido'}, '2026-11-19': {'h': 1, 'tipo': 'pronostico'}, '2026-12-19': {'h': 1, 'tipo': 'pronostico'}},
