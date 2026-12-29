@@ -3,14 +3,16 @@ Ver crecidas-litoral/LEEME.md. Corre en GitHub Actions (el registro es PÚBLICO:
 una URL firmada ni el token).
 Fuentes (sin base de datos: todo público, salvo OPERA que usa EARTHDATA_TOKEN):
   · el calado de cada zona y las cajas de agua vista: los estáticos del sitio ({HN_SITIO}/datos/calado/<zona>.json|.png, /datos/opera/agua-vista.json);
-  · las alturas MEDIDAS (30 días, Prefectura vía INA) y el PRONÓSTICO (p50) de cada zona: la function pública del sitio,
-    {HN_SITIO}/.netlify/functions/satchi-publico?que=calado&zona=<zona> (la misma que lee SATCHI);
+  · las alturas MEDIDAS (LITORAL_DIAS días, 60 por defecto; Prefectura vía INA) y el PRONÓSTICO (p50) de cada zona: la function pública del sitio,
+    {HN_SITIO}/.netlify/functions/satchi-publico?que=calado&zona=<zona>&dias=<LITORAL_DIAS> (la misma que lee SATCHI; un sitio sin
+    ?dias= lo ignora y contesta 30: salen las fechas de 30);
   · el agua vista: OPERA DSWx-S1 (WTR, 30 m) por CMR/Earthdata, con caché en disco (LITORAL_OPERA_CACHE, <GranuleUR>/<archivo>.tif).
-Fechas: desde 29 días antes de la última medida hasta el último día en que al menos la mitad de las zonas tiene altura (~44-45 fechas).
+Fechas: los LITORAL_DIAS días que terminan en la última medida, más hasta el último día en que al menos la mitad de las zonas tiene
+altura (con 60 días y 14 de pronóstico, ~74 fechas).
 SIN CAMBIOS → NO HACE NADA: la firma (alturas y pronósticos de las fechas generadas + gránulos de OPERA + hash de los estáticos + método) se compara con la del índice publicado
 ({HN_LITORAL_PUBLICO}/indice.json). Igual firma y mismo día → no genera (LITORAL_FORZAR=si lo fuerza). Así se puede disparar seguido barato.
 Variables: CRECIDAS_LITORAL_ON (sólo «si»), LITORAL_SALIDA (carpeta de salida), LITORAL_TRABAJO, LITORAL_OPERA_CACHE, EARTHDATA_TOKEN,
-HN_SITIO, HN_LITORAL_PUBLICO, LITORAL_FORZAR, LITORAL_ZMAX (11 por defecto).
+HN_SITIO, HN_LITORAL_PUBLICO, LITORAL_FORZAR, LITORAL_ZMAX (11 por defecto), LITORAL_DIAS (1 a 90; 60 por defecto o si es inválida).
 Uso: python -I litoral.py"""
 import datetime, hashlib, json, os, sys, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +22,8 @@ ZONAS = ['corrientes', 'bellavista', 'reconquista', 'goya', 'esquina', 'lapaz', 
 CMR = 'https://cmr.earthdata.nasa.gov/search/granules.umm_json?collection_concept_id=C2949811996-POCLOUD&page_size=200'
 UA = 'hn-agro-colector-litoral/1'
 PAUSA = 1.0
+DIAS_DEF = 60     # días medidos por defecto
+DIAS_TOPE = 90    # el tope de ?dias= en rio-calado
 
 
 def log(m):
@@ -30,6 +34,17 @@ def pedir(url, headers=None, timeout=90):
     q = urllib.request.Request(url, headers=dict({'User-Agent': UA}, **(headers or {})))
     with urllib.request.urlopen(q, timeout=timeout) as r:
         return r.read()
+
+
+def dias_de(env):
+    """LITORAL_DIAS → entero de 1 a 90; vacía o inválida, 60"""
+    v = str(env.get('LITORAL_DIAS') or '')
+    n = int(v) if v.isascii() and v.isdigit() else 0
+    return n if 1 <= n <= DIAS_TOPE else DIAS_DEF
+
+
+def url_calado(sitio, zona, dias):
+    return f'{sitio}/.netlify/functions/satchi-publico?que=calado&zona={zona}&dias={dias}'
 
 
 def alturas_de(j):
@@ -46,12 +61,12 @@ def alturas_de(j):
     return out
 
 
-def fechas_de(alt):
-    """desde 29 días antes de la última medida (de cualquier zona) hasta el último día con dato"""
+def fechas_de(alt, dias=DIAS_DEF):
+    """desde dias - 1 días antes de la última medida (de cualquier zona) hasta el último día con dato"""
     med = [f for a in alt.values() for f, x in a.items() if x['tipo'] == 'medido']
     todas = sorted({f for a in alt.values() for f in a})
     if not med or not todas: return []
-    ult = max(med); d0 = (datetime.date.fromisoformat(ult) - datetime.timedelta(days=29)).isoformat()
+    ult = max(med); d0 = (datetime.date.fromisoformat(ult) - datetime.timedelta(days=dias - 1)).isoformat()
     # el final: el último día en que al menos la mitad de las zonas tiene altura (un puerto con 31 días de pronóstico no estira el
     # Litoral a fechas donde casi todo iría rayado «sin dato»)
     n = len(alt); fin = max([f for f in todas if sum(1 for a in alt.values() if f in a) * 2 >= n] or [ult])
@@ -143,12 +158,12 @@ def main(env=os.environ):
                 with open(os.path.join(cal, z + '.' + ext), 'wb') as o: o.write(pedir(f'{sitio}/datos/calado/{z}.{ext}'))
         av = os.path.join(trabajo, 'agua-vista.json')
         with open(av, 'wb') as o: o.write(pedir(f'{sitio}/datos/opera/agua-vista.json'))
-        alt = {}; sin = 0
+        alt = {}; sin = 0; dias = dias_de(env)
         for z in ZONAS:
-            try: alt[z] = alturas_de(json.loads(pedir(f'{sitio}/.netlify/functions/satchi-publico?que=calado&zona={z}')))
+            try: alt[z] = alturas_de(json.loads(pedir(url_calado(sitio, z, dias))))
             except Exception: alt[z] = {}; sin += 1
             time.sleep(PAUSA)
-        fechas = fechas_de(alt)
+        fechas = fechas_de(alt, dias)
         if not fechas: log('falló (error:fuente) · sin alturas'); return 1
         h = hashlib.sha256()
         for z in ZONAS:
@@ -156,7 +171,7 @@ def main(env=os.environ):
                 with open(os.path.join(cal, z + '.' + ext), 'rb') as fh: h.update(fh.read())
         with open(av, 'rb') as fh: h.update(fh.read())
         estaticos = h.hexdigest()
-        log(f'alturas: {len(ZONAS) - sin} zonas · {len(fechas)} fechas ({sum(1 for f in fechas if any((alt[z].get(f) or {}).get("tipo") == "pronostico" for z in alt))} con pronóstico)')
+        log(f'alturas: {len(ZONAS) - sin} zonas · {dias} días medidos pedidos · {len(fechas)} fechas ({sum(1 for f in fechas if any((alt[z].get(f) or {}).get("tipo") == "pronostico" for z in alt))} con pronóstico)')
         hoy = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
         # las cajas: zonas, cajas de agua vista (ampliadas) y tramos del río entre zonas, como precocer.py
         Zm = {z: {'meta': json.load(open(os.path.join(cal, z + '.json'), encoding='utf-8'))} for z in ZONAS}

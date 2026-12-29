@@ -1,6 +1,6 @@
 """[r79 · 10] Tests de litoral.py sin red: las alturas, las fechas, la firma y la llave. Correr: python -I -m unittest discover -s test -p "test_*.py"
 (dentro de crecidas-litoral/). La composición de las teselas la prueba prueba_componer.py."""
-import os, sys, unittest
+import datetime, os, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import litoral as L  # noqa: E402
 
@@ -17,11 +17,43 @@ class Litoral(unittest.TestCase):
 
     def test_fechas_y_firma(self):
         alt = {'lapaz': L.alturas_de(J), 'goya': {'2026-10-01': {'h': 5, 'tipo': 'medido'}}}
-        f = L.fechas_de(alt)
+        f = L.fechas_de(alt, 30)
         self.assertEqual(f[0] >= '2026-10-20', True, 'desde 29 días antes de la última medida')
         self.assertEqual(f[-1], '2026-11-19')
         f1 = L.firma_de(alt, f); alt['lapaz']['2026-11-19']['h'] = 6.31
         self.assertNotEqual(f1, L.firma_de(alt, f), 'un pronóstico que cambia cambia la firma')
+
+    def test_sesenta_dias(self):
+        d0 = datetime.date(2026, 11, 18)
+        alt = {'a': {(d0 - datetime.timedelta(days=k)).isoformat(): {'h': 1, 'tipo': 'medido'} for k in range(100)}}
+        for k, n in ((None, 60), (30, 30), (90, 90)):
+            f = L.fechas_de(alt) if k is None else L.fechas_de(alt, k)
+            self.assertEqual((len(f), f[-1]), (n, '2026-11-18'))
+
+    def test_dias_de_la_variable(self):
+        for v, n in ((None, 60), ('', 60), ('30', 30), ('90', 90), ('1', 1), ('91', 60), ('0', 60), ('-5', 60), ('4.5', 60), ('abc', 60), ('²', 60)):
+            self.assertEqual(L.dias_de({} if v is None else {'LITORAL_DIAS': v}), n, repr(v))
+
+    def test_main_pide_los_dias(self):
+        """main pide &dias= a la function (sin red: pedir falso que anota y corta en las alturas)"""
+        for env_dias, n in (({}, 60), ({'LITORAL_DIAS': '30'}, 30)):
+            urls = []
+
+            def falso(url, headers=None, timeout=90):
+                urls.append(url)
+                return b'{}'
+            viejo, pausa, fd, pasados = L.pedir, L.PAUSA, L.fechas_de, []
+            L.pedir, L.PAUSA = falso, 0
+            L.fechas_de = lambda alt, dias=None: pasados.append(dias) or fd(alt, dias or 60)
+            try:
+                with tempfile.TemporaryDirectory() as d:
+                    self.assertEqual(L.main(dict({'CRECIDAS_LITORAL_ON': 'si', 'LITORAL_SALIDA': d, 'LITORAL_TRABAJO': d}, **env_dias)), 1)
+            finally:
+                L.pedir, L.PAUSA, L.fechas_de = viejo, pausa, fd
+            self.assertEqual(pasados, [n], 'las fechas salen de los mismos días que se piden')
+            calado = [u for u in urls if 'que=calado' in u]
+            self.assertEqual(len(calado), len(L.ZONAS))
+            self.assertTrue(all(u.endswith(f'&dias={n}') for u in calado))
 
     def test_fin_con_la_mitad(self):
         alt = {'a': {'2026-11-18': {'h': 1, 'tipo': 'medido'}, '2026-11-19': {'h': 1, 'tipo': 'pronostico'}, '2026-12-19': {'h': 1, 'tipo': 'pronostico'}},
