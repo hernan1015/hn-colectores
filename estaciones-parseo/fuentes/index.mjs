@@ -12,7 +12,10 @@ import sanluis from './sanluis.mjs';
 import bcp from './bcp.mjs';
 import entrerios from './entrerios.mjs';
 import ina from './ina.mjs';
+import simparh from './simparh.mjs';
 
 export const FUENTES = Object.freeze([weatherlink, weathercloud, siga, eeaoc, mendoza, sanluis, bcp, entrerios, ina]);
 /** Las redes que escribe el parseo: tienen que estar en la política del rol (migración 0161). */
 export const REDES = Object.freeze(FUENTES.map((f) => f.red));
+/** Las que NO entran en la corrida general: tienen su propia ronda y su propio workflow, y se piden por nombre (--fuentes). */
+export const FUENTES_APARTE = Object.freeze([simparh]);
