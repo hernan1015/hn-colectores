@@ -27,7 +27,7 @@ const MUTANTES = [
   ['lib/diario.mjs', 'const n0 = ini - 6 * 3600e3, n1 = ini + 9 * 3600e3;', 'const n0 = ini, n1 = ini + 9 * 3600e3;', 'la noche empieza a las 00'],
   ['diario.mjs', "for (const d of todos) if (d >= primero && d <= ultimo && !s.has(d)) {", 'for (const d of todos) if (!s.has(d)) {', 'huecos fuera del tramo con dato'],
   ['diario.mjs', "  if (!(await hayEsquema(db))) return", '  if (false) return', 'escribe sin la 0178'],
-  ['diario.mjs', "export const FUENTES_DIARIO = Object.freeze(FUENTES.filter((f) => f.id !== 'weathercloud'));", 'export const FUENTES_DIARIO = FUENTES;', 'lee Weathercloud'],
+  ['diario.mjs', "Object.freeze(FUENTES.filter((f) => f.id !== 'weathercloud')", 'Object.freeze(FUENTES', 'lee Weathercloud'],
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "      and coalesce(registros_validos, 0) = 0 and coalesce(lecturas_n, 0) = 0));", "      and true));", 'el CHECK del hueco'],
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "  nuevas constant text[] := array['WEATHERLINK_PUB', 'WEATHERCLOUD_PUB', 'SIGA_RT', 'EEAOC', 'DACC_MZA', 'REM_SL',\n                                  'BCP_RT', 'ER_HIDRAULICA', 'INA_ALERTA'];", "  nuevas constant text[] := array['WEATHERLINK_PUB'];", 'la política sin las redes nuevas'],
   // [30/12] lo que no vio su franja no se publica
