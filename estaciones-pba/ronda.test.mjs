@@ -284,5 +284,6 @@ test('el workflow: con la llave apagada no corre, una por hora, y los secretos d
   const parseo = t.slice(t.indexOf('- name: Parseo'));
   assert.doesNotMatch(parseo, /secrets\.R2_(ACCESS|SECRET)/);
   assert.match(parseo, /ESTACIONES_PARSEO_ON == 'si'/);
-  assert.ok(!fs.existsSync(new URL('../.github/workflows/estaciones-pba.yml', import.meta.url)), 'no está instalado: lo instala local');
+  const vivo = new URL('../.github/workflows/estaciones-pba.yml', import.meta.url);
+  if (fs.existsSync(vivo)) assert.equal(fs.readFileSync(vivo, 'utf8').replace(/\r\n/g, '\n'), fs.readFileSync(new URL('./estaciones-pba.workflow.yml.txt', import.meta.url), 'utf8').replace(/\r\n/g, '\n'), 'instalado, tiene que ser igual al .txt');
 });
