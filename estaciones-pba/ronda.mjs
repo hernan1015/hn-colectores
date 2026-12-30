@@ -10,7 +10,13 @@
 //
 // CÓMO SE PORTA: un pedido por vez, 4 s entre uno y otro, una vuelta por hora como mucho (marca de la hora en R2),
 //   identificación genérica. 403 o 429: se frena del todo y queda el freno en R2 (`simparh/_freno.json`); no se vuelve a pedir
-//   NADA hasta que una persona lo borre. Nada de reintentar con otra identidad, otra IP ni con usuario.
+//   NADA hasta que una persona lo borre.
+//   Y si ese freno no se pudiera guardar: antes del primer pedido se deja `simparh/_abierta.json` y se cierra sólo al terminar
+//   sabiendo cómo terminó. Una ronda que la encuentra sin cerrar no pide nada. Los errores comunes (timeouts, R2 que rechaza un
+//   dato) la cierran; queda abierta si no se pudo guardar un freno, si murió el runner o si R2 no dejó ni cerrarla. Desde acá esos
+//   casos no se distinguen, así que se frena igual. Mientras esté frenado, TODAS las rondas salen en rojo: no queda callado.
+//   PARA DESTRABAR: mirar la corrida que falló; si no fue un 403 ni un 429, borrar `_abierta.json` (y `_freno.json`, si está).
+//   Nada de reintentar con otra identidad, otra IP ni con usuario.
 // EL REGISTRO DE ACTIONS ES PÚBLICO: se imprimen cantidades y categorías, nunca nombres, ids ni coordenadas.
 //
 // Uso:  node estaciones-pba/ronda.mjs                          real: a R2
@@ -23,6 +29,7 @@ export const UA = 'colector-datos-publicos/1.0';
 export const PREF = 'estaciones-internas/';
 export const PREF_RONDAS = `${PREF}_rondas-pba/`;
 export const K_FRENO = `${PREF}simparh/_freno.json`;
+export const K_ABIERTA = `${PREF}simparh/_abierta.json`;
 export const PASO_MS = 4000;
 export const TOPE_MS = 25 * 60e3;
 export const HORA_HISTORIA = 6;
@@ -54,6 +61,9 @@ export function elegir(lista) {
 export function sensorDeRio(cuerpo) {
   try { return JSON.parse(cuerpo).find((s) => s && s.metrica === 'nivel de río' && typeof s.nombre === 'string') || null; } catch { return null; }
 }
+/** Un texto JSON → el objeto, o null (falta, roto o de otra forma). */
+const objeto = (b) => { try { const o = JSON.parse(b.toString()); return o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch { return null; } };
+const esLista = (texto) => { try { return Array.isArray(JSON.parse(texto)); } catch { return false; } };
 export const urlEstado = (id) => `${SITIO}/api/map-status/${encodeURIComponent(id)}`;
 export const urlSerie = (id, dia, s) => `${SITIO}/api/get-chart-data?` + new URLSearchParams({ fecha_inicio: dia, fecha_fin: dia,
   ema_id: id, sensor_info: `0|${s.metrica}|${s.nombre}` });
@@ -67,9 +77,16 @@ export async function correrRonda({ almacen, pedir = fetch, dormir = (ms) => new
   const t0 = reloj();
   const iso = new Date(t0).toISOString();
   if (await almacen.leer(K_FRENO)) return { ronda: 'frenada', pedidos: 0 };
+  const previa = await almacen.leer(K_ABIERTA);
+  // una marca que no se entiende también frena
+  if (previa && objeto(previa)?.cerrada !== true) return { ronda: 'frenada', motivo: 'ronda_sin_cerrar', pedidos: 0 };
   const kMarca = `${PREF_RONDAS}${iso.slice(0, 13)}.json`;
   // la marca se toma antes de pedir nada: dos corridas de la misma hora no hacen dos vueltas
   if (await almacen.escribir(kMarca, JSON.stringify({ empezo: iso }), { soloSiNoExiste: true }) === false) return { ronda: 'ya_hecha', pedidos: 0 };
+  // sin esta marca no sale ningún pedido: si no se puede escribir, la ronda termina acá
+  await almacen.escribir(K_ABIERTA, JSON.stringify({ desde: iso, cerrada: false }));
+  const cerrar = (como) => almacen.escribir(K_ABIERTA, JSON.stringify({ desde: iso, cerrada: true, como }));
+  let frenoSinGuardar = false;
 
   const r = { ronda: 'completa', pedidos: 0, estaciones: 0, con_estado: 0, con_nivel: 0, series: 0, fallas: 0 };
   let seguidas = 0;
@@ -92,53 +109,81 @@ export async function correrRonda({ almacen, pedir = fetch, dormir = (ms) => new
     return null;
   };
 
-  const partes = {}, ayer = diaArg(t0 - 24 * HORA_MS);
-  const kHist = `${PREF}simparh/_historia/${ayer}.json`;
   try {
-    const portada = await traer(SITIO + '/', 'html');
-    const lista = portada && listaDePortada(portada.cuerpo);
-    if (!lista) throw new Corte(portada ? 'portada_cambiada' : 'sin_portada');
-    const elegidas = elegir(lista).slice(0, max);
-    if (!elegidas.length) throw new Corte('sin_estaciones');
-    r.estaciones = elegidas.length;
-    partes.estaciones = { status: 200, tipo: 'application/json', cuerpo: JSON.stringify(elegidas) };
-    const rios = [];
-    for (const e of elegidas) {
-      const x = await traer(urlEstado(e.id), 'json');
-      if (!x) continue;
-      partes['estado:' + e.id] = x;
-      r.con_estado++;
-      const s = sensorDeRio(x.cuerpo);
-      if (s) { r.con_nivel++; rios.push([e.id, s]); }
-    }
-    // desde las 6 de la mañana: las estaciones que transmiten tarde ya completaron el día
-    if (rios.length && new Date(t0 - 3 * HORA_MS).getUTCHours() >= HORA_HISTORIA && !(await almacen.leer(kHist))) {
-      let bien = 0;
-      for (const [id, s] of rios) {
-        const x = await traer(urlSerie(id, ayer, s), 'json');
-        if (x) { partes['serie:' + id] = { ...x, dia: ayer }; r.series++; bien++; }
+    const partes = {}, ayer = diaArg(t0 - 24 * HORA_MS);
+    let hist = null;
+    const kHist = `${PREF}simparh/_historia/${ayer}.json`;
+    try {
+      const portada = await traer(SITIO + '/', 'html');
+      const lista = portada && listaDePortada(portada.cuerpo);
+      if (!lista) throw new Corte(portada ? 'portada_cambiada' : 'sin_portada');
+      const elegidas = elegir(lista).slice(0, max);
+      if (!elegidas.length) throw new Corte('sin_estaciones');
+      r.estaciones = elegidas.length;
+      partes.estaciones = { status: 200, tipo: 'application/json', cuerpo: JSON.stringify(elegidas) };
+      const rios = []; let sinEstado = 0;
+      for (const e of elegidas) {
+        const x = await traer(urlEstado(e.id), 'json');
+        if (!x) { sinEstado++; continue; }
+        partes['estado:' + e.id] = x;
+        r.con_estado++;
+        const s = sensorDeRio(x.cuerpo);
+        if (s) { r.con_nivel++; rios.push([e.id, s]); }
       }
-      r.historia = bien === rios.length ? 'completa' : 'con_faltantes';
+      // desde las 6 de la mañana: las estaciones que transmiten tarde ya completaron el día
+      if (new Date(t0 - 3 * HORA_MS).getUTCHours() >= HORA_HISTORIA) {
+        const b = await almacen.leer(kHist), antes = b && objeto(b);
+        if (antes?.completa !== true) {
+          // las que ya vinieron en una ronda anterior no se repiten; de la que hoy no dio su estado no se sabe si mide un río: el día
+          // sigue incompleto y se la vuelve a mirar en la ronda siguiente
+          hist = { hechas: Array.isArray(antes?.hechas) ? antes.hechas : [], completa: false };
+          const faltan = rios.filter(([id]) => !hist.hechas.includes(id));
+          for (const [id, s] of faltan) {
+            const x = await traer(urlSerie(id, ayer, s), 'json');
+            if (x && esLista(x.cuerpo)) { partes['serie:' + id] = { ...x, dia: ayer }; r.series++; hist.hechas.push(id); }
+          }
+          hist.completa = !sinEstado && rios.every(([id]) => hist.hechas.includes(id));
+          r.historia = hist.completa ? 'completa' : 'con_faltantes';
+        }
+      }
+    } catch (e) {
+      if (e instanceof Freno) { r.ronda = 'freno'; r.motivo = 'http_' + e.status; }
+      else if (e instanceof Corte) { r.ronda = 'cortada'; r.motivo = e.motivo; }
+      else throw e;
     }
+    if (r.ronda === 'freno') {
+      frenoSinGuardar = true;
+      for (let i = 0; i < 3 && frenoSinGuardar; i++) {
+        try {
+          if (i) await dormir(PASO_MS);
+          await almacen.escribir(K_FRENO, JSON.stringify({ desde: new Date(reloj()).toISOString(), motivo: r.motivo }));
+          frenoSinGuardar = false;
+        } catch { /* se reintenta; si no hay caso, la marca abierta frena la próxima */ }
+      }
+      r.freno_guardado = !frenoSinGuardar;
+    }
+    const claves = [];
+    if (r.con_estado) {
+      const clave = `${PREF}simparh/${diaArg(t0)}/${iso.slice(11, 16).replace(':', '')}.json`;
+      // `leido` es el FINAL de la ronda: la ronda dura minutos y ninguna lectura puede ser posterior a cuando se leyó
+      await almacen.escribir(clave, JSON.stringify({ leido: new Date(reloj()).toISOString(), partes }));
+      claves.push(clave);
+      // qué series de ayer ya están: se anota recién cuando la ronda que las trae quedó guardada (también si se cortó a mitad)
+      if (hist) await almacen.escribir(kHist, JSON.stringify(hist));
+    }
+    r.minutos = Math.round((reloj() - t0) / 6000) / 10;
+    await almacen.escribir(kMarca, JSON.stringify({ empezo: iso, resumen: r, claves }));
+    if (!frenoSinGuardar) await cerrar(r.ronda);
+    return r;
   } catch (e) {
-    if (e instanceof Freno) { r.ronda = 'freno'; r.motivo = 'http_' + e.status; }
-    else if (e instanceof Corte) { r.ronda = 'cortada'; r.motivo = e.motivo; }
-    else throw e;
+    // un error que no es un freno (R2 no dejó guardar algo): se cierra, para que la hora siguiente pruebe de nuevo
+    if (!frenoSinGuardar) { try { await cerrar('error'); } catch { /* queda abierta: la próxima no pide y sale en rojo */ } }
+    throw e;
   }
-  if (r.ronda === 'freno') await almacen.escribir(K_FRENO, JSON.stringify({ desde: new Date(reloj()).toISOString(), motivo: r.motivo }));
-  const claves = [];
-  if (r.con_estado) {
-    const clave = `${PREF}simparh/${diaArg(t0)}/${iso.slice(11, 16).replace(':', '')}.json`;
-    // `leido` es el FINAL de la ronda: la ronda dura minutos y ninguna lectura puede ser posterior a cuando se leyó
-    await almacen.escribir(clave, JSON.stringify({ leido: new Date(reloj()).toISOString(), partes }));
-    claves.push(clave);
-    // la historia de ayer se da por hecha sólo si vinieron todas y la ronda ya quedó guardada
-    if (r.historia === 'completa') await almacen.escribir(kHist, JSON.stringify({ hecha: iso, series: r.series }));
-  }
-  r.minutos = Math.round((reloj() - t0) / 6000) / 10;
-  await almacen.escribir(kMarca, JSON.stringify({ empezo: iso, resumen: r, claves }));
-  return r;
 }
+
+/** Todo lo que necesita que alguien mire. Una ronda frenada también: si no, el freno queda callado para siempre. */
+export const enRojo = (r) => ['freno', 'cortada', 'frenada'].includes(r.ronda);
 
 async function principal() {
   const a = process.argv.slice(2);
@@ -149,7 +194,7 @@ async function principal() {
     secreto: process.env.R2_SECRET_ACCESS_KEY, deposito: process.env.R2_BUCKET });
   const r = await correrRonda({ almacen, max: Number(op('--max')) || Infinity });
   console.log(JSON.stringify(r));
-  if (r.ronda === 'freno' || r.ronda === 'cortada') process.exitCode = 1;   // el aviso de Actions es la corrida en rojo
+  if (enRojo(r)) process.exitCode = 1;   // el aviso de Actions es la corrida en rojo
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   // el mensaje de un error puede traer una URL o una clave: sólo la categoría

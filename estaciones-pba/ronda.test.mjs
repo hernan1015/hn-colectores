@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { correrRonda, listaDePortada, elegir, PASO_MS, UA, K_FRENO, SITIO } from './ronda.mjs';
+import { correrRonda, listaDePortada, elegir, enRojo, PASO_MS, UA, K_FRENO, K_ABIERTA, SITIO } from './ronda.mjs';
 
 const est = (id, red) => ({ id, red, lat: -35, lon: -60, nombre: 'Prueba 1' });
 const LISTA = [est('COMIREC-EMA-9001', 'COMIREC'), est('SNIH-9002', 'SNIH'), est('INA-9003', 'INA'), est('CEREAL-9004', 'CEREALES'), est('AMBIENTE-EMA-9005', 'AMBIENTE'), est('COMIREC-EMA-9001', 'COMIREC'), est('../x', 'COMIREC')];
@@ -82,6 +82,105 @@ test('si la serie de una estación falla, el día no se da por hecho y se vuelve
   assert.equal((await w.correr()).historia, 'con_faltantes');
   falla = false; w.t += 3600e3;
   assert.equal((await w.correr()).historia, 'completa');
+});
+
+/** El almacén, con las escrituras que cumplan `rompe(clave, cuerpo)` fallando como falla R2. */
+const romper = (w, rompe) => { const e = w.almacen.escribir; w.almacen.escribir = async (k, v, o) => { if (rompe(k, String(v))) throw new Error('R2 escribir: HTTP 503'); return e(k, v, o); }; return () => { w.almacen.escribir = e; }; };
+const abierta = (w) => JSON.parse(w.almacen.m.get(K_ABIERTA));
+
+for (const st of [403, 429]) test(`${st} y R2 no deja guardar el freno: la ronda siguiente no pide nada y sale en rojo`, async () => {
+  const w = mundo({ responder: (u, n) => (n === 3 ? resp('no', 'text/html', st) : null) });
+  const arreglar = romper(w, (k) => k === K_FRENO);
+  const r = await w.correr();
+  assert.equal(r.freno_guardado, false);
+  assert.ok(!w.almacen.m.has(K_FRENO));
+  assert.equal(abierta(w).cerrada, false);
+  arreglar(); w.t += 3600e3;                               // R2 ya anda
+  const n = w.urls.length, s = await w.correr();
+  assert.deepEqual(s, { ronda: 'frenada', motivo: 'ronda_sin_cerrar', pedidos: 0 });
+  assert.ok(enRojo(s));
+  w.t += 72 * 3600e3;
+  assert.equal((await w.correr()).pedidos, 0);
+  assert.equal(w.urls.length, n);
+  // control: es la marca abierta la que frena; al borrarla a mano, vuelve a pedir
+  w.almacen.m.delete(K_ABIERTA);
+  await w.correr();
+  assert.ok(w.urls.length > n);
+});
+
+test('R2 caído del todo después de un 403: tampoco vuelve a pedir', async () => {
+  let caido = false;
+  const w = mundo({ responder: (u, n) => { if (n !== 3) return null; caido = true; return resp('no', 'text/html', 403); } });
+  romper(w, () => caido);
+  await assert.rejects(w.correr());
+  caido = false; w.t += 3600e3;
+  assert.equal((await w.correr()).motivo, 'ronda_sin_cerrar');
+  assert.equal(w.urls.length, 3);
+});
+
+test('si el freno sí se guardó, alcanza con borrar el freno', async () => {
+  const w = mundo({ responder: (u, n) => (n === 3 ? resp('no', 'text/html', 403) : null) });
+  assert.equal((await w.correr()).freno_guardado, true);
+  assert.equal(abierta(w).cerrada, true);
+  assert.ok(enRojo(await w.correr()));
+});
+
+test('un corte común NO deja frenado: timeouts, la portada caída o un dato que R2 rechaza se reintentan a la hora siguiente', async () => {
+  let mal = true;
+  const w = mundo({ responder: () => { if (mal) throw new Error('timeout'); return null; } });
+  assert.equal((await w.correr()).ronda, 'cortada');
+  mal = false; w.t += 3600e3;
+  assert.equal((await w.correr()).ronda, 'completa');
+  const z = mundo();
+  const arreglar = romper(z, (k) => /simparh\/\d{4}-/.test(k));
+  await assert.rejects(z.correr());
+  assert.equal(abierta(z).cerrada, true);
+  arreglar(); z.t += 3600e3;
+  assert.equal((await z.correr()).ronda, 'completa');
+});
+
+test('el runner muere a mitad (o la marca está rota): la siguiente no pide, y avisa en rojo', async () => {
+  for (const marca of [JSON.stringify({ desde: 'x', cerrada: false }), '{roto', '[]']) {
+    const w = mundo();
+    w.almacen.m.set(K_ABIERTA, marca);
+    const r = await w.correr();
+    assert.equal(r.motivo, 'ronda_sin_cerrar');
+    assert.ok(enRojo(r));
+    assert.equal(w.urls.length, 0);
+  }
+  assert.ok(!enRojo({ ronda: 'completa' }) && !enRojo({ ronda: 'ya_hecha' }));
+});
+
+test('si no se puede dejar la marca abierta, no sale ningún pedido', async () => {
+  const w = mundo();
+  romper(w, (k) => k === K_ABIERTA);
+  await assert.rejects(w.correr());
+  assert.equal(w.urls.length, 0);
+});
+
+test('la historia: si falla el ESTADO de una estación, el día queda abierto y después se pide sólo la de ella', async () => {
+  let falla = true;
+  const w = mundo({ responder: (u) => (falla && u.includes('map-status/AMBIENTE') ? resp('x', 'text/html', 500) : null) });
+  const series = () => w.urls.filter((u) => u.includes('get-chart')).map((u) => new URL(u).searchParams.get('ema_id'));
+  assert.equal((await w.correr()).historia, 'con_faltantes');
+  assert.deepEqual(series(), ['COMIREC-EMA-9001']);
+  w.t += 3600e3;                                           // sigue fallando: no se repite la que ya está
+  assert.equal((await w.correr()).historia, 'con_faltantes');
+  assert.deepEqual(series(), ['COMIREC-EMA-9001']);
+  falla = false; w.t += 3600e3;
+  assert.equal((await w.correr()).historia, 'completa');
+  assert.deepEqual(series(), ['COMIREC-EMA-9001', 'AMBIENTE-EMA-9005']);
+  w.t += 3600e3;                                           // control: con el día completo no se pide ninguna más
+  assert.equal((await w.correr()).series, 0);
+  assert.equal(series().length, 2);
+});
+
+test('la historia: si la ronda que la trae no se pudo guardar, no se da por hecha', async () => {
+  const w = mundo();
+  const arreglar = romper(w, (k) => /simparh\/\d{4}-/.test(k));
+  await assert.rejects(w.correr());
+  arreglar(); w.t += 3600e3;
+  assert.equal((await w.correr()).series, 2);
 });
 
 test('cinco fallas seguidas cortan la ronda; la portada cambiada o caída no guarda nada', async () => {

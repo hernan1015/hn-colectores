@@ -5,6 +5,7 @@
 # ORDEN PARA PRENDER: 1) la 0184 en la base; 2) este workflow; 3) ESTACIONES_PBA_ON = 'si'.
 #   Con la llave prendida y sin la 0184, la ronda guarda en R2 y el parseo da error de base: no se pierde nada, el dato queda en R2.
 # El parseo a la base va aparte, con la llave de siempre (ESTACIONES_PARSEO_ON), y sólo mira esta fuente.
+# Si la ronda queda FRENADA, todas las corridas salen en rojo hasta que alguien la destrabe (cómo: arriba de ronda.mjs).
 # Una corrida corta por hora, no una cadena: si GitHub se saltea una hora, la serie diaria de los ríos rellena el hueco.
 name: colector-estaciones-pba
 on:
