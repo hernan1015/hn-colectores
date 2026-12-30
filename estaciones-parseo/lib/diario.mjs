@@ -13,6 +13,10 @@
 //   · VÁLIDOS Y ESPERADOS: el día se parte en casillas de `muestreo_min`; `registros_validos` = casillas con al menos una
 //     temperatura válida (nunca más que las esperadas, aunque haya lecturas de más); `registros_esperados` = 1440 / paso.
 //     Una lectura con la temperatura en NULL (imposible o faltante) NO cuenta.
+//   · LA MÍNIMA SIN MADRUGADA (30/12): válidos/esperados dice CUÁNTAS casillas faltan, no CUÁLES. Un día con 21 de 24 puede
+//     haber perdido justo de 0 a 2 h (le pasa al INA). `crudo.tmin_completa` = false si entre las 00 y las 09 h locales hay
+//     2 horas seguidas o más sin temperatura: la tmin de esa fila es un TECHO (la verdadera pudo ser más baja).
+//     `crudo.madrugada_horas` = cuántas de esas 9 horas tienen temperatura. Va en `crudo` para no pedir otra migración.
 //   · HUECO: un día sin ninguna lectura válida es `hueco = true`, con TODAS las variables en NULL. NUNCA se rellena: ni con
 //     el día anterior, ni interpolado, ni con 0. Un día con pocas lecturas no es hueco: es incompleto (válidos < esperados).
 //   · LA LLUVIA DEL DÍA, por orden de preferencia y SIN mezclar orígenes:
@@ -34,6 +38,8 @@ export const MUESTREO_NOMINAL = 60;               // la ronda: una por hora
 export const GRILLA = [1, 5, 10, 15, 20, 30, 60, 120, 180, 360, 720, 1440];
 export const LLUVIA_COMPLETA = 0.95;
 export const RAD_MIN = 0.9;
+export const MADRUGADA_HORAS = 9;                 // de 00 a 09 h locales: donde cae casi siempre la mínima
+export const MADRUGADA_SIN_DATO_MAX = 1;          // horas SEGUIDAS sin temperatura que se toleran
 const DIA_MS = 864e5;
 
 /** ms → minuto del día LOCAL (0..1439). */
@@ -110,6 +116,16 @@ export function lluviaDelDia(dia, lecturas) {
   return { lluvia_mm: null, lluvia_origen: null, lluvia_completa: null, hora_corte: '00:00' };
 }
 
+/** ¿La mínima del día vio la madrugada? → { tmin_completa, madrugada_horas } (ver las reglas arriba). */
+export function madrugada(lecturas) {
+  const con = new Set(casillas(lecturas, 'temp_c', 60).keys());
+  let horas = 0, seguidas = 0, peor = 0;
+  for (let h = 0; h < MADRUGADA_HORAS; h++) {
+    if (con.has(h)) { horas++; seguidas = 0; } else peor = Math.max(peor, ++seguidas);
+  }
+  return { tmin_completa: con.size ? peor <= MADRUGADA_SIN_DATO_MAX : null, madrugada_horas: horas };
+}
+
 /** La fila de un día SIN dato: hueco. Todo NULL, nada rellenado. */
 export function filaHueco(dia, paso = MUESTREO_NOMINAL) {
   return { fecha: dia, hueco: true, origen: VERSION, muestreo_min: paso, registros_validos: 0, registros_esperados: Math.round(1440 / paso),
@@ -169,7 +185,7 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL } = {}) {
     tmin_noche_en: mn ? new Date(mn.instante).toISOString() : null,
     noche_registros: noche.length ? Math.min(nocheCas.size, nocheEsp) : null,
     noche_esperados: noche.length ? nocheEsp : null,
-    crudo: { v: 1, n: { t: temps.length, h: hum.length, v: vie.length, r: rad.size } },
+    crudo: { v: 1, ...madrugada(delDia), n: { t: temps.length, h: hum.length, v: vie.length, r: rad.size } },
   };
 }
 

@@ -33,6 +33,10 @@ const MUTANTES = [
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "      and coalesce(registros_validos, 0) = 0 and coalesce(lecturas_n, 0) = 0));", "      and true));", 'el CHECK del hueco'],
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "  nuevas constant text[] := array['WEATHERLINK_PUB', 'WEATHERCLOUD_PUB', 'SIGA_RT', 'EEAOC', 'DACC_MZA', 'REM_SL',\n                                  'BCP_RT', 'ER_HIDRAULICA', 'INA_ALERTA'];", "  nuevas constant text[] := array['WEATHERLINK_PUB'];", 'la política sin las redes nuevas'],
   ['parsear.mjs', "process.env.ESTACIONES_DIARIO !== 'no'", "true", 'el diario sin llave de apagado'],
+  ['lib/diario.mjs', 'MADRUGADA_SIN_DATO_MAX = 1', 'MADRUGADA_SIN_DATO_MAX = 9', 'la mínima sin madrugada pasa por completa'],
+  ['lib/diario.mjs', 'MADRUGADA_SIN_DATO_MAX = 1', 'MADRUGADA_SIN_DATO_MAX = 0', 'una ronda salteada invalida la mínima'],
+  ['lib/diario.mjs', "casillas(lecturas, 'temp_c', 60)", "casillas(lecturas, 'hum_pct', 60)", 'la madrugada se mide con otra variable'],
+  ['lib/diario.mjs', 'horas++; seguidas = 0;', 'horas++;', 'las horas sueltas se suman como seguidas'],
   // [30/12] las claves desde las marcas, el tiempo y los reintentos
   ['diario.mjs', "      if (ks) return { claves: ks, listados: 0 };\n", '', 'el LIST por fuente y día de antes'],
   ['diario.mjs', 'marcas && marcas.some((m) => m.marca !== null)', 'marcas', 'un día sin ninguna marca queda vacío en vez de listarse'],

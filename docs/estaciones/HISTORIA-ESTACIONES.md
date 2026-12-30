@@ -38,7 +38,8 @@ La última ronda contada es la del 30/12 a las 08:11 (la cadena siguiente estaba
 - **Todas las redes:** 18/12 de 02:11 a 09:34 (ver lo supuesto) y 22/12 de 15:11 a 21:10.
 - **EEAOC:** del 20/12 13:10 al 21/12 01:11.
 - **SIGA**, tramos de 6 h: 3/12 17:10, 12/12 06:10, 18/12 14:10, 19/12 00:10 y 15:10, y 20/12 16:11.
-- **Todas, desde el 22/12:** 18 o 19 rondas por día en vez de 24 (§8).
+- **Todas, desde el 22/12:** 18 o 19 rondas por día en vez de 24 (15 el 22/12). Del 21 al 29/12 faltan 48 de 216 (§8). WeatherLink, además, queda recortada en las rondas largas (380 de 414 estaciones el 30/12 a las 09 UTC).
+- **INA, la madrugada:** se pierden temperatura y humedad de ~23 a ~02 h. El INA carga la noche de golpe, tarde, y la ronda pide sólo 6 h. **Comprobado** la noche del 30/12 (informe del frente 3). **Inferido** por el tamaño de las respuestas en otras 18 noches, y empezó antes de lo que se creía: 9, 11 al 15, 17, 19 al 30/12 (la del 18/12 no tiene registro). Del 16/11 al 8/12, el 10 y el 16/12 no se ve. Los días figuran «con dato» en la tabla, pero su tmin sale con `tmin_completa = false` si faltan 2 horas seguidas.
 
 **Supuesto o dudoso:**
 - **18/12, 02:11 a 09:34:** la cadena murió sin registro. Local contó 20 archivos de WeatherLink ese día en R2 y acá salen 17, así que 3 rondas de ese tramo parecen estar guardadas.
@@ -66,7 +67,8 @@ select fecha, hueco,
 - **`hueco = true`**: ese día no hubo ninguna lectura válida. **Todo va en NULL** (lo exige un CHECK). En el gráfico se dibuja como hueco: **no se une la línea ni se interpola**.
   - Sólo hay filas `hueco` entre el primer y el último día con dato de la estación.
   - Antes de que la estación empiece y después de que se calle, **no hay fila**: ausencia de fila = sin dato.
-- **Día incompleto:** `registros_validos < registros_esperados`. Sugerencia para pantalla: con menos de 80 %, marcar tmin/tmax como «incompleto». La mínima real puede estar en las horas que faltan.
+- **Día incompleto:** `registros_validos < registros_esperados`. Dice cuántas casillas faltan, no cuáles.
+- **¿La mínima vio la madrugada?** `(crudo->>'tmin_completa')::boolean`. `false` = entre las 00 y las 09 h faltan 2 horas seguidas o más de temperatura: la tmin es un **techo**, no se muestra como la mínima del día. `crudo->>'madrugada_horas'` = cuántas de esas 9 horas tienen dato. Para pantalla: tmin sólo «completa» con `tmin_completa` y ≥ 75 % de registros válidos. La noche entera (18 a 09 h) está en `noche_registros` / `noche_esperados`.
 - **tmin/tmax son MUESTREADAS:** salen de lecturas cada `muestreo_min` (60 = una por hora). No son los extremos de la consola. La mínima verdadera puede ser más baja. Rotular «mín. muestreada (cada 60 min)».
 - **`lluvia_completa = false`** quiere decir que la lluvia es un **piso**: faltó parte del día.
 - **`hora_corte = '09:00'`** (sólo el INA): la lluvia es la de 9 a 9. El día D va de D 09:00 a D+1 09:00, igual que el SNIH. Las temperaturas de esa fila siguen siendo de 00 a 24.
@@ -129,7 +131,7 @@ Además:
 - **Radiación** en MJ/m² sólo con ≥ 90 % de las casillas.
 - **La noche:** (D−1 18:00, D 09:00].
 
-**Tests** (30/12): `estaciones-parseo/test/diario.test.mjs`, **27/27** con PGlite. Cubren:
+**Tests** (30/12): `estaciones-parseo/test/diario.test.mjs`, **29/29** con PGlite. Cubren:
 - la cuenta pura;
 - el job de punta a punta como el rol con la 0178;
 - la idempotencia: la 2.ª corrida no escribe;
@@ -139,7 +141,7 @@ Además:
 - los CHECK;
 - lo estático del workflow y del enganche.
 
-**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **32/32 muertos**. Entre ellos:
+**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **36/36 muertos**. Entre ellos:
 - **rellenar un hueco** con el día anterior;
 - **usar el día UTC** en vez del local (tres variantes);
 - **contar inválidos** como registros válidos;
@@ -309,9 +311,19 @@ En hn-agro **no se cambió nada** en esta pieza.
    Y 2 o 3 estaciones conocidas contra `estaciones_lecturas`: tmin y tmax tienen que ser el mínimo y el máximo de las lecturas de ese día local.
 6. **El maker decide la retención** (§5).
 
+**Orden con las otras ramas:** primero ésta y después `pc-nanci/estaciones-pba` (vista en 73c173b). El único choque es en `lib/base.mjs`: cada rama agrega una constante en el mismo lugar y se conservan las dos (`MIGRACION_0178` y `MIGRACION_0184`). `parsear.mjs` se une solo. SIMPARH no entra en el diario: esa rama la deja fuera de `FUENTES`.
+
+**Paso opcional, sin hacer: volver a pedirle al INA las madrugadas perdidas.** Probado el 30/12 con 5 pedidos (dos series de temperatura, un día por pedido): 28/12, 29/11, 10/11, 29/12/2025 y 15/07/2024 (éste, una sola serie). Los cinco contestaron 200 con las 24 horas, incluidas las de 02 a 05 UTC.
+- **Hasta dónde llega:** el listado del INA declara datos desde el 22/07/2023 en las series más viejas; 276 de las 285 activas empiezan antes del 15/11. Lo más viejo que se probó es el 15/07/2024.
+- **Costo** (calculado): 570 series (285 de temperatura y 285 de humedad), de a 150 por pedido = 4 pedidos por noche. Las 19 noches marcadas, más la del 18/12: **80 pedidos**, unos 10 minutos con 5 s de pausa. Todos los días desde el 15/11: 184.
+- **Falta para hacerlo:** un job que guarde esas respuestas en R2 (necesita la llave de escritura, así que va en Actions) y que el diario acepte instantáneas de más de 12 h cuando vienen de ese pedido. Hoy `calidad.mjs` las descarta.
+- No probado: pedidos de 150 series sobre días viejos, ni la humedad.
+
 ## 8. Límites conocidos y sin verificar
 
 - **Se pierden 5 o 6 rondas por día en TODAS las redes desde el 22/12**, no por esta rama. La serie de 10 min de SIGA (arreglada el 21/12, cada 3 h) alarga la ronda más allá de la hora en punto, y `estaciones-privadas.yml` calcula la ronda siguiente después de terminar: se saltea una. Se arregla ahí, calculando `prox` desde el comienzo de la ronda. Hasta entonces los días dan ~19 de 24 registros válidos.
+- **La madrugada del INA** (arriba) y las rondas salteadas se arreglan en el colector, no acá: espera la respuesta de local. El relleno no puede recuperar lo que no está en R2 (para el INA, ver el paso opcional de abajo). La versión del 22/12 de esta rama daba esas mínimas sin ningún aviso: 21 de 24 registros válidos parecía un día casi entero.
+- **`estaciones-mapa` (hn-agro) no mira `tmin_completa`:** entrega `tmin_c` tal cual, con `horas_validas` al lado. Falta que lo lea. `clima-medido` sólo usa la fila de HOY, y el diario escribe hasta ayer: no lo toca.
 - **Un corte de 4 días o más** no queda marcado por el armado diario, que lee 5 días y necesita ver dato de los dos lados. Esos días quedan sin fila (= sin dato) hasta que se corra de nuevo el relleno sobre ese tramo.
 - **Sin medir:** cuánto tardan en Actions el diario y el relleno (tope: 90 min), y el tamaño actual de la base (el último dato es del 22/12).
 - **EEAOC:** el corte del `RR_dia` no está publicado. **Weathercloud** no se guarda en la base.

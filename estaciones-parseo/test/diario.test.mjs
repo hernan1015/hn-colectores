@@ -51,6 +51,27 @@ test('tmin/tmax MUESTREADAS con muestreo_min = 60; válidos = casillas con tempe
   assert.equal(d.lluvia_origen, null);
 });
 
+const horario = (faltan, t = (h) => 10 + h) => Array.from({ length: 24 }, (_, h) => h).filter((h) => !faltan.includes(h))
+  .map((h) => lect(ar('2026-01-10', h, 6), { temp_c: t(h) }));
+const minima = (ls) => { const d = resumenDia('2026-01-10', ls); return [d.registros_validos, d.registros_esperados, d.crudo.tmin_completa, d.crudo.madrugada_horas]; };
+
+test('la mínima sin la madrugada no pasa por completa: el INA sin 0, 1 y 2 h da 21 de 24 y tmin_completa = false', () => {
+  assert.deepEqual(minima(horario([])), [24, 24, true, 9]);
+  assert.deepEqual(minima(horario([0, 1, 2])), [21, 24, false, 6]);
+  assert.deepEqual(minima(horario([7, 8])), [22, 24, false, 7]);
+  assert.deepEqual(minima(horario([0, 1, 2, 3, 4, 5, 6, 7, 8])), [15, 24, false, 0]);
+  // rondas salteadas de a una (la cadena desde el 22/12): faltan en válidos, pero la madrugada está muestreada
+  assert.deepEqual(minima(horario([1, 4, 7, 10, 13, 16])), [18, 24, true, 6]);
+  // las 2 h que faltan a la tarde no tocan la mínima
+  assert.deepEqual(minima(horario([15, 16])), [22, 24, true, 9]);
+});
+
+test('una lectura SIN temperatura en la madrugada no la completa; un día sin temperaturas no opina', () => {
+  const ls = horario([0, 1, 2]); for (const h of [0, 1, 2]) ls.push(lect(ar('2026-01-10', h, 6), { temp_c: null, hum_pct: 80 }));
+  assert.deepEqual(minima(ls), [21, 24, false, 6]);
+  assert.equal(minima([lect(ar('2026-01-10', 5), { hum_pct: 80 })])[2], null);
+});
+
 test('una lectura con la temperatura en NULL (imposible) NO cuenta como registro válido', () => {
   const ls = [];
   for (let h = 0; h < 24; h++) ls.push(lect(ar('2026-01-10', h, 6), { temp_c: h === 5 ? null : 15, hum_pct: 50 }));
