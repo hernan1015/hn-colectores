@@ -20,13 +20,15 @@ import { fileURLToPath } from 'node:url';
 import { FUENTES } from './fuentes/index.mjs';
 import { limpiar, VARIABLES } from './lib/calidad.mjs';
 import { instante, diaArg } from './lib/comun.mjs';
+import { clavesRecuperadas, leerRecuperado } from './lib/recuperadas.mjs';
 import { PREF, instanteDeClave, soloCantidades, leerMarcas, clavesDeMarcas, tocaTemporadaHeladas, FUENTES_HELADAS } from './parsear.mjs';
 import { diasEntre, sumarDias, inicioLocal, diasDeEstacion, diasConDato, filaHueco, MUESTREO_NOMINAL } from './lib/diario.mjs';
 
 export const PROCESO = 'estaciones_diario';
 export const BLOQUE_DIAS = 7;
 /* Weathercloud no se guarda (formato sin verificar): no se lee para el diario (son ~12 MB por hora de crudo). */
-export const FUENTES_DIARIO = Object.freeze(FUENTES.filter((f) => f.id !== 'weathercloud'));
+export const FUENTES_DIARIO = Object.freeze(FUENTES.filter((f) => f.id !== 'weathercloud')
+  .map((f) => (f.id === 'ina' ? Object.freeze({ ...f, recuperadas: true }) : f)));
 export const COLUMNAS_0178 = ['hueco', 'origen', 'lecturas_n', 'hum_media_pct', 'viento_medio_ms', 'racha_max_ms', 'lluvia_completa', 'temp_media_c'];
 
 /** ¿La base ya tiene la 0178? (las columnas nuevas de estaciones_obs) */
@@ -144,6 +146,22 @@ export async function leerFuente(almacen, f, dias, r, cache = new Map()) {
   const ctx = f.contexto ? await f.contexto({ almacen, dias }) : {};
   const ests = new Map(); const lects = new Map();
   const llenas = (y) => VARIABLES.filter((c) => y[c] != null).length;
+  /* lo recuperado del INA va primero: ante el mismo instante gana la ronda (lib/recuperadas.mjs) */
+  for (const dia of f.recuperadas ? dias : []) {
+    for (const k of await clavesRecuperadas(almacen, dia)) {
+      const b = await almacen.leer(k);
+      let x = null;
+      try { x = b && leerRecuperado(JSON.parse(b.toString('utf8')), f, r.descartadas); } catch { /* roto */ }
+      if (!x) { r.rondas_rotas++; continue; }
+      r.recuperados = (r.recuperados || 0) + 1;
+      for (const e of x.estaciones) ests.set(e.estacion_id, e);
+      for (const l of x.lecturas) {
+        const c = l.estacion_id + '|' + l.instante, v = lects.get(c);
+        if (!v || llenas(l) > llenas(v)) lects.set(c, l);
+      }
+    }
+    r.listados = (r.listados || 0) + 1;
+  }
   let tanda = [];
   for (const [i, { clave, t }] of ks.entries()) {
     if (i % LECTURAS_A_LA_VEZ === 0) tanda = await Promise.all(ks.slice(i, i + LECTURAS_A_LA_VEZ).map((k) => almacen.leer(k.clave)));

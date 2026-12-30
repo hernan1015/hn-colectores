@@ -186,6 +186,7 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
   let mn = null;
   for (const l of noche) if (!mn || l.temp_c < mn.temp_c) mn = l;
   const nocheEsp = Math.round(900 / paso);
+  const recuperadas = delDia.filter((l) => l.recuperada).length;   // pedidas de nuevo días después: el día lo dice
 
   /* lo que no vio su franja no se publica: va a crudo con un nombre que lo dice */
   const madrugada = cobertura(delDia, MADRUGADA, pasoEst), tarde = cobertura(delDia, TARDE, pasoEst);
@@ -219,7 +220,7 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
     tmin_noche_en: tnoche != null ? new Date(mn.instante).toISOString() : null,
     noche_registros: noche.length ? Math.min(nocheCas.size, nocheEsp) : null,
     noche_esperados: noche.length ? nocheEsp : null,
-    crudo: { v: 1, ...(temps.length ? { tmin_completa: minOk, tmax_completa: maxOk } : {}), ...parcial,
+    crudo: { v: 1, ...(recuperadas ? { recuperadas } : {}), ...(temps.length ? { tmin_completa: minOk, tmax_completa: maxOk } : {}), ...parcial,
       madrugada: [madrugada.n, madrugada.de], tarde: [tarde.n, tarde.de], n: { t: temps.length, h: hum.length, v: vie.length, r: rad.size } },
   };
 }
