@@ -1,5 +1,5 @@
 // HN AGRO · estaciones-parseo · INA, sistema de alerta (a5) → red INA_ALERTA. INTERNO (Paso 0 139: sin términos para la a5).
-// La ronda guarda la parte «series» (series?var_id=53,55,57,58,60,1) y las «obs_N» (observaciones de las últimas 6 h,
+// La ronda guarda la parte «series» (series?var_id=53,55,57,58,60,1) y las «obs_N» (observaciones de las últimas 12 h,
 // de a 150 series):
 //   series:        [{ id, var: { id }, procedimiento: { id }, estacion: { id, nombre, pais, public, geom: { coordinates: [lon, lat] } } }]
 //                  (o { rows: [...] })

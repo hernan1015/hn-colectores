@@ -5,7 +5,7 @@
 //   · cada red: las estaciones que reportaron en 24 h contra las habituales (la mediana de 7 días) y las calladas (con id:
 //     el mail es privado; el registro público nunca las lleva);
 //   · los incidentes de las últimas 24 h: «N cortes: X arreglados solos, Y de origen, Z otros» y los abiertos.
-import { evaluarTodo } from '../../vigia-estaciones/lib/reglas.mjs';
+import { evaluarTodo, textoDiaria } from '../../vigia-estaciones/lib/reglas.mjs';
 import { REDES } from '../../vigia-estaciones/lib/redes.mjs';
 import { scanMs, slotMs, fmtAR } from './robot.mjs';
 import { TEXTO_ACCION } from './diagnostico.mjs';
@@ -68,7 +68,7 @@ export function armarResumen({ lecturas, estado, ahoraMs, claves = {} }) {
   if (ev) for (const x of ev.porRed) {
     const calladas = x.condiciones.filter((c) => c.tipo === 'estacion').map((c) => c.estacion);
     calladasTot.push(...calladas.map((id) => `${x.nombre} ${id}`));
-    p.push(`· ${x.nombre}: ${x.n24 == null ? 'sin lectura' : `${x.n24} reportaron`}${x.mediana != null ? ` de ~${x.mediana} habituales` : ''}` +
+    p.push(`· ${x.nombre}: ${x.n24 == null ? 'sin lectura' : `${x.n24} reportaron${x.ventanaH === 48 ? ' en 48 h (sólo lluvia diaria)' : ''}`}${x.mediana != null ? ` de ~${x.mediana} habituales` : ''}` + textoDiaria(x) +
       (x.horasSinDato != null ? ` · último dato hace ${x.horasSinDato} h` : '') + (x.marcaHoras != null ? ` · FRENO de cortes hace ${x.marcaHoras} h` : '') +
       (calladas.length ? ` · ${calladas.length} callada(s) más de 24 h: ${calladas.join(', ')}` : ''));
   } else p.push('· no se pudo leer la base');
