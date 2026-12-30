@@ -1,5 +1,5 @@
 // HN AGRO · estaciones-parseo · MUTANTES DEL DIARIO: rompe a propósito una regla por vez (en una COPIA en una carpeta
-// temporal) y verifica que test/diario.test.mjs se dé cuenta. Se corre a mano, con PGlite:
+// temporal) y verifica que test/diario.test.mjs (o el test que diga el mutante) se dé cuenta. SOLO=eeaoc: sólo los de ese test. Se corre a mano, con PGlite:
 //   HN_PGLITE=<…>/@electric-sql/pglite node estaciones-parseo/test/mutantes-diario.mjs [carpeta-temporal]
 import fs from 'node:fs';
 import os from 'node:os';
@@ -71,11 +71,29 @@ const MUTANTES = [
   ['diario.mjs', "if (limite != null && reloj() >= limite) throw errorCon('sin_tiempo');", '', 'sin límite de tiempo'],
   ['diario.mjs', 'tanda[i % LECTURAS_A_LA_VEZ]', 'tanda[0]', 'la tanda mezcla las rondas'],
   ['diario.mjs', 'if (i >= INTENTOS || ', 'if (true || ', 'sin reintentos'],
+  // [30/12] la EEAOC: la suma de las últimas 24 h
+  ...[
+    ['fuentes/eeaoc.mjs', 'hum_pct: numero(x.hum_af), lluvia_dia_mm: null,', 'hum_pct: numero(x.hum_af), lluvia_dia_mm: mm24,', 'EEAOC: como antes, en lluvia_dia_mm (el máximo del día)'],
+    ['lib/diario.mjs', "lluvia_mm: redondear(m.mm, 2), lluvia_origen", "lluvia_mm: Math.max(...lecturas.filter((l) => lluvia24h(l) != null && diaArg(l.instante) === dia).map(lluvia24h)), lluvia_origen", 'EEAOC: el máximo de la suma en vez del cierre'],
+    ['lib/diario.mjs', 'if (mm == null || Math.abs(min) > CIERRE_24H_MIN) continue;', 'if (mm == null) continue;', 'EEAOC: sin tolerancia'],
+    ['lib/diario.mjs', 'if (mm == null || Math.abs(min) > CIERRE_24H_MIN) continue;', 'if (mm == null || min >= 0 || min < -CIERRE_24H_MIN) continue;', 'EEAOC: sólo de este lado de la medianoche'],
+    ['lib/diario.mjs', 'Math.abs(min) < Math.abs(mejor.min)', 'Math.abs(min) > Math.abs(mejor.min)', 'EEAOC: la más lejana'],
+    ['lib/diario.mjs', "  if (!lecturas.some((l) => l.instante >= ini && l.instante < fin && tieneAlgo(l))) return null;\n", '', 'EEAOC: la suma cierra un día que nadie vio'],
+    ['lib/diario.mjs', " && ll.hora_corte === '09:00' ? 1 : 0", ' ? 1 : 0', 'EEAOC: una lectura de más'],
+    ['lib/guardar.mjs', ", ${t}.crudo -> '${LLUVIA_24H.campo}')", ')', 'EEAOC: la lectura vieja no se corrige al releerse'],
+    ['lib/calidad.mjs', 'lluvia24h(out) == null || !POSIBLE.lluvia_dia_mm(v)', 'false', 'EEAOC: una suma imposible pasa'],
+    ['lib/calidad.mjs', ' + (lluvia24h(l) != null ? 1 : 0);', ';', 'EEAOC: la repetida sin lluvia pisa a la que la trae'],
+    ['diario.mjs', ', { vale: sirve });', ');', 'EEAOC: se pierde la estación que sólo mide lluvia'],
+    ['diario.mjs', '  if (ac.claves.has(clave)) return;\n', '', 'futuras: los márgenes cuentan dos veces'],
+    ['sql/eeaoc-lluvia-24h-2-corregir.sql', "     where red = 'EEAOC' and lluvia_dia_mm is not null\n", '     where lluvia_dia_mm is not null\n', 'SQL: toca otras redes'],
+    ['sql/eeaoc-lluvia-24h-2-corregir.sql', '       and num_nonnulls(temp_c, hum_pct, lluvia_mm, viento_ms, racha_ms, viento_dir_gr, presion_hpa) > 0\n', '', 'SQL: choca con el_algo'],
+  ].map((m) => [...m, 'test/eeaoc-24h.test.mjs']),
 ];
 
 const tmp = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'mutantes-diario-'));
 let muertos = 0; const vivos = [];
-for (const [i, [arch, de, a, que]] of MUTANTES.entries()) {
+for (const [i, [arch, de, a, que, prueba = 'test/diario.test.mjs']] of MUTANTES.entries()) {
+  if (process.env.SOLO && !prueba.includes(process.env.SOLO)) continue;
   const dest = path.join(tmp, 'm' + i);
   fs.rmSync(dest, { recursive: true, force: true });
   fs.cpSync(path.join(REPO, 'estaciones-parseo'), path.join(dest, 'estaciones-parseo'), { recursive: true });
@@ -87,7 +105,7 @@ for (const [i, [arch, de, a, que]] of MUTANTES.entries()) {
   const t = fs.readFileSync(p, 'utf8');
   if (!t.includes(de)) { console.log(`?? ${i} no encontré el texto: ${que}`); vivos.push(que + ' (no aplicado)'); continue; }
   fs.writeFileSync(p, t.replace(de, () => a));
-  const r = spawnSync(process.execPath, ['--test', 'test/diario.test.mjs'], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, ['--test', prueba], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
   if (r.status !== 0) { muertos++; console.log(`muerto  ${i} ${que}`); } else { vivos.push(que); console.log(`VIVO    ${i} ${que}`); }
   fs.rmSync(dest, { recursive: true, force: true });
 }

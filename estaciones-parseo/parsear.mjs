@@ -12,7 +12,7 @@
 //   opciones: --horas N (8 por defecto: la cadena de la ronda dura ~5 h; máx. 72) · --ahora ISO · --fuentes a,b
 import { fileURLToPath } from 'node:url';
 import { FUENTES, FUENTES_APARTE } from './fuentes/index.mjs';
-import { limpiar } from './lib/calidad.mjs';
+import { limpiar, lluvia24h } from './lib/calidad.mjs';
 import { instante, diaArg, sumar } from './lib/comun.mjs';
 import { guardarRed, cerrarCorrida } from './lib/guardar.mjs';
 import { limpiarNiveles, guardarNiveles } from './lib/niveles.mjs';
@@ -174,7 +174,8 @@ export async function correr({ almacen, db, ahora = Date.now(), horas = 8, fuent
         for (const x of l.lecturas) {
           const k = x.estacion_id + '|' + x.instante;
           const v = lects.get(k);
-          const llenas = (y) => ['temp_c', 'hum_pct', 'lluvia_mm', 'lluvia_dia_mm', 'viento_ms', 'presion_hpa'].filter((c) => y[c] != null).length;
+          const llenas = (y) => ['temp_c', 'hum_pct', 'lluvia_mm', 'lluvia_dia_mm', 'viento_ms', 'presion_hpa'].filter((c) => y[c] != null).length
+            + (lluvia24h(y) != null ? 1 : 0);
           if (!v || llenas(x) >= llenas(v)) lects.set(k, x);
         }
       }

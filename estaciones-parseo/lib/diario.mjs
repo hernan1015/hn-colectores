@@ -27,13 +27,18 @@
 //   · HUECO: un día sin ninguna lectura válida es `hueco = true`, con TODAS las variables en NULL. NUNCA se rellena: ni con
 //     el día anterior, ni interpolado, ni con 0. Un día con pocas lecturas no es hueco: es incompleto (válidos < esperados).
 //   · LA LLUVIA DEL DÍA, por orden de preferencia y SIN mezclar orígenes:
-//       1. 'acumulado_consola' (WeatherLink, EEAOC, BCP: lluvia_dia_mm, que la consola reinicia a la medianoche): el mayor
+//       1. 'acumulado_consola' (WeatherLink, BCP: lluvia_dia_mm, que la consola reinicia a la medianoche): el mayor
 //          acumulado del día. `lluvia_completa` = hubo una lectura en la última hora del día (si no, es un piso).
 //       2. 'suma_registros' (Entre Ríos: lluvia por registro con su período): la suma de los registros cuyos períodos caen
 //          ENTEROS dentro del día y no se pisan. `lluvia_completa` = cubren ≥ 95 % del día.
 //       3. 'total_diario_fuente' (INA: «precipitación diaria 12Z», de 9 a 9): el total cerrado, con hora_corte 09:00 — el día
 //          D es (D 09:00, D+1 09:00], la misma convención que el SNIH en la 0110. Es el ÚNICO caso con corte distinto: las
 //          temperaturas de esa fila siguen siendo de 00 a 24.
+//       4. la SUMA MÓVIL de 24 h (EEAOC, crudo.lluvia_24h_mm; ver fuentes/eeaoc.mjs): lo que vale a las 24:00 de D es la lluvia de
+//          D. Se usa la lectura más cercana a esa hora, de cualquiera de los dos lados, a no más de CIERRE_24H_MIN; sin ella,
+//          NULL. NUNCA el máximo: repite la tormenta de ayer. Va como 'total_diario_fuente' (es un total de la fuente) con
+//          hora_corte 00:00 —el INA lleva 09:00— y en crudo.lluvia_24h_desfase_min, a cuántos minutos de las 24:00 se leyó.
+//          Un día sin ninguna lectura propia sigue siendo hueco: nadie vio andar la estación, y la suma podría estar trunca.
 //     LA LLUVIA INCOMPLETA NO SE PUBLICA (30/12): es un piso, y los lectores de lluvia_mm la tomarían por el total del día.
 //     Va NULL, y lo observado queda en crudo: lluvia_parcial_mm, lluvia_parcial_origen y lluvia_completa = false. La COLUMNA
 //     lluvia_completa queda NULL con ella (la 0178 exige que lluvia_mm, lluvia_origen y lluvia_completa vayan juntas).
@@ -42,12 +47,17 @@
 //     del día en MJ/m² SÓLO con ≥ 90 % de las casillas (con menos, de día o de noche, la integral miente).
 //   · LA NOCHE (0147): la mínima de (D−1 18:00, D 09:00] hora local, con su instante y sus casillas.
 import { OFFSET_MS, diaArg, redondear } from './comun.mjs';
+import { lluvia24h } from './calidad.mjs';
 
 export const VERSION = 'r2_rondas_v1';            // estaciones_obs.origen: qué algoritmo armó la fila
 export const MUESTREO_NOMINAL = 60;               // la ronda: una por hora
 export const GRILLA = [1, 5, 10, 15, 20, 30, 60, 120, 180, 360, 720, 1440];
 export const LLUVIA_COMPLETA = 0.95;
 export const RAD_MIN = 0.9;
+/* A cuánto de las 24:00 puede estar la lectura que cierra la suma de 24 h. 30 min: la ronda pasa una vez por hora, así que si
+   no se perdió, siempre hay una a esa distancia o menos (la EEAOC mide cada 15 min y la ronda sale a las hh:11). Con más,
+   se perdió la ronda. El error que queda es la lluvia de esos minutos en las DOS puntas: entra la de un día y falta la de otro. */
+export const CIERRE_24H_MIN = 30;
 export const MADRUGADA = Object.freeze([0, 9]);   // horas locales [desde, hasta): donde cae casi siempre la mínima
 export const TARDE = Object.freeze([12, 19]);     // y la máxima
 export const ANTERIOR = Object.freeze([18, 24]);  // la tarde-noche del día anterior, para la mínima de la noche
@@ -101,6 +111,20 @@ function casillas(lecturas, campo, paso) {
   return m;
 }
 
+/** La lectura de la suma móvil de 24 h que cierra el día: la más cercana a las 24:00 (si empatan, la de antes) → { mm, min }
+ *  (min < 0: antes de las 24:00), o null si no hay ninguna a CIERRE_24H_MIN o el día no tiene ninguna lectura propia. */
+export function cierre24h(dia, lecturas) {
+  const ini = inicioLocal(dia), fin = ini + DIA_MS;
+  if (!lecturas.some((l) => l.instante >= ini && l.instante < fin && tieneAlgo(l))) return null;
+  let mejor = null;
+  for (const l of lecturas) {
+    const mm = lluvia24h(l), min = (l.instante - fin) / 60e3;
+    if (mm == null || Math.abs(min) > CIERRE_24H_MIN) continue;
+    if (!mejor || Math.abs(min) < Math.abs(mejor.min) || (Math.abs(min) === Math.abs(mejor.min) && min < mejor.min)) mejor = { mm, min };
+  }
+  return mejor;
+}
+
 /** La lluvia del día (ver las reglas arriba). `lecturas` = las de la estación (de cualquier día: se filtra acá). Un
  *  registro es del día si su período (instante − período, instante] cae entero en el día: el que termina a las 24:00 es del
  *  día; el que termina a las 00:00, del anterior. */
@@ -127,6 +151,8 @@ export function lluviaDelDia(dia, lecturas) {
   /* el total de 9 a 9 que TERMINA el día siguiente a las 09:00 es del día D (convención de la 0110 con hora_corte 09:00) */
   const c = lecturas.find((l) => ok(l.lluvia_mm) && l.lluvia_periodo_min === 1440 && diaArg(l.instante - DIA_MS) === dia);
   if (c) return { lluvia_mm: redondear(c.lluvia_mm, 2), lluvia_origen: 'total_diario_fuente', lluvia_completa: true, hora_corte: '09:00' };
+  const m = cierre24h(dia, lecturas);
+  if (m) return { lluvia_mm: redondear(m.mm, 2), lluvia_origen: 'total_diario_fuente', lluvia_completa: true, hora_corte: '00:00' };
   return { lluvia_mm: null, lluvia_origen: null, lluvia_completa: null, hora_corte: '00:00' };
 }
 
@@ -165,7 +191,8 @@ export function filaHueco(dia, paso = MUESTREO_NOMINAL) {
 }
 
 const VARS_DIA = ['temp_c', 'hum_pct', 'viento_ms', 'racha_ms', 'lluvia_mm', 'lluvia_dia_mm', 'radiacion_wm2', 'presion_hpa', 'viento_dir_gr'];
-const tieneAlgo = (l) => VARS_DIA.some((k) => ok(l[k]));
+/** ¿La lectura trae algún dato para el diario? (también la que sólo trae la suma de 24 h) */
+const tieneAlgo = (l) => VARS_DIA.some((k) => ok(l[k])) || lluvia24h(l) != null;
 
 /** El resumen de UN día local de una estación. `lecturas` = TODAS las de la estación (de cualquier día: se filtra acá). */
 export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst = pasoDeEstacion(lecturas) } = {}) {
@@ -185,6 +212,8 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
   const vie = delDia.filter((l) => ok(l.viento_ms)).map((l) => l.viento_ms);
   const rac = delDia.filter((l) => ok(l.racha_ms)).map((l) => l.racha_ms);
   const rad = casillas(delDia, 'radiacion_wm2', paso);
+  /* la suma de 24 h: con cuál lectura se cerró el día, o que no hubo ninguna cerca de las 24:00 (la lluvia va NULL) */
+  const con24 = delDia.some((l) => lluvia24h(l) != null), cierre = cierre24h(dia, lecturas);
   const horas = new Set(conDato.map((l) => Math.floor(minutoLocal(l.instante) / 60)));
   const radOk = rad.size >= RAD_MIN * esperados;
 
@@ -214,7 +243,7 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
     fecha: dia, hueco: false, origen: VERSION, muestreo_min: paso,
     registros_validos: Math.min(t.size, esperados), registros_esperados: esperados,
     horas_validas: horas.size ? horas.size : (ll.lluvia_mm != null ? null : 0),
-    lecturas_n: conDato.length + (ll.lluvia_origen === 'total_diario_fuente' ? 1 : 0),
+    lecturas_n: conDato.length + (ll.lluvia_origen === 'total_diario_fuente' && ll.hora_corte === '09:00' ? 1 : 0),
     tmin_c: tmin,
     tmax_c: tmax,
     temp_media_c: tmed,
@@ -232,6 +261,7 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
     noche_esperados: noche.length ? nocheEsp : null,
     crudo: { v: 1, ...(temps.length ? { tmin_completa: minOk, tmax_completa: maxOk } : {}), ...parcial,
       ...(piso ? { lluvia_completa: false, lluvia_parcial_mm: visto.lluvia_mm, lluvia_parcial_origen: visto.lluvia_origen } : {}),
+      ...(cierre ? { lluvia_24h_desfase_min: redondear(cierre.min, 0) } : con24 ? { lluvia_24h_sin_cierre: true } : {}),
       madrugada: [madrugada.n, madrugada.de], tarde: [tarde.n, tarde.de], anterior: [anterior.n, anterior.de], n: { t: temps.length, h: hum.length, v: vie.length, r: rad.size } },
   };
 }

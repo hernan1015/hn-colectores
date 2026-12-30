@@ -9,7 +9,7 @@
 //     manda: la pone la base (false; el rol del colector no la puede cambiar).
 //   · estaciones_lecturas: alta, o actualización SÓLO si cambió la firma y la nueva no tiene menos datos que la guardada.
 //   · al final: las duplicadas a < 2 km (estaciones_marcar_duplicados), la poda a 10 días y el renglón de registro_procesos.
-import { firmaEstacion, VARIABLES, RADIACION } from './calidad.mjs';
+import { firmaEstacion, VARIABLES, RADIACION, LLUVIA_24H } from './calidad.mjs';
 
 export const LOTE = 500;
 export const PROCESO = 'estaciones_parseo';
@@ -34,7 +34,9 @@ on conflict (red, estacion_id) do update set
 where s.parseo_firma is distinct from excluded.parseo_firma
 returning 1 as n`;
 
-const LLENAS = (t) => `num_nonnulls(${VARIABLES.map((v) => `${t}.${v}`).join(', ')})`;
+/* [30/12] la suma de 24 h de la EEAOC cuenta aunque esté en crudo: así una lectura vieja, con ese valor en lluvia_dia_mm, tiene
+   los mismos datos que la nueva y se corrige al releerse; y una sin la lluvia no pisa a la que la trae */
+const LLENAS = (t) => `num_nonnulls(${VARIABLES.map((v) => `${t}.${v}`).join(', ')}, ${t}.crudo -> '${LLUVIA_24H.campo}')`;
 /* [1/12] con la columna radiacion_wm2 (migración 0174) o sin ella: la consulta se arma según lo que tenga la base */
 const sqlLecturas = (rad) => `
 insert into public.estaciones_lecturas as l (red, estacion_id, instante, temp_c, hum_pct, lluvia_mm, lluvia_periodo_min, lluvia_dia_mm,

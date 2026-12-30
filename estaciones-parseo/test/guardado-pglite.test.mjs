@@ -43,8 +43,8 @@ test('lo que queda en la base: imposibles en NULL con marca, el 0 medido es 0, l
     from estaciones_lecturas where red = 'EEAOC' order by estacion_id, instante`));
   assert.deepEqual(f.map((x) => x.estacion_id), ['9001', '9001', '9002']);
   const [a, b, c] = f;
-  assert.equal(Number(a.lluvia_dia_mm), 0);
-  assert.equal(Number(b.lluvia_dia_mm), 2.5);
+  assert.deepEqual([a.lluvia_dia_mm, a.crudo.lluvia_24h_mm], [null, 0]);     // la suma de 24 h de la EEAOC, a crudo
+  assert.deepEqual([b.lluvia_dia_mm, b.crudo.lluvia_24h_mm], [null, 2.5]);
   assert.equal(c.temp_c, null);
   assert.equal(c.hum_pct, null);
   assert.equal(Number(c.presion_hpa), 1010);
@@ -106,8 +106,8 @@ test('la vista para comparar un punto: a ≤ 25 km, por distancia, con fuente, �
   assert.equal(Number(a.ultima.temp_c), 21);
   assert.equal(a.serie.length, 2);
   assert.equal(a.diario.length, 1);
-  assert.equal(Number(a.diario[0].lluvia_mm), 2.5);
-  assert.equal(a.diario[0].lluvia_origen, 'acumulado_consola');
+  assert.deepEqual([a.diario[0].lluvia_mm, a.diario[0].lluvia_origen], [null, null]);   // la EEAOC da la suma de 24 h, no la del día
+  assert.equal(f.find((x) => x.estacion_id === 'prueba-wl-1').diario[0].lluvia_origen, 'acumulado_consola');
   await db.cerrar();
 });
 

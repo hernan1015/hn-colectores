@@ -18,7 +18,7 @@
 //   … --limite MS                                              no pedir nada más después de ese instante (lib/lanzar-diario.mjs)
 import { fileURLToPath } from 'node:url';
 import { FUENTES } from './fuentes/index.mjs';
-import { limpiar, VARIABLES } from './lib/calidad.mjs';
+import { limpiar, conDatos, lluvia24h, motivoEdad, VARIABLES } from './lib/calidad.mjs';
 import { instante, diaArg } from './lib/comun.mjs';
 import { PREF, instanteDeClave, soloCantidades, leerMarcas, clavesDeMarcas, tocaTemporadaHeladas, FUENTES_HELADAS } from './parsear.mjs';
 import { diasEntre, sumarDias, inicioLocal, diasDeEstacion, diasConDato, filaHueco, MUESTREO_NOMINAL } from './lib/diario.mjs';
@@ -131,8 +131,11 @@ export async function clavesDelDia(almacen, fuente, dia, cache = new Map()) {
   return { claves, listados: 1 };
 }
 
+/** Para el diario sirve lo mismo que para la base y, además, la lectura de la EEAOC que sólo trae la lluvia (la suma de 24 h). */
+const sirve = (l) => conDatos(l) || lluvia24h(l) != null;
+
 /** Lee y limpia las rondas de `dias` de una fuente → { estaciones: Map, porEstacion: Map(id → lecturas) }. */
-export async function leerFuente(almacen, f, dias, r, cache = new Map()) {
+export async function leerFuente(almacen, f, dias, r, cache = new Map(), futuras = null) {
   const ks = [];
   for (const dia of dias) {
     const c = await clavesDelDia(almacen, f, dia, cache);
@@ -142,7 +145,7 @@ export async function leerFuente(almacen, f, dias, r, cache = new Map()) {
   ks.sort((a, b) => a.t - b.t);
   const ctx = f.contexto ? await f.contexto({ almacen, dias }) : {};
   const ests = new Map(); const lects = new Map();
-  const llenas = (y) => VARIABLES.filter((c) => y[c] != null).length;
+  const llenas = (y) => VARIABLES.filter((c) => y[c] != null).length + (lluvia24h(y) != null ? 1 : 0);
   let tanda = [];
   for (const [i, { clave, t }] of ks.entries()) {
     if (i % LECTURAS_A_LA_VEZ === 0) tanda = await Promise.all(ks.slice(i, i + LECTURAS_A_LA_VEZ).map((k) => almacen.leer(k.clave)));
@@ -154,7 +157,8 @@ export async function leerFuente(almacen, f, dias, r, cache = new Map()) {
     const leido = instante(obj?.leido) ?? t;
     const res = f.leer(obj, ctx);
     for (const e of res.estaciones) ests.set(e.estacion_id, e);
-    const l = limpiar(res.lecturas, leido, r.descartadas);
+    if (futuras) anotarFuturas(futuras, clave, res.lecturas, leido);
+    const l = limpiar(res.lecturas, leido, r.descartadas, { vale: sirve });
     for (const x of l.lecturas) {
       const k = x.estacion_id + '|' + x.instante;
       const v = lects.get(k);
@@ -167,6 +171,50 @@ export async function leerFuente(almacen, f, dias, r, cache = new Map()) {
     porEstacion.get(x.estacion_id).push(x);
   }
   return { estaciones: ests, porEstacion };
+}
+
+/* ── [30/12] EL DIAGNÓSTICO DE LAS «FUTURAS» (sólo en seco): ¿reloj de la estación o zona horaria mal leída? ──
+   Agregado y sin identificar a nadie: cuántas estaciones las concentran y cuánto adelantan. Si leyéramos mal la zona, se
+   adelantarían TODAS las estaciones de la red, por horas enteras; un reloj mal puesto es de pocas estaciones, siempre las mismas. */
+/** Anota las lecturas de una ronda. Cada ronda una sola vez: los días de margen de los bloques se leen dos veces. */
+export function anotarFuturas(ac, clave, lecturas, leido) {
+  ac.claves ||= new Set(); ac.estaciones ||= new Map(); ac.atraso ||= new Map();
+  if (ac.claves.has(clave)) return;
+  ac.claves.add(clave);
+  for (const l of lecturas) {
+    if (!Number.isFinite(l.instante)) continue;
+    if (!ac.estaciones.has(l.estacion_id)) ac.estaciones.set(l.estacion_id, { n: 0, min: [] });
+    const e = ac.estaciones.get(l.estacion_id);
+    e.n++;
+    const motivo = motivoEdad(l, leido), min = (l.instante - leido) / 60e3;
+    if (motivo === 'futura') e.min.push(min);
+    else if (motivo == null && l.tipo === 'instantanea') ac.atraso.set(Math.round(-min), (ac.atraso.get(Math.round(-min)) || 0) + 1);
+  }
+}
+const CERCA_MIN = 15;
+/** → sólo cantidades. `adelanto_min`: percentiles de los minutos de adelanto contra la hora de la ronda. `cerca_Nh`: lecturas a
+ *  ±15 min de N horas, contando lo que tarda en llegar un dato de esa red (`atraso_tipico_min`, la mediana de las que entran):
+ *  un reloj 1 h adelantado en una red que atrasa 11 min se ve a +49, no a +60. */
+export function resumenFuturas(ac) {
+  const es = [...(ac.estaciones || new Map()).values()], con = es.filter((e) => e.min.length);
+  const todas = con.flatMap((e) => e.min).sort((a, b) => a - b);
+  const r = { futuras: todas.length, estaciones: es.length, estaciones_con_futuras: con.length };
+  if (!todas.length) return r;
+  const pct = (a, q) => a[Math.min(a.length - 1, Math.floor(q * a.length))];
+  let suma = 0, n80 = 0;
+  for (const n of con.map((e) => e.min.length).sort((a, b) => b - a)) { if (suma >= 0.8 * todas.length) break; suma += n; n80++; }
+  r.estaciones_con_el_80_pct = n80;
+  r.estaciones_casi_siempre_futuras = con.filter((e) => e.min.length >= 0.9 * e.n).length;
+  /* estable: el 80 % central de sus adelantos entra en una hora → un reloj corrido siempre lo mismo */
+  r.estaciones_con_adelanto_estable = con.filter((e) => { const s = [...e.min].sort((a, b) => a - b); return s.length >= 10 && pct(s, 0.9) - pct(s, 0.1) <= 60; }).length;
+  r.adelanto_min = Object.fromEntries([5, 10, 25, 50, 75, 90, 95].map((p) => ['p' + p, Math.round(pct(todas, p / 100))]));
+  let mitad = 0; const orden = [...(ac.atraso || new Map())].sort((a, b) => a[0] - b[0]), total = orden.reduce((s, [, n]) => s + n, 0);
+  const atraso = (orden.find(([, n]) => (mitad += n) >= total / 2) || [0])[0];
+  r.atraso_tipico_min = atraso;
+  const entre = (a, b) => todas.filter((m) => m > a && m <= b).length;
+  r.tramos = { hasta_1h: entre(0, 60), de_1_a_2h: entre(60, 120), de_2_a_3h: entre(120, 180), de_3_a_24h: entre(180, 1440), mas_de_un_dia: entre(1440, Infinity) };
+  for (const h of [1, 2, 3]) r[`cerca_${h}h`] = todas.filter((m) => Math.abs(m + atraso - 60 * h) <= CERCA_MIN).length;
+  return r;
 }
 
 const enLotes = (a, n = 500) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
@@ -193,8 +241,9 @@ export async function guardarDiario(db, red, estaciones, filas) {
  * final, con los días con dato de TODA la ventana leída. → el resumen (sólo cantidades).
  * `limite` (ms): a esa hora deja de leer R2; las fuentes que no llegaron quedan con error «sin_tiempo», sin escribir nada
  * suyo, y las hace la oportunidad siguiente.
+ * `diagnostico` (el modo seco): suma `futuras` por red (resumenFuturas).
  */
-export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTES_DIARIO, bloque = BLOQUE_DIAS, registrar = true, limite = null, reloj = Date.now }) {
+export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTES_DIARIO, bloque = BLOQUE_DIAS, registrar = true, limite = null, reloj = Date.now, diagnostico = false }) {
   const resumen = { dias: diasEntre(desde, hasta).length, fuentes: {}, total: { filas: 0, huecos: 0, nuevas: 0, cambiadas: 0, iguales: 0 } };
   if (!(await hayEsquema(db))) return soloCantidades({ ...resumen, ok: true, diario: 'esquema_0178_sin_aplicar' });
   let ok = true;
@@ -204,6 +253,7 @@ export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTE
   for (const f of fuentes) {
     const r = { rondas: 0, rondas_rotas: 0, estaciones: 0, filas: 0, huecos: 0, descartadas: {} };
     resumen.fuentes[f.id] = r;
+    const futuras = diagnostico ? {} : null;
     try {
       /* 1.ª pasada: por bloques, las filas de los días con dato (se guardan) y los días con dato de cada estación */
       const conDato = new Map(); const ests = new Map(); const nominal = f.muestreo_min || MUESTREO_NOMINAL;
@@ -211,7 +261,7 @@ export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTE
       for (let i = 0; i < todos.length; i += bloque) {
         const a = todos[i], b = todos[Math.min(todos.length, i + bloque) - 1];
         const leidos = diasEntre(sumarDias(a, -1), sumarDias(b, 1));
-        const { estaciones, porEstacion } = await leerFuente(r2, f, leidos, r, cache);
+        const { estaciones, porEstacion } = await leerFuente(r2, f, leidos, r, cache, futuras);
         for (const [id, e] of estaciones) ests.set(id, e);
         for (const [id, ls] of porEstacion) {
           const s = conDato.get(id) || new Set();
@@ -228,6 +278,7 @@ export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTE
           huecos.push({ estacion_id: id, ...filaHueco(d, nominal) });
         }
       }
+      if (futuras) r.futuras = resumenFuturas(futuras);
       r.estaciones = conDato.size; r.filas = filasConDato.length; r.huecos = huecos.length;
       const filas = [...filasConDato, ...huecos];
       if (filas.length) {
@@ -299,7 +350,7 @@ async function principal() {
   const db = o.seco ? await conectarPgliteDiario(conectarPglite) : await conectarPg({ url: process.env.PARSEO_PG_URL });
   const fuentes = o.fuentes ? FUENTES_DIARIO.filter((f) => o.fuentes.includes(f.id)) : rotar(FUENTES_DIARIO, Date.now());
   try {
-    const r = await correrDiario({ almacen, db, desde: o.desde, hasta: o.hasta, fuentes, limite: o.limite });
+    const r = await correrDiario({ almacen, db, desde: o.desde, hasta: o.hasta, fuentes, limite: o.limite, diagnostico: o.seco });
     console.log(JSON.stringify({ diario: true, modo: o.seco ? 'seco' : 'real', ...r }));
     if (!r.ok) process.exitCode = 1;
   } finally { await db.cerrar(); }
