@@ -45,6 +45,7 @@ jobs:
         env:
           PARSEO_ON: ${{ vars.ESTACIONES_PARSEO_ON }}
           ESTACIONES_HELADAS: ${{ vars.ESTACIONES_HELADAS }}
+          ESTACIONES_DIARIO: ${{ vars.ESTACIONES_DIARIO }}   # el diario de estaciones_obs: apagado salvo que valga 'si'
           PARSEO_R2_ACCESS_KEY_ID: ${{ secrets.PARSEO_R2_ACCESS_KEY_ID }}
           PARSEO_R2_SECRET_ACCESS_KEY: ${{ secrets.PARSEO_R2_SECRET_ACCESS_KEY }}
           PARSEO_PG_URL: ${{ vars.ESTACIONES_PARSEO_ON == 'si' && secrets.SIPAN_PG_URL || '' }}
@@ -58,14 +59,18 @@ jobs:
             if [ -n "$2" ]; then node estaciones-parseo/parsear.mjs --horas "$1" --fuentes "$2" || echo "parseo con error (sigue la cadena)"
             else node estaciones-parseo/parsear.mjs --horas "$1" || echo "parseo con error (sigue la cadena)"; fi
           }
-          fin=$(( $(date +%s) + 5*3600 ))
+          # [30/12] 285 min y no 5 h: la última ronda (hasta ~53 min con su parseo) tiene que terminar antes del timeout de 350
+          fin=$(( $(date +%s) + 285*60 ))
           while [ $(date +%s) -lt $fin ]; do
+            ini=$(date +%s)
             node estaciones-privadas/ronda.mjs || echo "ronda con error (sigue la cadena)"
             parsear 2
-            ahora=$(date +%s); prox=$(( (ahora/3600 + 1)*3600 + 11*60 ))
+            # [30/12] la próxima sale de cuándo EMPEZÓ esta: una ronda que terminaba pasada la hora salteaba la siguiente.
+            # Si prox ya pasó, arranca enseguida; una hora ya hecha no se repite (marca _rondas/ en R2).
+            prox=$(( (ini/3600 + 1)*3600 + 11*60 ))
             [ $prox -ge $fin ] && break
             # cada 10 min hasta la próxima ronda (:21, :31, :41, :51, :01): la mini de heladas sale sola fuera de temporada
-            t=$(( (ahora/600 + 1)*600 + 60 ))
+            ahora=$(date +%s); t=$(( (ahora/600 + 1)*600 + 60 ))
             while [ $t -lt $prox ]; do
               ahora=$(date +%s); [ $t -gt $ahora ] && sleep $(( t - ahora ))
               if node estaciones-privadas/ronda.mjs --helada | tee /dev/stderr | grep -q '"helada":"hecha"'; then

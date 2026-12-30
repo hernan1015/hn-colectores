@@ -227,6 +227,15 @@ async function principal() {
     console.log(JSON.stringify({ modo: o.seco ? 'seco' : 'real', ...r }));
     if (!r.ok) process.exitCode = 1;
   } finally { await db.cerrar(); }
+  /* [30/12 · historia] EL DIARIO de estaciones_obs, a las 04, 12 y 20 h ARG: los 3 días completos que terminan ayer. APAGADO
+     por defecto: sólo con ESTACIONES_DIARIO = 'si'. Va en un proceso aparte, con un tope que lo mata antes de la ronda
+     siguiente (lib/lanzar-diario.mjs), y con esta conexión a la base ya cerrada. Pase lo que pase, NO cambia el resultado
+     del parseo. */
+  if (!o.seco && !o.fuentes && Math.abs(Date.now() - o.ahora) < 3 * 3600e3) {
+    const { diarioPrendido, lanzarDiario } = await import('./lib/lanzar-diario.mjs');
+    const { diarioToca } = await import('./diario.mjs');
+    if (diarioPrendido() && diarioToca(o.ahora)) console.log(JSON.stringify({ diario: true, ...(await lanzarDiario()) }));
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
