@@ -5,11 +5,14 @@
 --    a_corregir       lecturas con el valor en lluvia_dia_mm: es lo que mueve el archivo 2.
 --    solo_lluvia      de ésas, las que no traen NINGUNA otra variable: no se pueden dejar en NULL (CHECK el_algo) y el archivo 2
 --                     no las toca. En la muestra real del 15/11 no había ninguna.
+--    en_conflicto     las que tienen los DOS valores y no coinciden. Se espera 0: con una sola, el archivo 2 aborta sin tocar nada.
 --    ya_corregidas    las que ya tienen el valor en crudo (el colector nuevo, o el archivo 2).
 select count(*)                                                                                      as lecturas,
        count(*) filter (where lluvia_dia_mm is not null)                                             as a_corregir,
        count(*) filter (where lluvia_dia_mm is not null
                           and num_nonnulls(temp_c, hum_pct, lluvia_mm, viento_ms, racha_ms, viento_dir_gr, presion_hpa) = 0) as solo_lluvia,
+       count(*) filter (where lluvia_dia_mm is not null and crudo ? 'lluvia_24h_mm'
+                          and crudo -> 'lluvia_24h_mm' is distinct from to_jsonb(lluvia_dia_mm))     as en_conflicto,
        count(*) filter (where crudo ? 'lluvia_24h_mm')                                               as ya_corregidas,
        count(distinct estacion_id) filter (where lluvia_dia_mm is not null)                          as estaciones,
        min(instante) as desde, max(instante) as hasta

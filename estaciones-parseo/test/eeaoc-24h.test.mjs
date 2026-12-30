@@ -196,7 +196,7 @@ test('el SQL: cuenta sin escribir, mueve el valor a crudo, no toca lo demás, y 
   const antes = await leerBase(db);
   const contar = async () => (await comoAdmin(db, () => db.pg.exec(sql('eeaoc-lluvia-24h-1-contar.sql')))).map((x) => x.rows);
   const [[c], obs, [cierre]] = await contar();
-  assert.deepEqual([c.lecturas, c.a_corregir, c.solo_lluvia, c.ya_corregidas].map(Number), [4, 3, 1, 0]);
+  assert.deepEqual([c.lecturas, c.a_corregir, c.solo_lluvia, c.en_conflicto, c.ya_corregidas].map(Number), [4, 3, 1, 0, 0]);
   assert.deepEqual(obs, []);
   assert.ok(Number(cierre.dias_estacion) >= 0);
   assert.deepEqual(await leerBase(db), antes);                         // contar no escribe
@@ -214,5 +214,24 @@ test('el SQL: cuenta sin escribir, mueve el valor a crudo, no toca lo demás, y 
   const g = await guardarRed(db, { red: 'EEAOC', estaciones: [est('9001')], lecturas: [vieja('9001', HOY - H, 10.4)] });
   assert.equal(g.lecturas_iguales, 1);
   assert.equal((await leerBase(db))[0].dia, null);
+  await db.cerrar();
+});
+
+test('el SQL ABORTA sin tocar nada si una lectura ya tiene OTRO valor en crudo (y el conteo lo informa); con el mismo valor, sigue', opts, async () => {
+  const db = await conectarPglite({ PGlite: await PGlite() });
+  const conDos = (mm24) => vieja('9001', HOY, 7, { crudo: { viento_medio: 10, lluvia_24h_mm: mm24 } });
+  const guardar = (...lecturas) => guardarRed(db, { red: 'EEAOC', estaciones: [{ estacion_id: '9001', metadatos: {} }], lecturas });
+  await guardar(vieja('9001', HOY - H, 10.4), conDos(3));              // una sana y una con 7 en la columna y 3 en crudo
+  const conflictos = async () => Number((await comoAdmin(db, () => db.q(sql('eeaoc-lluvia-24h-1-contar.sql').split(';')[0])))[0].en_conflicto);
+  const corregir = () => comoAdmin(db, () => db.pg.exec(sql('eeaoc-lluvia-24h-2-corregir.sql')));
+  assert.equal(await conflictos(), 1);
+  const antes = await leerBase(db);
+  await assert.rejects(corregir(), /1 lecturas ya tienen otro valor/);
+  await db.pg.exec('rollback');
+  assert.deepEqual(await leerBase(db), antes);                         // tampoco la sana
+  await guardar(conDos(7));
+  assert.equal(await conflictos(), 0);
+  await corregir();
+  assert.deepEqual((await leerBase(db)).map((x) => [x.dia, x.crudo.lluvia_24h_mm]), [[null, 10.4], [null, 7]]);
   await db.cerrar();
 });

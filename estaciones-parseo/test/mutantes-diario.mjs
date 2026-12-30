@@ -87,6 +87,8 @@ const MUTANTES = [
     ['diario.mjs', '  if (ac.claves.has(clave)) return;\n', '', 'futuras: los márgenes cuentan dos veces'],
     ['sql/eeaoc-lluvia-24h-2-corregir.sql', "     where red = 'EEAOC' and lluvia_dia_mm is not null\n", '     where lluvia_dia_mm is not null\n', 'SQL: toca otras redes'],
     ['sql/eeaoc-lluvia-24h-2-corregir.sql', '       and num_nonnulls(temp_c, hum_pct, lluvia_mm, viento_ms, racha_ms, viento_dir_gr, presion_hpa) > 0\n', '', 'SQL: choca con el_algo'],
+    ['sql/eeaoc-lluvia-24h-2-corregir.sql', '  if conflictos > 0 then', '  if false then', 'SQL: pisa otro valor que ya estaba en crudo'],
+    ['sql/eeaoc-lluvia-24h-1-contar.sql', "is distinct from to_jsonb(lluvia_dia_mm))     as en_conflicto", "is null)     as en_conflicto", 'SQL: el conteo no informa el conflicto'],
   ].map((m) => [...m, 'test/eeaoc-24h.test.mjs']),
 ];
 
