@@ -1,0 +1,62 @@
+# HN AGRO · VOLVER A PEDIRLE AL INA las noches perdidas (estaciones-privadas/ina-recuperar.mjs). USO INTERNO.
+# ⚠ ESTE ARCHIVO ES .txt A PROPÓSITO: el token de pc-nanci no tiene el permiso «workflow». Lo instala local o el maker:
+#     cp estaciones-privadas/ina-recuperar.workflow.yml.txt .github/workflows/ina-recuperar.yml
+# SÓLO A MANO y SECO por defecto: el seco dice el plan, no le pide nada al INA y no recibe las llaves de R2.
+#   · REAL: ~4 pedidos por día y 1 del listado, uno por vez, con 5 s de pausa. Ante 403, 429, 5xx o un error frena todo.
+#   · Guarda aparte (estaciones-internas/ina-recuperado/), sin tocar las rondas. Repetirlo no vuelve a pedir lo guardado.
+#   · No escribe en la base: después hay que correr estaciones-diario-relleno sobre esos días.
+# LOS DÍAS por defecto: del 9 al 30/12, menos el 10 y el 16, que vinieron bien. La del 30 también se perdió: la primera ronda
+#   con 12 h de ventana sale después de las 18 h ARG del 30 y llega hasta las 06 h. Si la cadena nueva no estuviera andando el
+#   31 a las 14 h ARG, sumar el 31.
+name: ina-recuperar
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: 'seco (sólo el plan, sin pedidos) o real'
+        type: choice
+        options: [seco, real]
+        default: seco
+      dias:
+        description: 'días argentinos, separados por coma'
+        default: '2026-12-09,2026-12-11,2026-12-12,2026-12-13,2026-12-14,2026-12-15,2026-12-17,2026-12-18,2026-12-19,2026-12-20,2026-12-21,2026-12-22,2026-12-23,2026-12-24,2026-12-25,2026-12-26,2026-12-27,2026-12-28,2026-12-29,2026-12-30'
+      ventana:
+        description: 'noche (22:00 a 04:30) o dia (las 24 h)'
+        type: choice
+        options: [noche, dia]
+        default: noche
+      tope:
+        description: 'como mucho cuántos pedidos'
+        default: '100'
+permissions:
+  contents: read
+concurrency:
+  group: ina-recuperar
+  cancel-in-progress: false
+jobs:
+  recuperar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            estaciones-privadas
+            sipan-alto-valle/lib
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Recuperar
+        env:
+          MODO: ${{ inputs.modo }}
+          DIAS: ${{ inputs.dias }}
+          VENTANA: ${{ inputs.ventana }}
+          TOPE: ${{ inputs.tope }}
+          R2_ACCOUNT_ID: ${{ inputs.modo == 'real' && secrets.R2_ACCOUNT_ID || '' }}
+          R2_ACCESS_KEY_ID: ${{ inputs.modo == 'real' && secrets.R2_ACCESS_KEY_ID || '' }}
+          R2_SECRET_ACCESS_KEY: ${{ inputs.modo == 'real' && secrets.R2_SECRET_ACCESS_KEY || '' }}
+          R2_BUCKET: ${{ inputs.modo == 'real' && secrets.R2_BUCKET || '' }}
+        run: |
+          if [ "$MODO" = "real" ]; then node estaciones-privadas/ina-recuperar.mjs --dias "$DIAS" --ventana "$VENTANA" --tope "$TOPE" --real
+          else node estaciones-privadas/ina-recuperar.mjs --dias "$DIAS" --ventana "$VENTANA" --tope "$TOPE"; fi

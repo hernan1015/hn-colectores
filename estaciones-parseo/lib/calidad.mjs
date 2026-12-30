@@ -96,12 +96,13 @@ export function firmaEstacion(e) {
     fuente_ubicacion, activa, metadatos })).digest('hex').slice(0, 32);
 }
 
-/** Todas las reglas sobre las lecturas de una red. `leidoMs` es el `leido` de la ronda.
+/** Todas las reglas sobre las lecturas de una red. `leidoMs` es el `leido` de la ronda. `edad`: la regla de las 12 h; sólo
+ *  lib/recuperadas.mjs pasa otra (la ventana que se pidió).
  *  → { lecturas (limpias, con firma, deduplicadas por estación e instante), descartadas: { motivo: n }, imposibles } */
-export function limpiar(lecturas, leidoMs, descartadas = {}) {
+export function limpiar(lecturas, leidoMs, descartadas = {}, edad = motivoEdad) {
   const buenas = new Map(); let imposibles = 0;
   for (const l0 of lecturas) {
-    const motivo = motivoEdad(l0, leidoMs);
+    const motivo = edad(l0, leidoMs);
     if (motivo) { sumar(descartadas, motivo); continue; }
     const { lectura: l, imposibles: n } = controlar(l0);
     imposibles += n;

@@ -41,7 +41,7 @@ La última ronda contada es la del 30/12 a las 08:11 (la cadena siguiente estaba
 - **EEAOC:** del 20/12 13:10 al 21/12 01:11.
 - **SIGA**, tramos de 6 h: 3/12 17:10, 12/12 06:10, 18/12 14:10, 19/12 00:10 y 15:10, y 20/12 16:11.
 - **Todas, desde el 22/12:** 18 o 19 rondas por día en vez de 24 (15 el 22/12). Del 21 al 29/12 faltan 48 de 216 (§8). WeatherLink, además, queda recortada en las rondas largas (380 de 414 estaciones el 30/12 a las 09 UTC).
-- **INA, la madrugada:** se pierden temperatura y humedad de ~23 a ~02 h. El INA carga la noche de golpe, tarde, y la ronda pide sólo 6 h. **Comprobado** la noche del 30/12 (informe del frente 3). **Inferido** por el tamaño de las respuestas en otras 18 noches, y empezó antes de lo que se creía: 9, 11 al 15, 17, 19 al 30/12 (la del 18/12 no tiene registro). Del 16/11 al 8/12, el 10 y el 16/12 no se ve. Los días figuran «con dato» en la tabla, pero su `tmin_c` sale NULL si faltan 2 horas seguidas.
+- **INA, la madrugada:** se pierden temperatura y humedad de ~23 a ~02 h. El INA carga la noche de golpe, tarde, y la ronda pedía sólo 6 h (12 desde la cadena que siga al 30/12). **Comprobado** la noche del 30/12 (informe del frente 3). **Inferido** por el tamaño de las respuestas en otras 18 noches, y empezó antes de lo que se creía: 9, 11 al 15, 17, 19 al 30/12 (la del 18/12 no tiene registro). Del 16/11 al 8/12, el 10 y el 16/12 no se ve. Los días figuran «con dato» en la tabla, pero su `tmin_c` sale NULL si faltan 2 horas seguidas.
 
 **Supuesto o dudoso:**
 - **18/12, 02:11 a 09:34:** la cadena murió sin registro. Local contó 20 archivos de WeatherLink ese día en R2 y acá salen 17, así que 3 rondas de ese tramo parecen estar guardadas.
@@ -160,7 +160,7 @@ Además:
 - los CHECK;
 - lo estático del workflow y del enganche.
 
-**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **56/56 muertos**. Entre ellos:
+**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **64/64 muertos**. Entre ellos:
 - **rellenar un hueco** con el día anterior;
 - **usar el día UTC** en vez del local (tres variantes);
 - **contar inválidos** como registros válidos;
@@ -259,17 +259,19 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
 | por año | ~380.000 | **~155-160** |
 | relleno 15/11 → 21/12 (37 días) | ~38.000 | ~16 |
 
-**El diario entero NO entra un año en la base.** Última medida: 427 MB de 500 el 22/12 (73 libres). El relleno del 15/11 al 29/12 (45 días) suma ~19 MB: quedan ~54.
+**El diario entero no entra un año en la base, pero no es urgente.** Medido por local el 30/12: la base ocupa **334 MB de 500** (se limpió el 28/12; antes, 427). De eso, `estaciones_lecturas` son 97 y `estaciones_obs`, 7. Quedan 166 libres; después del relleno (~19 MB), **~147**.
 
 ### La decisión del maker: cuánto se guarda en la base
 
 | opción | ocupa el diario | libre después | qué implica |
 |---|---:|---:|---|
-| **A.** 120 días en la base, lo viejo a R2 | ~52 MB, fijo | ~21 MB | cubre una campaña; deja poco aire para lo demás |
-| **B.** 60 días en la base, lo viejo a R2 | ~26 MB, fijo | ~47 MB | más aire; `can-clima` (pide hasta 400 días) ve sólo 60 |
-| **C.** guardar todo | +13 MB por mes | se llena en ~4 meses (fines de abril) | después, plan pago de Supabase (gastar plata) |
+| **A.** 120 días en la base, lo viejo a R2 | ~52 MB, fijo | ~114 MB | cubre una campaña |
+| **B.** 60 días en la base, lo viejo a R2 | ~26 MB, fijo | ~140 MB | más aire; `can-clima` (pide hasta 400 días) ve sólo 60 |
+| **C.** guardar todo | +13 MB por mes | se llena en ~11 meses (hacia fines de 2027) | después, A o B, o un plan pago (gastar plata) |
 
-Los «libres» cuentan **sólo** lo que crece el diario; el resto de la base también crece. **A y B todavía no están hechas:** el exportador `archivo-base` no incluye `estaciones_obs` y hay que sumarla, y el rol del colector no puede borrar. Hay tiempo: con historia desde el 15/11, el corte de 60 días empieza a sacar filas a mediados de enero, y el de 120, a mediados de marzo.
+**Recomendación: C por ahora**, y volver a mirarlo cuando la base pase los **425 MB**, unos 5 meses antes de llenarse. No hay nada programado.
+
+Los «libres» cuentan **sólo** lo que crece el diario; el resto de la base también crece y acorta el plazo. **A y B no están hechas:** el exportador `archivo-base` no incluye `estaciones_obs` y hay que sumarla, y el rol del colector no puede borrar.
 
 El detalle de la propuesta original (opción A):
 
@@ -285,7 +287,7 @@ El detalle de la propuesta original (opción A):
    - **No está hecho**: necesita una llave de **escritura** en R2 para ese job (la del parseo es de sólo lectura a propósito) y una de lectura en Netlify. Decide el maker.
 4. **Alternativa:** pasar Supabase a un plan pago. Es gastar plata: decide el maker.
 
-**Mientras el maker no decida**, la 0178 + el armado diario + el relleno suman ~16 MB ahora y ~13 MB por mes. Si hace falta frenarlo, alcanza con borrar la variable `ESTACIONES_DIARIO` del repo.
+Si hace falta frenar el diario, alcanza con borrar la variable `ESTACIONES_DIARIO` del repo.
 
 ## 6. Lectores de `estaciones_obs`: qué cambia
 
@@ -311,7 +313,7 @@ En hn-agro **no se cambió nada** en esta pieza.
 
 ## 7. Los pasos que faltan, en orden
 
-0. **Primero, los arreglos de rondas** (rama `pc-nanci/estaciones-flojas-arreglos`): hoy se pierden 5 o 6 rondas por día, y con esos días muchas mínimas y máximas saldrían NULL.
+0. **Los arreglos de rondas:** ya están en `main` (30/12). Valen desde la próxima cadena.
 1. **Mergear el PR #35** (local, con el OK del maker y con Codex en ENTRA). No prende nada.
 2. **Copiar el workflow del relleno** a `main` (hace falta el permiso «workflow»). Con `cp`, no con `git mv`: un test lee el `.txt`.
    ```
@@ -346,22 +348,31 @@ En hn-agro **no se cambió nada** en esta pieza.
    - crear la variable del repo `ESTACIONES_DIARIO` con el valor `si`.
    - Vale desde la cadena siguiente (hasta ~5 h después). A las 04, 12 o 20 h ARG, el registro tiene que mostrar `{"diario":true,"resultado":"termino"}`. Con `cortado` o `sin_tiempo` varias veces seguidas, avisar.
    - **Apagarlo:** borrar la variable.
-7. **El maker decide la retención** (§5).
+7. **Retención** (§5): no es urgente. Volver a mirarla cuando la base pase los 425 MB.
 
 **Orden con las otras ramas:** primero los arreglos de rondas, después ésta y después `pc-nanci/estaciones-pba` (vista en 73c173b). El único choque es en `lib/base.mjs`: cada rama agrega una constante en el mismo lugar y se conservan las dos (`MIGRACION_0178` y `MIGRACION_0184`). `parsear.mjs` se une solo. SIMPARH no entra en el diario: esa rama la deja fuera de `FUENTES`.
 
-**Paso opcional, sin hacer: volver a pedirle al INA las madrugadas perdidas.** Probado el 30/12 con 5 pedidos (dos series de temperatura, un día por pedido): 28/12, 29/11, 10/11, 29/12/2025 y 15/07/2024 (éste, una sola serie). Los cinco contestaron 200 con las 24 horas, incluidas las de 02 a 05 UTC.
-- **Hasta dónde llega:** el listado del INA declara datos desde el 22/07/2023 en las series más viejas; 276 de las 285 activas empiezan antes del 15/11. Lo más viejo que se probó es el 15/07/2024.
-- **Costo** (calculado): 570 series (285 de temperatura y 285 de humedad), de a 150 por pedido = 4 pedidos por noche. Las 19 noches marcadas, más la del 18/12: **80 pedidos**, unos 10 minutos con 5 s de pausa. Todos los días desde el 15/11: 184.
-- **Falta para hacerlo:** un job que guarde esas respuestas en R2 (necesita la llave de escritura, así que va en Actions) y que el diario acepte instantáneas de más de 12 h cuando vienen de ese pedido. Hoy `calidad.mjs` las descarta.
-- No probado: pedidos de 150 series sobre días viejos, ni la humedad.
+**Paso aparte: volver a pedirle al INA las madrugadas perdidas.** Preparado y **sin correr** (rama `pc-nanci/ina-recuperar`, va después de ésta).
+- **Contesta:** 6 pedidos de prueba el 30/12, los seis con 200. Temperatura (28/12, 29/11, 10/11, 29/12/2025 y 15/07/2024) y humedad (28/12, tres series): vinieron las 24 horas, salvo una serie de humedad que mide cada 4 h.
+- **Qué hace** (`estaciones-privadas/ina-recuperar.mjs`): pide temperatura y humedad de las 22:00 a las 04:30 de cada noche y las guarda **aparte**, en `estaciones-internas/ina-recuperado/`. No toca las rondas ni la base.
+- **Cuidados:** un pedido por vez con 5 s de pausa, tope de pedidos, y ante 403, 429, 5xx o un error frena todo sin reintentar. Una noche se guarda sólo entera; repetirlo no vuelve a pedir lo guardado.
+- **Costo** (calculado): 570 series, de a 150 = 4 pedidos por noche. Las 20 noches que trae por defecto (del 9 al 30/12, menos el 10 y el 16) más el listado: **81 pedidos**, unos 10 minutos. Una está comprobada; el resto se infirió por el tamaño de las respuestas.
+- **Hasta qué noche:** la del 30/12 inclusive. `main` ya pide 12 h al INA, pero la cadena que arrancó el 30 a las 13:01 ARG corre todavía el código anterior, y la siguiente ya no llega a las 02 h de ese día. La del 31 queda cubierta si la cadena nueva está andando antes de las 14 h ARG del 31; si no, hay que sumarla.
+- **El diario** lee ese prefijo sólo para el INA, y dice cuántas lecturas del día son recuperadas en `crudo->>'recuperadas'`. **La regla de las 12 h no cambia para las rondas.** Ante el mismo instante gana la lectura de la ronda, salvo que la recuperada traiga más variables.
+- **Pasos:** 1) copiar `estaciones-privadas/ina-recuperar.workflow.yml.txt` a `.github/workflows/ina-recuperar.yml` (permiso «workflow»); 2) correrlo en `seco`, que no pide nada; 3) correrlo en `real` con el OK del maker; 4) si el relleno ya se hizo, repetirlo desde el 2026-12-08: esos días ganan la mínima. Si no, conviene hacer esto antes del relleno real.
+- **No probado:** 150 series por pedido sobre días viejos, y el job en Actions.
 
 ## 8. Límites conocidos y sin verificar
 
-- **Se pierden 5 o 6 rondas por día en TODAS las redes desde el 22/12**, no por esta rama. La serie de 10 min de SIGA (arreglada el 21/12, cada 3 h) alarga la ronda más allá de la hora en punto, y `estaciones-privadas.yml` calcula la ronda siguiente después de terminar: se saltea una. Se arregla ahí, calculando `prox` desde el comienzo de la ronda. Hasta entonces los días dan ~19 de 24 registros válidos.
-- **La madrugada del INA** (arriba) y las rondas salteadas se arreglan en el colector, no acá: espera la respuesta de local. El relleno no puede recuperar lo que no está en R2 (para el INA, ver el paso opcional de abajo). Esos días salen con `tmin_c` NULL.
+- **Mendoza corta de su lado, y nosotros lo agrandamos.** Del 22 al 29/12, de 146 rondas: 72 bien, **46 con corte de su servidor** (403, 429 o 5xx) y **28 que no pedimos** porque el freno espera 6 h después de 3 cortes seguidos. En casi todos esos cortes las otras redes anduvieron. **No se sabe cuál de los tres códigos fue:** el registro sólo dice «corte». Falta guardarlo en `ronda.mjs` para saber si nos bloquean o si se cae.
+- **Días que faltan de Mendoza y WeatherLink:**
+  - **Mendoza, quizá:** su página usa `api/getUltimasInstantaneas.php?estacion=<id>`, que trae varias lecturas pasadas por estación (la página muestra hasta 100). No se probó cuánto atrás llega ni si acepta fechas; el nombre dice «últimas». Son ~58 pedidos, uno por estación.
+  - **WeatherLink, no con lo que tenemos:** el mapa público da sólo lo actual. Los históricos piden la API v2 con clave, y sólo de estaciones propias o compartidas, con plan Pro o Pro+.
+
+- **Del 22 al 30/12 se perdieron 5 o 6 rondas por día en todas las redes.** La ronda pasaba la hora en punto y la cadena salteaba la siguiente. Está arreglado en `main` desde el 30/12 (`5b23fc1`) y vale desde la próxima cadena. Esos días quedan con ~19 de 24 registros válidos.
+- **La madrugada del INA** (arriba): desde la próxima cadena la ronda pide 12 h y no 6. Falta ver en los datos que alcance. El relleno no puede recuperar lo que no está en R2; para esas noches está el paso aparte de la §7. Mientras tanto salen con `tmin_c` NULL.
 - **Un corte de 4 días o más** no queda marcado por el armado diario, que lee 5 días y necesita ver dato de los dos lados. Esos días quedan sin fila (= sin dato) hasta que se corra de nuevo el relleno sobre ese tramo.
-- **Sin medir:** cuánto tardan en Actions el diario y el relleno (tope: 90 min), y el tamaño actual de la base (el último dato es del 22/12).
+- **Sin medir:** cuánto tardan en Actions el diario y el relleno (tope: 90 min).
 - **Una mínima, máxima o lluvia ya guardada no pasa a NULL** aunque una lectura posterior del mismo día la vea sin cobertura: gana la regla de no perder datos.
   - **En el relleno no puede pasar:** escribe cada estación y día una sola vez, y la tabla no tiene todavía filas de estas redes. Repetirlo con los mismos datos y la misma ventana da lo mismo.
   - **Puede pasar después**, si cambia la ventana: el paso de la estación se estima con los días leídos (hasta 9 en el relleno, 5 en el diario). El valor guardado cumplió la regla cuando entró.

@@ -27,7 +27,7 @@ const MUTANTES = [
   ['lib/diario.mjs', 'const n0 = ini - 6 * 3600e3, n1 = ini + 9 * 3600e3;', 'const n0 = ini, n1 = ini + 9 * 3600e3;', 'la noche empieza a las 00'],
   ['diario.mjs', "for (const d of todos) if (d >= primero && d <= ultimo && !s.has(d)) {", 'for (const d of todos) if (!s.has(d)) {', 'huecos fuera del tramo con dato'],
   ['diario.mjs', "  if (!(await hayEsquema(db))) return", '  if (false) return', 'escribe sin la 0178'],
-  ['diario.mjs', "export const FUENTES_DIARIO = Object.freeze(FUENTES.filter((f) => f.id !== 'weathercloud'));", 'export const FUENTES_DIARIO = FUENTES;', 'lee Weathercloud'],
+  ['diario.mjs', "Object.freeze(FUENTES.filter((f) => f.id !== 'weathercloud')", 'Object.freeze(FUENTES', 'lee Weathercloud'],
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "      and coalesce(registros_validos, 0) = 0 and coalesce(lecturas_n, 0) = 0));", "      and true));", 'el CHECK del hueco'],
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "  nuevas constant text[] := array['WEATHERLINK_PUB', 'WEATHERCLOUD_PUB', 'SIGA_RT', 'EEAOC', 'DACC_MZA', 'REM_SL',\n                                  'BCP_RT', 'ER_HIDRAULICA', 'INA_ALERTA'];", "  nuevas constant text[] := array['WEATHERLINK_PUB'];", 'la política sin las redes nuevas'],
   // [30/12] lo que no vio su franja no se publica
@@ -61,6 +61,15 @@ const MUTANTES = [
   ['lib/lanzar-diario.mjs', 'if (duro - ahora < minimo) return', 'if (false) return', 'arranca sin tiempo'],
   ['parsear.mjs', 'diarioPrendido() && ', '', 'el parseo ignora la llave'],
   ['diario.mjs', 'return [...fuentes.slice(k), ...fuentes.slice(0, k)];', 'return [...fuentes];', 'el orden no gira'],
+  // [30/12] lo recuperado del INA
+  ['lib/recuperadas.mjs', 'obj?.recuperado !== true || ', '', 'vale un archivo que no se declara recuperado'],
+  ['lib/recuperadas.mjs', "l.instante < desde || l.instante > hasta ? 'fuera_de_ventana'", "false ? 'fuera_de_ventana'", 'entra lo que está fuera de la ventana pedida'],
+  ['lib/recuperadas.mjs', 'hasta - desde > 864e5 || ', '', 'una ventana de cualquier largo'],
+  ['lib/recuperadas.mjs', ' || hasta > leido', '', 'una ventana que no había terminado'],
+  ['lib/calidad.mjs', 'const motivo = edad(l0, leidoMs);', 'const motivo = null;', 'la regla de las 12 h se afloja para todos'],
+  ['lib/diario.mjs', '...(recuperadas ? { recuperadas } : {}), ', '', 'el día no dice que tiene lecturas recuperadas'],
+  ['diario.mjs', 'if (!v || llenas(x) >= llenas(v)) lects.set(k, x);', 'if (!v || llenas(x) > llenas(v)) lects.set(k, x);', 'lo recuperado le gana a la ronda'],
+  ['diario.mjs', 'for (const dia of f.recuperadas ? dias : [])', 'for (const dia of [])', 'el diario no lee lo recuperado'],
   // [30/12] las claves desde las marcas, el tiempo y los reintentos
   ['diario.mjs', "      if (ks) return { claves: ks, listados: 0 };\n", '', 'el LIST por fuente y día de antes'],
   ['diario.mjs', 'marcas && marcas.some((m) => m.marca !== null)', 'marcas', 'un día sin ninguna marca queda vacío en vez de listarse'],
@@ -87,7 +96,7 @@ for (const [i, [arch, de, a, que]] of MUTANTES.entries()) {
   const t = fs.readFileSync(p, 'utf8');
   if (!t.includes(de)) { console.log(`?? ${i} no encontré el texto: ${que}`); vivos.push(que + ' (no aplicado)'); continue; }
   fs.writeFileSync(p, t.replace(de, () => a));
-  const r = spawnSync(process.execPath, ['--test', 'test/diario.test.mjs'], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, ['--test', 'test/diario.test.mjs', 'test/recuperadas.test.mjs'], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
   if (r.status !== 0) { muertos++; console.log(`muerto  ${i} ${que}`); } else { vivos.push(que); console.log(`VIVO    ${i} ${que}`); }
   fs.rmSync(dest, { recursive: true, force: true });
 }
