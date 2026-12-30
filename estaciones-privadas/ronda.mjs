@@ -2,6 +2,7 @@
 // Autorizado por el maker el 15/11/2026, sabiendo que los términos de Davis y de Weathercloud prohíben los robots
 // (ver hn-cortex docs/mejora-continua/PASO0-139-fuentes.md). El mail pidiendo permiso a Davis lo manda el maker.
 // Reglas del maker: de a poco y sin disfrazarse. 1 pedido cada 4 s, tandas de 2 min con 30 s de pausa. UA honesto.
+// [30/12] El ritmo es POR SERVIDOR (ritmo.mjs, decisión del maker): el SIGA y WeatherLink van a la vez; lo demás, de a una red.
 // Ante 403/429/5xx/HTML: corta la fuente en esa ronda; a la 3.ª ronda seguida con corte (marca en R2) no se pide más
 // esa fuente; [21/12] la marca vence sola: cada 6 h, un pedido de prueba (cortes.mjs). Nada de rotar IPs, proxys ni UAs de navegador.
 // Los datos van a R2 (depósito privado, el mismo de los crudos del SIPAN). El registro de Actions es PÚBLICO: sólo
@@ -16,12 +17,13 @@ import { pedidosEntreRios } from './entrerios.mjs';
 import { tocaHelada, UN_PEDIDO } from './heladas.mjs';
 import { pedidosLluviaDiaria } from './ina-diaria.mjs';
 import { pedidosObservaciones } from './ina-obs.mjs';
+import { crearRitmo, esCorteHttp, rotar } from './ritmo.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const UA = 'hn-colector/1.0';
-const PASO_MS = 4000, TANDA_MS = 120000, PAUSA_MS = 30000, TOPE_MS = 50 * 60000;
-const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+const TOPE_MS = 50 * 60000;
 const t0 = Date.now();
+const { pedir, vaciar } = crearRitmo({ topeMs: TOPE_MS });   // TODO pedido a una fuente va por acá: una cola por servidor
 const ahora = new Date();
 const dia = new Date(ahora.getTime() - 3 * 3600e3).toISOString().slice(0, 10);   // fecha ARG
 const hora = ahora.toISOString().slice(11, 16).replace(':', '');                    // HHMM UTC
@@ -36,7 +38,7 @@ function enArgentina(lat, lon) {
 }
 
 const r2 = almacenR2({ cuenta: process.env.R2_ACCOUNT_ID, clave: process.env.R2_ACCESS_KEY_ID, secreto: process.env.R2_SECRET_ACCESS_KEY, deposito: process.env.R2_BUCKET });
-const esCorte = (r) => r.status === 403 || r.status === 429 || r.status >= 500 || !(r.headers.get('content-type') || '').includes('json');
+const esCorte = (r) => esCorteHttp(r.status) || !(r.headers.get('content-type') || '').includes('json');
 
 // [21/12] La marca de cortes vence sola (cortes.mjs): con la marca puesta, cada PRUEBA_CADA_H se pide de nuevo; como el
 // pedido corta en el primer 403/429/5xx, a un servidor que sigue cortando le llega UN pedido. Si contesta bien, se levanta.
@@ -77,11 +79,11 @@ async function guardarRonda(clave, cuerpo, opciones) {
 
 // ── Weathercloud: un solo pedido trae el mundo; se guarda Argentina.
 async function weathercloud() {
-  if (await frenada('weathercloud')) { resumen.weathercloud = 'FRENADA (3 rondas con corte)'; return; }
   try {
-    const r = await fetch('https://app.weathercloud.net/map/bgdevices', { method: 'POST', body: 'user=', signal: AbortSignal.timeout(180000),
+    if (await frenada('weathercloud')) { resumen.weathercloud = 'FRENADA (3 rondas con corte)'; return; }
+    const r = await pedir('https://app.weathercloud.net/map/bgdevices', { method: 'POST', body: 'user=', tiempoMs: 180000,
       headers: { 'User-Agent': UA, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' } });
-    if (r.status === 403 || r.status === 429 || r.status >= 500) { resumen.weathercloud = 'corte ' + r.status; await marcaCorte('weathercloud', true); return; }
+    if (esCorteHttp(r.status)) { resumen.weathercloud = 'corte ' + r.status; await marcaCorte('weathercloud', true); return; }
     if (!r.ok) throw errorHttp(r.status);
     const j = await r.json();
     const ar = (j.devices || []).filter((d) => enArgentina(d[2], d[3]));
@@ -92,7 +94,12 @@ async function weathercloud() {
 }
 
 // ── WeatherLink: índice 1 vez por día; después una lectura por estación, de a una.
+/* [30/12] corre junto con el SIGA: si algo suyo falla (R2, el índice), queda anotado acá y no se lleva puesta a la otra */
 async function weatherlink() {
+  try { await leerWeatherlink(); }
+  catch (e) { resumen.weatherlink = 'error ' + claseError(e); if (e.codigo !== 'tope') try { await marcaCorte('weatherlink', 'error'); } catch {} }
+}
+async function leerWeatherlink() {
   if (await frenada('weatherlink')) { resumen.weatherlink = 'FRENADA (3 rondas con corte)'; return; }
   const H = { 'User-Agent': UA, 'Referer': 'https://www.weatherlink.com/map', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' };
   const kIdx = `${PREF}weatherlink/indices/${dia}.json`;
@@ -100,34 +107,31 @@ async function weatherlink() {
   let lista;
   if (idx) lista = JSON.parse(idx.toString());
   else {
-    const r = await fetch('https://www.weatherlink.com/map/data', { headers: H, signal: AbortSignal.timeout(120000) });
+    const r = await pedir('https://www.weatherlink.com/map/data', { headers: H, tiempoMs: 120000 });
     if (esCorte(r)) { resumen.weatherlink = 'corte en el índice ' + r.status; await marcaCorte('weatherlink', true); return; }
     const j = await r.json();
     const arr = Array.isArray(j) ? j : (j.stations || j.data || []);
     lista = arr.filter((s) => s && enArgentina(s.lat, s.lng));
     await r2.escribir(kIdx, JSON.stringify(lista));
   }
-  const activas = lista.filter((s) => s.tb !== -1);
-  const filas = []; let tanda0 = Date.now(), ok = 0, err = 0, salteadas = 0, corte = false, corteStatus = null;
+  const activas = rotar(lista.filter((s) => s.tb !== -1), ahora.getTime());
+  const filas = []; let ok = 0, err = 0, salteadas = 0, corte = false, corteStatus = null, tope = false;
   /* [30/11] una estación que no contesta JSON se saltea sola; la red se corta con 403/429/5xx o con muchas salteadas seguidas
      (ver respuesta.mjs: las 3 rondas del 27/11 se cortaron siempre en la lectura 165) */
   const cuenta = contador();
   for (const s of activas) {
-    if (Date.now() - t0 > TOPE_MS) break;
-    if (Date.now() - tanda0 > TANDA_MS) { await dormir(PAUSA_MS); tanda0 = Date.now(); }
     try {
-      const r = await fetch(`https://www.weatherlink.com/map/data/station/${encodeURIComponent(s.id)}?aqiSchemeId=10&woodsmokeEnabled=false`, { headers: H, signal: AbortSignal.timeout(30000) });
+      const r = await pedir(`https://www.weatherlink.com/map/data/station/${encodeURIComponent(s.id)}?aqiSchemeId=10&woodsmokeEnabled=false`, { headers: H, tiempoMs: 30000 });
       const c = clasificar(r);
       if (c === 'corte') { corte = true; corteStatus = r.status; break; }
       if (cuenta.paso(c)) { corte = true; corteStatus = 'salteadas_seguidas'; break; }
-      if (c === 'saltar') { salteadas++; try { await r.body?.cancel(); } catch (e2) {} }
+      if (c === 'saltar') salteadas++;
       else { filas.push(JSON.stringify({ id: s.id, leido: new Date().toISOString(), d: await r.json() })); ok++; }
-    } catch (e) { err++; }
-    await dormir(PASO_MS);
+    } catch (e) { if (e.codigo === 'tope') { tope = true; break; } err++; }
   }
   if (filas.length) await guardarRonda(`${PREF}weatherlink/${dia}/${hora}.jsonl`, filas.join('\n') + '\n', { tipo: 'application/x-ndjson' });
-  const seguidos = await marcaCorte('weatherlink', corte);
-  resumen.weatherlink = { activas: activas.length, leidas: ok, con_error: err, salteadas, corte, corte_status: corteStatus, cortes_seguidos: seguidos };
+  const seguidos = corte || ok || salteadas || err ? await marcaCorte('weatherlink', corte) : null;   // null: el tope no dejó pedir nada
+  resumen.weatherlink = { activas: activas.length, leidas: ok, con_error: err, salteadas, tope, corte, corte_status: corteStatus, cortes_seguidos: seguidos };
 }
 
 // ── Redes provinciales e institucionales (USO INTERNO, autorizadas por el maker el 15/11): se guarda la respuesta
@@ -135,7 +139,7 @@ async function weatherlink() {
 let sigaDatoHorario = null;
 const REDES = [
   { id: 'siga', pedidos: async () => {
-      const rc = await fetch('https://siga.inta.gob.ar/js/urlserver.js', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(60000) });
+      const rc = await pedir('https://siga.inta.gob.ar/js/urlserver.js', { headers: { 'User-Agent': UA }, tiempoMs: 60000 });
       if (!rc.ok) throw errorHttp(rc.status, 'urlserver');
       const u = urlsSiga(await rc.text());   // [21/12] con las barras: antes la serie de 10 min no se encontraba nunca
       if (!u.estaciones) throw Object.assign(new Error('sin URL en urlserver.js'), { codigo: 'sin_url' });
@@ -157,7 +161,7 @@ const REDES = [
   // presión 60, lluvia diaria 1) y las observaciones de las últimas 12 h, de a 150 series por pedido (ina-obs.mjs).
   { id: 'ina', pedidos: async () => {
       const B = 'https://alerta.ina.gob.ar/a5/obs/puntual/';
-      const r = await fetch(B + 'series?format=json&var_id=53,55,57,58,60,1', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(120000) });
+      const r = await pedir(B + 'series?format=json&var_id=53,55,57,58,60,1', { headers: { 'User-Agent': UA }, tiempoMs: 120000 });
       if (!r.ok) throw errorHttp(r.status, 'series');
       const j = await r.json();
       const filas = Array.isArray(j) ? j : (j.rows || j.series || []);
@@ -168,34 +172,34 @@ const REDES = [
       return pedidos;
     } },
 ];
-async function redes(soloUnPedido = false) {
-  for (const red of soloUnPedido ? REDES.filter((r) => UN_PEDIDO.includes(r.id)) : REDES) {
-    if (await frenada(red.id)) { resumen[red.id] = 'FRENADA'; continue; }
+/* Las redes de `ids`, de a una. Lo de cada red se guarda en UN solo PUT cuando terminó (el SIGA: el listado y su serie, juntos) y
+   su marca de cortes se escribe una vez. Si el tope o un corte la frenan, van las respuestas que llegaron enteras. */
+async function redes(ids, soloUnPedido = false) {
+  for (const red of REDES.filter((r) => ids.includes(r.id))) {
     try {
+      if (await frenada(red.id)) { resumen[red.id] = 'FRENADA'; continue; }
       const lista = await red.pedidos();
-      const partes = {}; let corte = false;
-      const pedir = async (lst) => {
-        let tanda0 = Date.now();
+      const partes = {}; let corte = false, tope = false;
+      const traer = async (lst) => {
         for (const [nombre, url] of lst) {
-          if (Date.now() - t0 > TOPE_MS) break;
-          if (Date.now() - tanda0 > TANDA_MS) { await dormir(PAUSA_MS); tanda0 = Date.now(); }
-          const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(90000) });
-          if (r.status === 403 || r.status === 429 || r.status >= 500) { corte = true; break; }
+          let r;
+          try { r = await pedir(url, { headers: { 'User-Agent': UA } }); }
+          catch (e) { if (e.codigo !== 'tope') throw e; tope = true; break; }
+          if (esCorteHttp(r.status)) { corte = true; break; }
           partes[nombre] = { status: r.status, tipo: r.headers.get('content-type'), cuerpo: await r.text() };
-          await dormir(PASO_MS);
         }
       };
-      await pedir(lista);
-      if (!corte && red.extra && !soloUnPedido) await pedir(red.extra(partes));
+      await traer(lista);
+      if (!corte && !tope && red.extra && !soloUnPedido) await traer(red.extra(partes));
       if (Object.keys(partes).length) await guardarRonda(`${PREF}${red.id}/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), partes }));
-      await marcaCorte(red.id, corte);
+      if (tope) resumen.tope = [...(resumen.tope || []), red.id];
+      if (corte || Object.keys(partes).length) await marcaCorte(red.id, corte);   // sin ninguna respuesta (el tope) no se sabe nada
       resumen[red.id] = corte ? 'corte' : red.resumir ? red.resumir(partes) : Object.fromEntries(Object.entries(partes).map(([k, v]) => [k, `${v.status} · ${Math.round(v.cuerpo.length / 1024)} KB`]));
     } catch (e) {
       // [21/12] la clase del error (timeout / red <código> / http <NNN> / parseo…), sin URLs ni mensajes crudos: el log es público
       resumen[red.id] = 'error ' + claseError(e);
-      try { await marcaCorte(red.id, 'error'); } catch {}
+      if (e.codigo !== 'tope') try { await marcaCorte(red.id, 'error'); } catch {}
     }
-    await dormir(PASO_MS);
   }
 }
 
@@ -204,7 +208,8 @@ async function redes(soloUnPedido = false) {
 if (process.argv.includes('--helada')) {
   const g = tocaHelada(ahora, process.env);
   if (!g.toca) { console.log(JSON.stringify({ helada: 'no_toca', motivo: g.motivo })); process.exit(0); }
-  await redes(true);
+  await redes(UN_PEDIDO, true);
+  await vaciar();
   resumen.minutos = Math.round((Date.now() - t0) / 60000);
   console.log(JSON.stringify({ helada: 'hecha', ...resumen }));
   process.exit(0);
@@ -215,8 +220,11 @@ const kHecha = `${PREF}_rondas/${ahora.toISOString().slice(0, 13)}.json`;
 if (await r2.leer(kHecha)) { console.log(JSON.stringify({ ya_hecha: ahora.toISOString().slice(0, 13) })); process.exit(0); }
 await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString() }));
 await weathercloud();
-await redes();
-await weatherlink();
+await redes(REDES.map((r) => r.id).filter((id) => id !== 'siga'));
+// [30/12] la serie de 10 min del SIGA (~10 min, cada 3 h) sumada a WeatherLink pasaba el tope y recortaba a WeatherLink: van a la
+// vez. Son dos servidores, cada uno con su cola. Las dos atajan sus errores: ninguna rechaza ni frena a la otra.
+await Promise.all([redes(['siga']), weatherlink()]);
+await vaciar();
 resumen.minutos = Math.round((Date.now() - t0) / 60000);
 // [r2] la misma escritura final de siempre, ahora con las claves (la de arriba, al empezar, va sin: el parseo la toma como
 // «ronda a medias o corriendo» y usa el LIST de respaldo)

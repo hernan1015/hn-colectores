@@ -13,6 +13,7 @@ import { SIN_PGLITE, PGlite } from '../../estaciones-parseo/test/ayuda.mjs';
 import { conectarPglite } from '../../estaciones-parseo/lib/base.mjs';
 import { leerTodo, registrarLatido, SQL_LECTURAS_VENTANAS, SOLO_LLUVIA_DIARIA } from '../lib/lectura.mjs';
 import { evaluarAhora } from '../vigia-estaciones.mjs';
+import { REDES } from '../lib/redes.mjs';
 import { r2Falso, MARCA_MENDOZA } from './escenario.mjs';
 
 const opts = { skip: SIN_PGLITE };
@@ -214,15 +215,20 @@ test('[30/12] la lluvia diaria del INA no entra en las 24 h ni en la mediana, y 
 test('[30/12] una red de SÓLO lluvia diaria no queda en cero; una que perdió la temperatura, sí avisa', opts, async () => {
   const db = await conDiaria();
   const ahora = Date.parse((await db.q('select now() as n'))[0].n);
-  const { porRed } = await leerTodo({ db, almacen: null, ahoraMs: ahora });
+  const redes = REDES.map((r) => (r.id === 'bcp' ? { ...r, soloLluviaDiaria: true } : r));
+  const { porRed } = await leerTodo({ db, almacen: null, ahoraMs: ahora, redes });
   assert.equal(porRed.bcp.datos.n24, 4);
   assert.deepEqual(porRed.bcp.datos.serie, Array(6).fill(4));
   assert.equal(porRed.bcp.datos.soloDiaria, true);
   assert.equal(porRed.siga.datos.n24, 0);
   assert.equal(porRed.siga.datos.diaria.n48, 5);
-  const v = await evaluarAhora({ db, almacen: r2Falso({ ahoraMs: ahora }), ahoraMs: ahora });
+  const v = await evaluarAhora({ db, almacen: r2Falso({ ahoraMs: ahora }), ahoraMs: ahora, redes });
   const claves = v.dec.nuevos.map((c) => c.clave);
   assert.ok(!claves.includes('caida:bcp') && !claves.includes('caida:ina'), claves.join(','));
   assert.ok(claves.includes('caida:siga'), claves.join(','));
+  // la misma BCP sin declarar = una red que perdió todo lo demás hace más de 8 días (la base no puede distinguirlas): avisa
+  const s = await evaluarAhora({ db, almacen: r2Falso({ ahoraMs: ahora }), ahoraMs: ahora });
+  assert.equal(s.porRed.find((r) => r.id === 'bcp').n24, 0);
+  assert.ok(s.dec.nuevos.some((c) => c.clave === 'caida:bcp' && /sólo llega la lluvia diaria/.test(c.titulo)));
   await db.cerrar();
 });

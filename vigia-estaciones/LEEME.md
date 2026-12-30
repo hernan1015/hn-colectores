@@ -13,7 +13,7 @@ SIGA, INA, San Luis, EEAOC, BCP, Entre Ríos, Mendoza, SIPAN y METAR.
 |---|---|---|
 | `sin-dato:<red>` | sin dato nuevo en más de max(6 h, 3 rondas): 6 h para las horarias y el METAR, 18 h para el SIPAN (cada 6 h) | `max(leido_en)` de `estaciones_lecturas` (el parseo); SIPAN, el fin de su último día con horas válidas en `estaciones_obs` (21/12: no `leido_en`, que el colector renueva en cada corrida); el METAR, de sus índices en R2 |
 | `caida:<red>` | estaciones de las últimas 24 h < mediana de los 7 días anteriores × 0,7, con al menos 2 estaciones menos (o cero) | estaciones distintas por ventana de 24 h (`instante`); SIPAN, por día argentino con horas válidas |
-| lluvia diaria (no avisa) | [30/12] las filas que sólo traen lluvia de 24 h (INA) se cuentan aparte, en 48 h: llevan hora 12Z y entran ~16Z, así que a las 9 ART faltaban las de hoy. Una red que sólo informe eso se cuenta por ella | `lluvia_periodo_min = 1440` sin otra variable |
+| lluvia diaria (no avisa) | [30/12] las filas que sólo traen lluvia de 24 h (INA) se cuentan aparte, en 48 h: llevan hora 12Z y entran ~16Z, así que a las 9 ART faltaban las de hoy. Una red que sólo informe eso se declara con `soloLluviaDiaria` en `redes.mjs` y se cuenta por ella; en las demás, si sólo llega lluvia avisa `caida`, aunque pase más de una semana | `lluvia_periodo_min = 1440` sin otra variable |
 | `marca:<red>` | la marca de cortes está puesta (≥ 3 rondas con corte) hace más de 12 h | `estaciones-internas/<red>/_cortes.json` en R2; la fecha sale del campo nuevo `frenada_desde` (cortes.mjs) |
 | `sin-lectura:base` / `sin-lectura:r2` | el vigía no pudo leer (o le falta la llave en una corrida programada) | — |
 

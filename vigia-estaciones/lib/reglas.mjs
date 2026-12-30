@@ -84,6 +84,14 @@ export function evaluarRed(red, lectura, ahoraMs) {
         detalle: `En las últimas ${out.ventanaH} h reportaron ${out.n24} estaciones de ${red.nombre}; la mediana de los 7 días anteriores es ${med} (cae ${pct} %, el tope es ${Math.round(CAIDA_MAX * 100)} %).` });
     }
   }
+  /* [30/12 · observación de Codex] a los 8 días sin lecturas la mediana también es cero y la caída se callaba, con la lluvia
+     diaria llegando igual: mientras llegue sólo eso, la caída sigue abierta (la misma clave: no avisa dos veces) */
+  if (d && out.n24 === 0 && !(out.mediana >= 1) && out.diaria && out.diaria.n48 > 0) {
+    out.condiciones.push({ clave: 'caida:' + red.id, tipo: 'caida', red: red.id,
+      titulo: `${red.nombre}: sólo llega la lluvia diaria (0 estaciones con otro dato en 24 h)`,
+      detalle: `${red.nombre} no trae ninguna otra lectura hace más de una semana y la lluvia diaria sigue llegando (${out.diaria.n48} estaciones en 48 h). ` +
+        'Si la red es así, se declara con soloLluviaDiaria en vigia-estaciones/lib/redes.mjs.' });
+  }
   const est = lectura && lectura.estaciones;
   if (d && Array.isArray(est) && !out.condiciones.some((c) => c.tipo === 'sin-dato' || c.tipo === 'caida')) {
     out.estacionesVigiladas = 0; out.estacionesCalladas = 0;

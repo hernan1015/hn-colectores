@@ -13,6 +13,8 @@
 //   porEstacion → [21/12, pedido de local 1443] además de la red entera, se vigila CADA estación (reglas.mjs: estacion:<red>:<id>).
 //               Sólo las redes chicas, donde una estación callada importa y no hay cientos de particulares que se apagan:
 //               San Luis, EEAOC, BCP, Entre Ríos y SIPAN. WeatherLink, INA y SIGA quedan afuera, salvo sus ESTACIONES CLAVE.
+//   soloLluviaDiaria → [30/12] la red sólo informa lluvia de 24 h: se cuenta por ella, en 48 h (lectura.mjs). Hoy no hay ninguna. Se
+//               declara acá y no se adivina: la base guarda 10 días, y una red que perdió todo lo demás se vería igual.
 // Weathercloud queda AFUERA: el parseo no la guarda en la base (sólo el crudo en R2) y no está en el pedido del 21/12.
 // SMN y SNIH quedan AFUERA: el SNIH no es de hn-colectores (lo lee hn-agro) y el SMN abierto no está en main; además el rol
 // colector_estaciones no ve esas filas (RLS). Ver vigia-estaciones/LEEME.md.
