@@ -4,8 +4,9 @@
 //
 // Una corrida normal = UN pedido con las 93 estaciones juntas y las últimas HORAS_NORMAL horas (la API acepta una lista de
 // OACI separada por comas). Si la respuesta llega al tope de la API (400 partes), se parte la lista en dos (2 pedidos más).
-// Cada parte se guarda UNA vez (la clave lleva un sha256 del texto): correr dos veces no duplica nada, y un COR (corrección)
-// es otro parte con otra clave. Las horas sin parte de una estación quedan como FALTANTES del índice del día: «sin dato», no
+// Cada parte se guarda UNA vez (el id lleva un sha256 del texto y el índice del día dice qué está): correr dos veces no duplica
+// nada, y un COR (corrección) es otro parte con otro id. [r2-metar-lotes · 24/12] Los partes nuevos de una corrida van JUNTOS
+// en UN objeto (`metar/AAAA/MM/DD/lotes/<hhmmss>.jsonl`, una línea por parte), no uno por parte: ~30 PUT por corrida → 1. Las horas sin parte de una estación quedan como FALTANTES del índice del día: «sin dato», no
 // «sin granizo». El almacén (R2 o carpeta) y fetch vienen de afuera, para probar sin red.
 import crypto from 'node:crypto';
 import { IDS, POR_ID, FUENTE_LISTA } from './estaciones.mjs';
@@ -25,7 +26,6 @@ export const TOPE_DEFECTO = 3, TOPE_MIN = 1, TOPE_MAX = 10;
 export const TOPE_RELLENO_DEFECTO = 300, TOPE_RELLENO_MAX = 300;   // [317b] 30 días = 240 tramos: entra en UNA corrida de relleno (con reintentos)
 export const PLAZO_PEDIDO_MS = 30000;   // [317b] cada pedido a la API, como mucho 30 s (después se aborta)
 export const REINTENTO_MS = 5000;       // [317b] UN reintento corto, 5 s después, si el pedido se colgó, falló la red o dio 5xx
-export const ESCRITURAS_PARALELAS = 8;  // [317b] los partes de un tramo se escriben en R2 de a 8 (antes, de a uno: ~30 s por tramo)
 export const PRESUPUESTO_DEFECTO_S = 480; // [317b] el relleno corta PROLIJO a los 8 min (el job normal tiene 10); el job propio del relleno pasa 2400
 export const PAUSA_MS = 2000;           // la API pide no pasar de 100 pedidos por minuto: acá, como mucho 30
 export const FALLAS_SEGUIDAS_CORTE = 3;
@@ -38,9 +38,17 @@ const partes = (ms) => { const d = new Date(ms); return { a: d.getUTCFullYear(),
 export const sha8 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 8);
 
 export const claveIndiceDia = (ms) => { const { a, m, d } = partes(ms); return `${RAIZ}/${a}/${m}/${d}/indice.json`; };
-/** la clave de un parte: el día y la hora UTC del PARTE (no de la corrida), la estación, el tipo y un sha256 del texto */
+/** [forma VIEJA, hasta el 24/12/2026: ya no se escribe, sólo se lee] la clave de un parte suelto: el día y la hora UTC del
+ *  PARTE, la estación, el tipo y un sha256 del texto. Los índices viejos apuntan acá con `clave` (sin `linea`). */
 export const claveParte = (est, tipo, ms, crudo) => { const { a, m, d, h, mi } = partes(ms); return `${RAIZ}/${a}/${m}/${d}/${est}/${h}${mi}-${tipo}-${sha8(crudo)}.json`; };
 export const idParte = (est, tipo, ms, crudo) => `${est} ${iso(ms)} ${tipo} ${sha8(crudo)}`;
+/** [r2-metar-lotes] la clave del LOTE de una corrida: el día y la hora UTC de la CORRIDA (hhmmss). El relleno agrega el tramo
+ *  (`-r<AAAAMMDDHH>`, la hora final), porque escribe un lote por tramo dentro de la misma corrida. */
+export const claveLote = (ms, sufijo = '') => {
+  const { a, m, d, h, mi } = partes(ms);
+  return `${RAIZ}/${a}/${m}/${d}/lotes/${h}${mi}${p2(new Date(ms).getUTCSeconds())}${sufijo ? '-' + sufijo : ''}.jsonl`;
+};
+export const TIPO_LOTE = 'application/x-ndjson';
 export const CLAVE_ALERTAS = `${RAIZ}/alertas.txt`;
 export const CLAVE_RELLENO = `${RAIZ}/relleno.json`;
 export const CLAVE_PUBLICA = `${RAIZ}/v1/ultimas.json`;
@@ -109,11 +117,51 @@ export function horasRevisables(desdeMs, hastaMs, ahoraMs) {
   return out;
 }
 
-/** Guarda los partes nuevos (una vez cada uno) y revisa las horas del tramo. Devuelve los índices tocados. */
-async function ingerir({ almacen, entradas, horas, ahoraMs, res, indices }) {
+/**
+ * [r2-metar-lotes] Escribe el lote con soloSiNoExiste (If-None-Match: *). Si la clave ya existe con EXACTAMENTE los mismos
+ * bytes (la misma corrida, repetida tras un corte), se adopta sin reescribir. Si existe con otro contenido (dos corridas en el
+ * mismo segundo), va a `<hhmmss>-<sha8>.jsonl`, también con soloSiNoExiste. Nunca pisa ni adopta un lote ajeno: si las dos
+ * están ocupadas con otra cosa, falla (rojo) y el índice no se toca. Devuelve { clave, nuevo }.
+ */
+export async function escribirLote(almacen, base, cuerpo) {
+  const buf = Buffer.from(cuerpo, 'utf8');
+  for (const clave of [base, base.replace(/\.jsonl$/, `-${sha8(cuerpo)}.jsonl`)]) {
+    if (await almacen.escribir(clave, buf, { soloSiNoExiste: true, tipo: TIPO_LOTE })) return { clave, nuevo: true };
+    const ya = await almacen.leer(clave);
+    if (ya && Buffer.compare(Buffer.from(ya), buf) === 0) return { clave, nuevo: false };
+  }
+  throw new Error('R2 lote: la clave ya existe con otro contenido');
+}
+
+/**
+ * [r2-metar-lotes] Lee UN parte guardado, en cualquiera de las dos formas que puede traer el índice del día:
+ *   · la de lotes (desde el 24/12/2026): { clave: '…/lotes/<hhmmss>.jsonl', linea: N }, con N = 1 la primera línea;
+ *   · la vieja: { clave: '…/<OACI>/<hhmm>-<tipo>-<sha8>.json' } sin `linea`, un objeto por parte.
+ * Verifica que lo leído sea el parte del `id` (la línea trae su id; en la vieja se rearma con el sobre): si no, null, nunca
+ * otro parte. `cache` (un Map clave → Buffer|null, opcional) evita releer el mismo lote para varios partes.
+ */
+export async function leerParte(almacen, id, o, cache = null) {
+  if (!o || typeof o.clave !== 'string' || !o.clave.startsWith(RAIZ + '/')) return null;
+  let b = cache ? cache.get(o.clave) : undefined;
+  if (b === undefined) { b = await almacen.leer(o.clave); if (cache) cache.set(o.clave, b); }
+  if (!b) return null;
+  const txt = b.toString('utf8');
+  if (o.linea != null) {
+    const n = Number(o.linea);
+    if (!Number.isInteger(n) || n < 1) return null;
+    let s; try { s = JSON.parse(txt.split('\n')[n - 1]); } catch { return null; }
+    return s && s.id === id ? s : null;
+  }
+  let s; try { s = JSON.parse(txt); } catch { return null; }
+  if (!s || typeof s.crudo !== 'string' || idParte(s.estacion, s.tipo, Date.parse(s.hora), s.crudo) !== id) return null;
+  return { id, ...s };
+}
+
+/** Guarda los partes nuevos (una vez cada uno, juntos en UN lote) y revisa las horas del tramo. Devuelve los índices tocados. */
+async function ingerir({ almacen, entradas, horas, ahoraMs, res, indices, sufijoLote = '' }) {
   const cargar = async (k) => { if (!indices.has(k)) indices.set(k, { ind: (await leerJSON(almacen, k)), cambio: false }); return indices.get(k); };
-  // [317b] primero se arma la lista de lo nuevo; después se escribe en R2 de a ESCRITURAS_PARALELAS, y recién con el parte escrito
-  // entra al índice (si R2 falla, la corrida sale en rojo y el índice no dice que está lo que no está)
+  // primero se arma la lista de lo nuevo; después va TODO junto en un lote (un solo PUT), y recién con el lote escrito entra al
+  // índice (si R2 falla, la corrida sale en rojo y el índice no dice que está lo que no está)
   const porEscribir = [], vistos = new Set();
   for (const e of entradas) {
     const x = normalizar(e);
@@ -124,17 +172,17 @@ async function ingerir({ almacen, entradas, horas, ahoraMs, res, indices }) {
     const id = idParte(x.est, x.tipo, x.ms, x.crudo);
     if (c.ind.obs[id] || vistos.has(id)) { res.repetidos++; continue; }   // idempotencia: ya está en el índice (o repetido en la misma respuesta)
     vistos.add(id);
-    const clave = claveParte(x.est, x.tipo, x.ms, x.crudo);
-    const sobre = { v: 1, estacion: x.est, nombre: POR_ID[x.est].nombre, lat: POR_ID[x.est].lat, lon: POR_ID[x.est].lon, tipo: x.tipo,
+    const sobre = { v: 1, id, estacion: x.est, nombre: POR_ID[x.est].nombre, lat: POR_ID[x.est].lat, lon: POR_ID[x.est].lon, tipo: x.tipo,
       hora: iso(x.ms), recibido: x.api.receiptTime || null, crudo: x.crudo, parseado: x.parseado, api: x.api, fuente: CITA, guardado: iso(ahoraMs) };
-    porEscribir.push({ c, id, x, clave, sobre });
+    porEscribir.push({ c, id, x, sobre });
   }
-  for (let i = 0; i < porEscribir.length; i += ESCRITURAS_PARALELAS) {
-    const lote = porEscribir.slice(i, i + ESCRITURAS_PARALELAS);
-    const hechos = await Promise.all(lote.map((p) => almacen.escribir(p.clave, JSON.stringify(p.sobre), { soloSiNoExiste: true })));
-    lote.forEach((p, k) => {
-      if (hechos[k]) res.guardados++; else res.recuperados++;          // ya estaba (una corrida cortada antes de escribir el índice)
-      p.c.ind.obs[p.id] = { ...resumenIndice(p.x), clave: p.clave };
+  if (porEscribir.length) {
+    const cuerpo = porEscribir.map((p) => JSON.stringify(p.sobre)).join('\n') + '\n';
+    const { clave, nuevo } = await escribirLote(almacen, claveLote(ahoraMs, sufijoLote), cuerpo);
+    res.lotes++;
+    porEscribir.forEach((p, k) => {
+      if (nuevo) res.guardados++; else res.recuperados++;              // el lote ya estaba (la misma corrida, cortada antes del índice)
+      p.c.ind.obs[p.id] = { ...resumenIndice(p.x), clave, linea: k + 1 };
       p.c.cambio = true;
       if (p.x.parseado.granizo.alguno) res.con_granizo++;
     });
@@ -256,7 +304,7 @@ export async function correr({
   plazoMs = PLAZO_PEDIDO_MS, reintentoMs = REINTENTO_MS, presupuestoS = PRESUPUESTO_DEFECTO_S, reloj = () => Date.now(),
 }) {
   const inicio = reloj();
-  const res = { estado: 'ok', modo, pedidos: 0, reintentos: 0, tramos_fallidos: 0, presupuesto: false, partes_api: 0, guardados: 0, recuperados: 0, repetidos: 0, descartados: 0, con_granizo: 0,
+  const res = { estado: 'ok', modo, pedidos: 0, reintentos: 0, tramos_fallidos: 0, presupuesto: false, partes_api: 0, lotes: 0, guardados: 0, recuperados: 0, repetidos: 0, descartados: 0, con_granizo: 0,
     horas_revisadas: 0, faltantes: 0, indices: 0, partidos: 0, truncados: 0, tramos: 0 };
   if (llave !== 'si') {
     log('metar: llave apagada (METAR_ON no vale «si»): no hago nada');
@@ -367,7 +415,8 @@ export async function correr({
       }
       res.partes_api += t.entradas.length;
       const antes = res.guardados;
-      await ingerir({ almacen, entradas: t.entradas, horas: t.truncado ? [] : horasRevisables(fin - HORAS_TRAMO * HORA, fin, ahoraMs), ahoraMs, res, indices });
+      await ingerir({ almacen, entradas: t.entradas, horas: t.truncado ? [] : horasRevisables(fin - HORAS_TRAMO * HORA, fin, ahoraMs), ahoraMs, res, indices,
+        sufijoLote: 'r' + iso(fin).slice(0, 13).replace(/[-T]/g, '') });   // [r2-metar-lotes] un lote por tramo
       // [317b] cada tramo se guarda APENAS llega: los índices tocados y la marca de avance. Una corrida cortada deja lo hecho.
       res.indices += await guardarIndices(almacen, indices, ahoraMs);
       prog.tramos[iso(fin).slice(0, 13).replace(/[-T]/g, '')] = t.truncado ? 'truncado' : 'hecho';
@@ -384,6 +433,6 @@ export async function correr({
   // [n3-317col P7] el derivado público sólo lo escribe una corrida REAL que leyó la API (el relleno y una API caída no lo tocan:
   // así su `leido` envejece y SATCHI pasa a «sin dato» a los 90 min)
   if (publico && modo === 'real') { const pub = await publicar({ almacen, publico, ahoraMs, log, completo }); res.publico_granizo = pub.granizo.length; res.publico_completo = completo; }
-  log(`metar: ${res.pedidos} pedidos · ${res.partes_api} partes de la API · ${res.guardados} nuevos · ${res.recuperados} recuperados · ${res.repetidos} ya estaban · ${res.descartados} descartados · ${res.con_granizo} con granizo · ${res.horas_revisadas} horas revisadas · ${res.faltantes} faltantes (estación-hora sin parte)${res.partidos ? ' · partido ' + res.partidos : ''}${res.truncados ? ' · TRUNCADO ' + res.truncados : ''}${cortar ? ' · CORTADA: ' + cortar : ''}`);
+  log(`metar: ${res.pedidos} pedidos · ${res.partes_api} partes de la API · ${res.guardados} nuevos en ${res.lotes} lote(s) · ${res.recuperados} recuperados · ${res.repetidos} ya estaban · ${res.descartados} descartados · ${res.con_granizo} con granizo · ${res.horas_revisadas} horas revisadas · ${res.faltantes} faltantes (estación-hora sin parte)${res.partidos ? ' · partido ' + res.partidos : ''}${res.truncados ? ' · TRUNCADO ' + res.truncados : ''}${cortar ? ' · CORTADA: ' + cortar : ''}`);
   return res;
 }

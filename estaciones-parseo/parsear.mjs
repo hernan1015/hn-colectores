@@ -29,22 +29,94 @@ export function instanteDeClave(clave) {
   return t;
 }
 
-/** Las claves de rondas de una fuente entre (ahora − horas, ahora], en orden. */
-export async function clavesDeVentana(almacen, fuente, ahoraMs, horas) {
+// [r2 · 24/12] LAS CLAVES SALEN DE LAS MARCAS DE LAS RONDAS, no de un LIST por fuente (el LIST es clase A en R2).
+// La ronda horaria (estaciones-privadas/ronda.mjs) escribe `_rondas/<AAAA-MM-DDTHH UTC>.json` al empezar ({ empezo }) y
+// al terminar ({ empezo, resumen, claves }); `claves` son las rondas que guardó esa hora, todas con la hora UTC del
+// arranque en el nombre. El parseo lee con GET (clase B) la marca de cada hora UTC de la ventana:
+//   · una hora SIN marca no tuvo ronda (la ronda escribe la marca ANTES de guardar nada): no aporta claves. Pero si
+//     NINGUNA hora de la ventana tiene marca (la cadena parada, o una carpeta de prueba sin _rondas), va el LIST;
+//   · una marca SIN `claves` (de antes de este cambio, o de una ronda que se cortó o que sigue corriendo), ilegible o
+//     rara, o un GET que falla: para esa corrida se vuelve al LIST de respaldo, como antes;
+//   · LAS MINI-RONDAS DE HELADAS (ronda.mjs --helada, cada 10 min, de mayo a septiembre) no escriben marca y anotarlas
+//     costaría un PUT por mini-ronda: si la ventana toca un mes de la temporada, sus redes van siempre por el LIST.
+export const PREF_RONDAS = `${PREF}_rondas/`;
+const HORA_MS = 3600e3;
+/** Las redes y los meses de la mini-ronda de heladas: los mismos de estaciones-privadas/heladas.mjs (un test lo controla). */
+export const FUENTES_HELADAS = Object.freeze(['siga', 'eeaoc', 'mendoza', 'sanluis', 'bcp']);
+export const MESES_HELADAS = Object.freeze([5, 6, 7, 8, 9]);
+
+export const claveMarca = (horaMs) => `${PREF_RONDAS}${new Date(horaMs).toISOString().slice(0, 13)}.json`;
+
+/** Las marcas de las horas UTC de la ventana (ahora − horas, ahora]. → [{ hora, marca }] (marca: objeto | null | 'ilegible'). */
+export async function leerMarcas(almacen, ahoraMs, horas) {
+  const desde = ahoraMs - horas * HORA_MS;
+  const out = [];
+  for (let h = Math.floor(desde / HORA_MS) * HORA_MS; h <= ahoraMs; h += HORA_MS) {
+    const b = await almacen.leer(claveMarca(h));
+    let marca = null;
+    if (b) {
+      try { marca = JSON.parse(b.toString('utf8')); } catch { marca = 'ilegible'; }
+      if (!marca || typeof marca !== 'object' || Array.isArray(marca)) marca = 'ilegible';   // existe pero no es una marca
+    }
+    out.push({ hora: h, marca });
+  }
+  return out;
+}
+
+/** ¿Algún día (argentino) de (desde, ahora] cae en un mes de la temporada de heladas? */
+export function tocaTemporadaHeladas(desde, ahoraMs) {
+  for (let t = desde; t < ahoraMs + 864e5; t += 864e5) {
+    const mes = Number(diaArg(Math.min(t, ahoraMs)).slice(5, 7));
+    if (MESES_HELADAS.includes(mes)) return true;
+  }
+  return false;
+}
+
+/** Las claves de una fuente según las marcas, o null si alguna marca de la ventana no sirve (→ el LIST de respaldo). */
+export function clavesDeMarcas(marcas, fuente, desde, ahoraMs) {
+  const pref = `${PREF}${fuente.id}/`;
+  const ext = fuente.ext || /\.json$/;
+  const vistas = new Map();
+  for (const { hora, marca } of marcas) {
+    if (marca === null) continue;
+    if (!marca || typeof marca !== 'object' || !Array.isArray(marca.claves)) return null;
+    for (const k of marca.claves) {
+      if (typeof k !== 'string') return null;
+      if (!k.startsWith(pref) || !ext.test(k)) continue;
+      const t = instanteDeClave(k);
+      if (t == null) continue;
+      if (Math.floor(t / HORA_MS) * HORA_MS !== hora) return null;   // una clave de otra hora: la marca no es de fiar
+      if (t > desde && t <= ahoraMs) vistas.set(k, t);
+    }
+  }
+  return [...vistas].map(([clave, t]) => ({ clave, t }));
+}
+
+/** Las claves de rondas de una fuente entre (ahora − horas, ahora], en orden. Con `marcas`, sin LIST si alcanzan. */
+export async function clavesDeVentana(almacen, fuente, ahoraMs, horas, marcas = null) {
   const desde = ahoraMs - horas * 3600e3;
   const dias = new Set();
   for (let t = desde; t <= ahoraMs + 3600e3; t += 6 * 3600e3) dias.add(diaArg(t));
   dias.add(diaArg(ahoraMs));
+  const heladas = FUENTES_HELADAS.includes(fuente.id) && tocaTemporadaHeladas(desde, ahoraMs);
+  // ninguna marca en toda la ventana (la cadena estuvo parada, o una carpeta de prueba sin _rondas): el LIST, por las dudas
+  const sinMarcas = !marcas || marcas.every((m) => m.marca === null);
+  if (!sinMarcas && !heladas) {
+    const deMarcas = clavesDeMarcas(marcas, fuente, desde, ahoraMs);
+    if (deMarcas) return { claves: deMarcas.sort((a, b) => a.t - b.t), dias: [...dias], origen: 'marcas', listados: 0 };
+  }
   const ext = fuente.ext || /\.json$/;
   const claves = [];
+  let listados = 0;
   for (const dia of [...dias].sort()) {
+    listados++;
     for (const k of await almacen.listar(`${PREF}${fuente.id}/${dia}/`)) {
       if (!ext.test(k)) continue;
       const t = instanteDeClave(k);
       if (t != null && t > desde && t <= ahoraMs) claves.push({ clave: k, t });
     }
   }
-  return { claves: claves.sort((a, b) => a.t - b.t), dias: [...dias] };
+  return { claves: claves.sort((a, b) => a.t - b.t), dias: [...dias], origen: heladas ? 'listado_heladas' : marcas && sinMarcas ? 'listado_sin_marcas' : 'listado', listados };
 }
 
 /** El log público: sólo números, booleanos y categorías (texto corto en minúscula). Lanza si hay otra cosa. */
@@ -66,11 +138,16 @@ export function soloCantidades(o, camino = 'resumen') {
 export async function correr({ almacen, db, ahora = Date.now(), horas = 8, fuentes = FUENTES }) {
   const resumen = { horas, fuentes: {}, total: { estaciones: 0, lecturas: 0, nuevas: 0, cambiadas: 0, iguales: 0 } };
   let ok = true;
+  // [r2] las marcas de la ventana, una vez por corrida (GET); si R2 falla acá, todas las fuentes van por el LIST
+  let marcas = null;
+  try { marcas = await leerMarcas(almacen, ahora, horas); } catch { marcas = null; }
+  resumen.marcas = marcas ? { horas: marcas.length, con_claves: marcas.filter((m) => Array.isArray(m.marca?.claves)).length } : 'sin_leer';
   for (const f of fuentes) {
     const r = { rondas: 0, rondas_rotas: 0, estaciones: 0, lecturas: 0, imposibles: 0, descartadas: {} };
     resumen.fuentes[f.id] = r;
     try {
-      const { claves, dias } = await clavesDeVentana(almacen, f, ahora, horas);
+      const { claves, dias, origen, listados } = await clavesDeVentana(almacen, f, ahora, horas, marcas);
+      r.origen = origen; r.listados = listados;
       const ctx = f.contexto ? await f.contexto({ almacen, dias }) : {};
       const ests = new Map(); const lects = new Map();
       for (const { clave, t } of claves) {

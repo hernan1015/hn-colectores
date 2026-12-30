@@ -47,6 +47,17 @@ const MUTANTES = [
   ['esquema/0161_estaciones_parseo_unificada_COPIA.sql', "constraint el_temp      check (temp_c is null or (temp_c > -40 and temp_c < 50)),", '', 'la base frena los 50 °C'],
   ['esquema/0161_estaciones_parseo_unificada_COPIA.sql', '       and b.lat between a.lat - radio / 110.0 and a.lat + radio / 110.0\n       and b.lon between a.lon - radio / 60.0 and a.lon + radio / 60.0\n     where public.estaciones_distancia_km(a.lat, a.lon, b.lat, b.lon) < radio', '     where true', 'duplicadas: sólo a < 2 km'],
   ['esquema/0161_estaciones_parseo_unificada_COPIA.sql', '    where x.d <= p_radio_km', '    where true', 'la vista: sólo a ≤ 25 km'],
+  // [r2 · 24/12] las claves desde las marcas _rondas/<hora>.json, con el LIST de respaldo
+  ['parsear.mjs', "!Array.isArray(marca.claves)) return null;", "!Array.isArray(marca.claves)) continue;", 'una marca sin claves manda al LIST'],
+  ['parsear.mjs', "if (typeof k !== 'string') return null;", "if (typeof k !== 'string') continue;", 'una clave que no es texto manda al LIST'],
+  ['parsear.mjs', 'if (Math.floor(t / HORA_MS) * HORA_MS !== hora) return null;', '', 'una clave de otra hora manda al LIST'],
+  ['parsear.mjs', 'if (t > desde && t <= ahoraMs) vistas.set(k, t);', 'vistas.set(k, t);', 'la ventana también con las marcas'],
+  ['parsear.mjs', 'if (!k.startsWith(pref) || !ext.test(k)) continue;', 'if (!ext.test(k)) continue;', 'sólo las claves de la fuente'],
+  ['parsear.mjs', 'const heladas = FUENTES_HELADAS.includes(fuente.id) && tocaTemporadaHeladas(desde, ahoraMs);', 'const heladas = false;', 'las mini-rondas de heladas van por el LIST'],
+  ['parsear.mjs', 'export const MESES_HELADAS = Object.freeze([5, 6, 7, 8, 9]);', 'export const MESES_HELADAS = Object.freeze([6, 7, 8]);', 'la temporada de heladas: mayo a septiembre'],
+  ['parsear.mjs', 'const sinMarcas = !marcas || marcas.every((m) => m.marca === null);', 'const sinMarcas = !marcas;', 'sin ninguna marca, el LIST'],
+  ['parsear.mjs', "if (!marca || typeof marca !== 'object' || Array.isArray(marca)) marca = 'ilegible';", '', 'una marca que no es objeto es ilegible'],
+  ['parsear.mjs', 'try { marcas = await leerMarcas(almacen, ahora, horas); } catch { marcas = null; }', 'marcas = await leerMarcas(almacen, ahora, horas);', 'si fallan las marcas, el LIST'],
 ];
 
 const tmp = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'mutantes-parseo-'));

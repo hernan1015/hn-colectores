@@ -11,6 +11,8 @@ const ARGENTINA = ['005_003', '005_004', '005_005', '006_003', '006_004', '006_0
 
 const nuevo = () => ALM.almacenCarpeta(carpetaTemporal());
 const leerJ = async (alm, k) => JSON.parse((await alm.leer(k)).toString('utf8'));
+// [r2 · 2b] lo que era el sobre del tiempo ahora es su entrada en el índice del día
+const entrada = async (alm, t) => (await leerJ(alm, C.claveIndiceDia(t))).tiempos[t];
 const correr = (o) => C.correr({ llave: 'si', ahoraMs: AHORA, esperar: sinEspera, log: callado, ...o });
 
 // ---------- nombres, URLs y claves ----------
@@ -74,38 +76,45 @@ test('recorte en la corrida: se piden sólo las 9 teselas de la caja, al zoom 3'
 });
 
 // ---------- el sobre y el índice ----------
-test('sobre: producto, tiempo, caja, zoom, teselas (con bytes y sha256), faltantes y fuente con cita; índice del día', async () => {
+test('[r2 · 2b] índice del día: cabecera (producto, caja, zoom, fuente con cita) y, por tiempo, lo que era el sobre (teselas con bytes y sha256, faltantes); sin sobre.json', async () => {
   const alm = nuevo();
   const sl = sliderFalso({ tiempos: [T] });
   const r = await correr({ almacen: alm, fetchFn: sl.fetchFn });
   assert.equal(r.completos, 1);
-  const s = await leerJ(alm, C.claveSobre(T));
-  assert.equal(s.producto, 'gremlin');
-  assert.equal(s.titulo, 'GREMLIN (CIRA)');
-  assert.equal(s.satelite, 'goes-19');
-  assert.equal(s.sector, 'full_disk');
+  const ind = await leerJ(alm, C.claveIndiceDia(T));
+  const s = ind.tiempos[T];
+  assert.equal(ind.v, 2);
+  assert.equal(ind.producto, 'gremlin');
+  assert.equal(ind.titulo, 'GREMLIN (CIRA)');
+  assert.equal(ind.satelite, 'goes-19');
+  assert.equal(ind.sector, 'full_disk');
   assert.equal(s.tiempo, '2026-11-17T00:30:00Z');
   assert.equal(s.tiempo_slider, T);
-  assert.deepEqual(s.caja, { lat_min: -56.5, lat_max: -20, lon_min: -76.5, lon_max: -52 });
-  assert.equal(s.zoom, 3);
-  assert.equal(s.resolucion, '2 km');
+  assert.equal(s.generado, new Date(AHORA).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+  assert.deepEqual(ind.caja, { lat_min: -56.5, lat_max: -20, lon_min: -76.5, lon_max: -52 });
+  assert.equal(ind.zoom, 3);
+  assert.equal(ind.resolucion, '2 km');
   assert.equal(s.estado, 'completo');
+  assert.equal(s.n, 9);
+  assert.equal(s.intentos, 1);
+  assert.equal(s.nota, 'Tiempo completo.');
   assert.deepEqual(s.faltantes, []);
+  assert.deepEqual(s.faltantes_detalle, []);
+  assert.equal(s.sobre, undefined, 'la v2 no apunta a ningún sobre');
+  assert.equal(await alm.leer(C.claveSobre(T)), null, 'no se escribe sobre.json');
   assert.deepEqual(s.teselas.map(C.nombreTesela), ARGENTINA);
   for (const x of s.teselas) {
     const b = await alm.leer(x.clave);
     assert.ok(b, `existe ${x.clave}`);
     assert.equal(x.bytes, b.length);
-    assert.match(x.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(x.sha256, (await import('node:crypto')).createHash('sha256').update(b).digest('hex'));
   }
-  assert.match(s.fuente.cita, /GOES-19 · NOAA · imágenes CIRA\/RAMMB SLIDER/);
-  assert.match(s.fuente.cita, /GREMLIN \(CIRA\)/);
-  assert.match(s.fuente.aclaracion, /no es radar/);
-  assert.match(s.fuente.url_teselas, /goes-19---full_disk\/gremlin\/AAAAMMDDhhmmss\/03\/FFF_CCC\.png$/);
-  const ind = await leerJ(alm, C.claveIndiceDia(T));
-  assert.equal(ind.producto, 'gremlin');
+  assert.match(ind.fuente.cita, /GOES-19 · NOAA · imágenes CIRA\/RAMMB SLIDER/);
+  assert.match(ind.fuente.cita, /GREMLIN \(CIRA\)/);
+  assert.match(ind.fuente.aclaracion, /no es radar/);
+  assert.match(ind.fuente.url_teselas, /goes-19---full_disk\/gremlin\/AAAAMMDDhhmmss\/03\/FFF_CCC\.png$/);
   assert.deepEqual(ind.teselas_esperadas, ARGENTINA);
-  assert.deepEqual(ind.tiempos[T], { estado: 'completo', n: 9, faltantes: [], intentos: 1, sobre: C.claveSobre(T) });
+  assert.equal((await alm.listar('gremlin/')).filter((k) => k.endsWith('sobre.json')).length, 0);
 });
 
 // ---------- idempotencia ----------
@@ -136,22 +145,25 @@ test('una tesela que falla queda como faltante, no se guarda nada en su clave y 
   const sl1 = sliderFalso({ tiempos: [T], tesela: (t, f, c) => (f === 6 && c === 4 ? { status: 404 } : null) });
   const r1 = await correr({ almacen: alm, fetchFn: sl1.fetchFn });
   assert.equal(r1.incompletos, 1);
-  let s = await leerJ(alm, C.claveSobre(T));
+  let s = await entrada(alm, T);
   assert.equal(s.estado, 'incompleto');
-  assert.deepEqual(s.faltantes, [{ fila: 6, col: 4, motivo: 'HTTP 404' }]);
+  assert.deepEqual(s.faltantes_detalle, [{ fila: 6, col: 4, motivo: 'HTTP 404' }]);
   assert.equal(s.teselas.length, 8);
   assert.equal(await alm.leer(C.claveTesela(T, { fila: 6, col: 4 })), null, 'sin basura en la clave');
   assert.deepEqual((await leerJ(alm, C.claveIndiceDia(T))).tiempos[T].faltantes, ['006_004']);
 
   const sl2 = sliderFalso({ tiempos: [T] });
-  let lecturasPng = 0;
-  const espia = { ...alm, leer: async (k) => { if (k.endsWith('.png')) lecturasPng++; return alm.leer(k); } };
+  const lecturasPng = [];
+  let listados = 0;
+  const espia = { ...alm, leer: async (k) => { if (k.endsWith('.png')) lecturasPng.push(k); return alm.leer(k); }, listar: async (p) => { listados++; return alm.listar(p); } };
   const r2 = await correr({ almacen: espia, fetchFn: sl2.fetchFn, ahoraMs: AHORA + 600000 });
   assert.equal(r2.completos, 1);
-  assert.equal(lecturasPng, 0, 'las 8 del sobre se toman del sobre: no se releen de R2');
+  // [r2 · 2a] las 8 anotadas en el índice no se releen; la faltante se busca con un GET (404) y no con un LIST
+  assert.deepEqual(lecturasPng, [C.claveTesela(T, { fila: 6, col: 4 })], 'sólo un GET: el de la faltante');
+  assert.equal(listados, 0, 'sin LIST');
   assert.equal(r2.recuperadas, 0);
   assert.deepEqual(sl2.teselasPedidas().map((p) => p.url.slice(-11)), ['006_004.png'], 'no vuelve a bajar las 8 que ya estaban');
-  s = await leerJ(alm, C.claveSobre(T));
+  s = await entrada(alm, T);
   assert.equal(s.estado, 'completo');
   assert.equal(s.intentos, 2);
   assert.deepEqual(s.teselas.map(C.nombreTesela), ARGENTINA);
@@ -170,8 +182,8 @@ test('sin basura: un 200 que no es PNG, un PNG cortado, uno de otro tamaño o un
   };
   const sl = sliderFalso({ tiempos: [T], tesela: (t, f, c) => malas[C.nombreTesela({ fila: f, col: c })] ?? real });
   await correr({ almacen: alm, fetchFn: sl.fetchFn });
-  const s = await leerJ(alm, C.claveSobre(T));
-  assert.deepEqual(s.faltantes.map((x) => `${C.nombreTesela(x)} ${x.motivo}`), [
+  const s = await entrada(alm, T);
+  assert.deepEqual(s.faltantes_detalle.map((x) => `${C.nombreTesela(x)} ${x.motivo}`), [
     '005_003 no es PNG', '005_004 PNG cortado (sin IEND)', '005_005 PNG de 256×256', '006_003 tamaño distinto del anunciado',
   ]);
   for (const n of Object.keys(malas)) {
@@ -192,7 +204,7 @@ test(`un tiempo incompleto se deja de reintentar a los ${4} intentos (y uno que 
     await correr({ almacen: alm, fetchFn: sl.fetchFn, ahoraMs: AHORA + i * 600000 });
     assert.equal(sl.teselasPedidas().length, i === 0 ? 9 : 1);
   }
-  assert.equal((await leerJ(alm, C.claveSobre(T))).intentos, C.MAX_INTENTOS);
+  assert.equal((await entrada(alm, T)).intentos, C.MAX_INTENTOS);
   const sl = sliderFalso({ tiempos: [T], tesela: siempre404 });
   const r = await correr({ almacen: alm, fetchFn: sl.fetchFn, ahoraMs: AHORA + 9 * 600000 });
   assert.equal(r.pendientes, 0);
@@ -214,9 +226,8 @@ test('tope: nunca más pedidos que el tope, y un tiempo entra entero o queda par
   assert.ok(sl.pedidos.length <= 30, `pidió ${sl.pedidos.length}`);
   assert.equal(r.pedidos, 28, '1 + 3 tiempos × 9');
   assert.equal(r.guardados, 3);
-  const sobres = (await alm.listar('gremlin/')).filter((k) => k.endsWith('sobre.json'));
-  assert.equal(sobres.length, 3);
-  assert.ok(sobres[0].includes(tiemposHasta(ULT, 20)[0]), 'empieza por el más viejo (el primero que SLIDER borra)');
+  const hechos = Object.keys((await leerJ(alm, C.claveIndiceDia(tiemposHasta(ULT, 20)[0]))).tiempos).sort();
+  assert.deepEqual(hechos, tiemposHasta(ULT, 20).slice(0, 3), 'empieza por el más viejo (el primero que SLIDER borra)');
   // el tope se acota: ni menos de 10 (un tiempo entero) ni más de 300
   assert.equal(C.acotarTope('5'), 10);
   assert.equal(C.acotarTope('5000'), 300);
@@ -240,7 +251,7 @@ test('un 429 de SLIDER corta la corrida en el acto; lo no pedido queda faltante 
   assert.equal(r.estado, 'cortada');
   assert.equal(sl.teselasPedidas().length, 3, '005_003, 005_004 y la del 429');
   assert.equal(r.guardados, 1);
-  const s = await leerJ(alm, C.claveSobre(tiemposHasta(ULT, 3)[0]));
+  const s = await entrada(alm, tiemposHasta(ULT, 3)[0]);
   assert.equal(s.faltantes.length, 7);
   assert.match((await alm.leer(C.CLAVE_ALERTAS)).toString(), /SLIDER respondió 429/);
 });
@@ -251,7 +262,7 @@ test('tres fallas de red seguidas cortan la corrida', async () => {
   const r = await correr({ almacen: alm, fetchFn: sl.fetchFn });
   assert.equal(r.estado, 'cortada');
   assert.equal(sl.teselasPedidas().length, C.FALLAS_SEGUIDAS_CORTE);
-  assert.equal((await leerJ(alm, C.claveSobre(T))).faltantes.length, 9);
+  assert.equal((await entrada(alm, T)).faltantes.length, 9);
 });
 
 test('SLIDER caído (latest_times 503 o sin red): no se guarda ningún tiempo, sólo la alerta', async () => {
@@ -317,9 +328,9 @@ test('[311b] PNG de verdad: un IDAT corrupto con el mismo largo e IEND, o un CRC
   const sl = sliderFalso({ tiempos: [T], tesela: (t, f, c) => (f === 6 && c === 4 ? corrupto : f === 6 && c === 5 ? crcMal(real) : real) });
   const r = await correr({ almacen: alm, fetchFn: sl.fetchFn });
   assert.equal(r.incompletos, 1);
-  const s = await leerJ(alm, C.claveSobre(T));
+  const s = await entrada(alm, T);
   assert.equal(s.estado, 'incompleto', 'nunca «completo» con una tesela rota');
-  assert.deepEqual(s.faltantes.map((x) => `${C.nombreTesela(x)} ${x.motivo}`), ['006_004 PNG con el IDAT corrupto', '006_005 PNG con el CRC de IDAT mal']);
+  assert.deepEqual(s.faltantes_detalle.map((x) => `${C.nombreTesela(x)} ${x.motivo}`), ['006_004 PNG con el IDAT corrupto', '006_005 PNG con el CRC de IDAT mal']);
   assert.equal(await alm.leer(C.claveTesela(T, { fila: 6, col: 4 })), null);
   assert.equal(await alm.leer(C.claveTesela(T, { fila: 6, col: 5 })), null);
 });
@@ -333,7 +344,7 @@ test('[r78] un 500/503 pasajero de R2 se reintenta: la corrida termina bien (ant
   const r = await correr({ almacen: pasajero, fetchFn: sliderFalso({ tiempos: [T] }).fetchFn, log: (x) => lineas.push(x) });
   assert.equal(r.completos, 1);
   assert.equal((await alm.listar('gremlin/')).filter((k) => k.endsWith('.png')).length, ARGENTINA.length);
-  assert.equal((await leerJ(alm, C.claveSobre(T))).estado, 'completo');
+  assert.equal((await entrada(alm, T)).estado, 'completo');
   assert.ok(lineas.includes('gremlin: reintento:almacen http 500 (2/4)'));
 });
 
@@ -351,13 +362,13 @@ test('[311b] una corrida que se corta a mitad (R2 falla después de 4 teselas): 
   const fragil = { ...alm, escribir: async (k, ...a) => { if (k.endsWith('.png') && ++pngs > 4) throw new Error('R2 escribir: HTTP 500'); return alm.escribir(k, ...a); } };
   const sl1 = sliderFalso({ tiempos: [T] });
   await assert.rejects(correr({ almacen: fragil, fetchFn: sl1.fetchFn }), /R2 escribir/);
-  assert.equal(await alm.leer(C.claveSobre(T)), null, 'no llegó a escribir el sobre');
+  assert.equal(await alm.leer(C.claveIndiceDia(T)), null, 'no llegó a escribir el índice');
   assert.equal((await alm.listar('gremlin/')).filter((k) => k.endsWith('.png')).length, 4);
   const sl2 = sliderFalso({ tiempos: [T] });
   const r = await correr({ almacen: alm, fetchFn: sl2.fetchFn, ahoraMs: AHORA + 600000 });
   assert.equal(r.recuperadas, 4);
   assert.deepEqual(sl2.teselasPedidas().map((p) => p.url.slice(-11)), ['006_004.png', '006_005.png', '007_003.png', '007_004.png', '007_005.png']);
-  const s = await leerJ(alm, C.claveSobre(T));
+  const s = await entrada(alm, T);
   assert.equal(s.estado, 'completo');
   assert.deepEqual(s.teselas.map(C.nombreTesela), ARGENTINA);
   for (const x of s.teselas) assert.match(x.sha256, /^[0-9a-f]{64}$/);
@@ -373,6 +384,117 @@ test('[311b] una tesela rota que quedó en R2 sin sobre no se adopta: se vuelve 
   assert.equal(sl.teselasPedidas().length, 8);
   assert.ok(sl.teselasPedidas().some((p) => p.url.endsWith('005_003.png')));
   assert.equal(S.motivoTeselaMala(await alm.leer(C.claveTesela(T, { fila: 5, col: 3 }))), null, 'quedó la buena');
+});
+
+// ---------- r2 (24/12): menos operaciones clase A, la misma frecuencia y el mismo contenido ----------
+/** Un almacén que cuenta operaciones: clase A = escribir + listar; clase B = leer. */
+const contador = (alm) => {
+  const n = { escribir: 0, listar: 0, leer: 0, claves: [] };
+  return {
+    n,
+    alm: {
+      ...alm,
+      escribir: async (k, ...a) => { n.escribir++; n.claves.push(k); return alm.escribir(k, ...a); },
+      listar: async (p) => { n.listar++; return alm.listar(p); },
+      leer: async (k) => { n.leer++; return alm.leer(k); },
+    },
+  };
+};
+
+test('[r2] clase A por corrida: un tiempo nuevo = 9 PUT de teselas + 1 PUT del índice, sin LIST ni sobre (antes 12)', async () => {
+  const base = nuevo();
+  const { n, alm } = contador(base);
+  const sl = sliderFalso({ tiempos: [T] });
+  const r = await correr({ almacen: alm, fetchFn: sl.fetchFn });
+  assert.equal(r.completos, 1);
+  assert.equal(n.listar, 0, 'sin LIST');
+  assert.equal(n.escribir, 10, '9 teselas + el índice');
+  assert.equal(n.claves.filter((k) => k.endsWith('.png')).length, 9);
+  assert.deepEqual(n.claves.filter((k) => !k.endsWith('.png')), [C.claveIndiceDia(T)]);
+  assert.equal(n.leer, 1 + 9, 'clase B: el índice del día y un GET (404) por cada una de las 9 claves');
+  // el mismo contenido: las 9 teselas, tal cual vinieron
+  assert.equal((await base.listar('gremlin/')).filter((k) => k.endsWith('.png')).length, 9);
+  // tres tiempos del mismo día: 3 × (9 + 1) escrituras, ningún LIST
+  const c3 = contador(nuevo());
+  await correr({ almacen: c3.alm, fetchFn: sliderFalso({ tiempos: tiemposHasta(ULT, 3) }).fetchFn });
+  assert.equal(c3.n.escribir, 30);
+  assert.equal(c3.n.listar, 0);
+  // control negativo: el contador sí ve un LIST y un PUT de más
+  await c3.alm.listar('gremlin/'); await c3.alm.escribir('gremlin/x.json', '{}');
+  assert.equal(c3.n.listar, 1);
+  assert.equal(c3.n.escribir, 31);
+});
+
+/** Un tiempo como lo dejaba la v1: las teselas, su sobre.json y la entrada del índice con «sobre». */
+async function tiempoV1(alm, t, { sin = [], intentos = 1, conSobre = true } = {}) {
+  const esperadas = S.teselasCaja();
+  const crypto = await import('node:crypto');
+  const teselas = [];
+  for (const tes of esperadas) {
+    if (sin.includes(C.nombreTesela(tes))) continue;
+    const b = pngFalso(678, 678, `${t}-${tes.fila}-${tes.col}`);
+    const clave = C.claveTesela(t, tes);
+    await alm.escribir(clave, b);
+    teselas.push({ fila: tes.fila, col: tes.col, clave, bytes: b.length, sha256: crypto.createHash('sha256').update(b).digest('hex') });
+  }
+  const faltantes = esperadas.filter((x) => sin.includes(C.nombreTesela(x))).map((x) => ({ fila: x.fila, col: x.col, motivo: 'HTTP 404' }));
+  const estado = faltantes.length ? 'incompleto' : 'completo';
+  if (conSobre) await alm.escribir(C.claveSobre(t), JSON.stringify({ v: 1, producto: 'gremlin', tiempo_slider: t, estado, intentos, teselas, faltantes }));
+  const ki = C.claveIndiceDia(t);
+  const ind = (await alm.leer(ki)) ? await leerJ(alm, ki) : { v: 1, producto: 'gremlin', tiempos: {} };
+  ind.tiempos[t] = { estado, n: teselas.length, faltantes: faltantes.map(C.nombreTesela), intentos, sobre: C.claveSobre(t) };
+  await alm.escribir(ki, JSON.stringify(ind));
+  return ind.tiempos[t];
+}
+
+test('[r2 · 2b] compatibilidad: un tiempo incompleto de la v1 se lee de su sobre.json; se pide sólo la faltante y queda en la forma nueva', async () => {
+  const base = nuevo();
+  await tiempoV1(base, T, { sin: ['006_004'], intentos: 1 });
+  const sobreViejo = (await base.leer(C.claveSobre(T))).toString();
+  const { n, alm } = contador(base);
+  const lecturasPng = [];
+  const espia = { ...alm, leer: async (k) => { if (k.endsWith('.png')) lecturasPng.push(k); return alm.leer(k); } };
+  const sl = sliderFalso({ tiempos: [T] });
+  const r = await correr({ almacen: espia, fetchFn: sl.fetchFn, ahoraMs: AHORA + 600000 });
+  assert.equal(r.completos, 1);
+  assert.equal(r.recuperadas, 0, 'las 8 salen del sobre viejo, no se adoptan de nuevo');
+  assert.deepEqual(sl.teselasPedidas().map((p) => p.url.slice(-11)), ['006_004.png']);
+  assert.deepEqual(lecturasPng, [C.claveTesela(T, { fila: 6, col: 4 })], 'las 8 del sobre no se releen');
+  const e = await entrada(base, T);
+  assert.equal(e.estado, 'completo');
+  assert.equal(e.intentos, 2, 'sigue la cuenta del sobre viejo');
+  assert.deepEqual(e.teselas.map(C.nombreTesela), ARGENTINA);
+  assert.equal(e.sobre, undefined);
+  assert.equal((await base.leer(C.claveSobre(T))).toString(), sobreViejo, 'el sobre viejo no se toca (lo borra la retención con su día)');
+  assert.equal(n.listar, 0);
+  assert.equal(n.escribir, 2, 'la tesela que faltaba y el índice');
+});
+
+test('[r2 · 2b] compatibilidad: en un índice v1, un tiempo completo no se vuelve a pedir y su entrada queda intacta al sumar uno nuevo', async () => {
+  const alm = nuevo();
+  const T0 = '20261117002000';
+  const viejo = await tiempoV1(alm, T0);
+  const sl = sliderFalso({ tiempos: [T0, T] });
+  const r = await correr({ almacen: alm, fetchFn: sl.fetchFn });
+  assert.equal(r.pendientes, 1);
+  assert.ok(sl.teselasPedidas().every((p) => p.url.includes(`/${T}/`)), 'nada del tiempo viejo');
+  const ind = await leerJ(alm, C.claveIndiceDia(T));
+  assert.deepEqual(ind.tiempos[T0], viejo, 'la entrada v1 sigue igual');
+  assert.ok(Array.isArray(ind.tiempos[T].teselas), 'la nueva, en la forma v2');
+  assert.equal(ind.v, 2);
+});
+
+test('[r2 · 2b] compatibilidad: una entrada v1 sin sobre legible conserva los intentos y adopta las teselas por GET, validadas', async () => {
+  const alm = nuevo();
+  await tiempoV1(alm, T, { sin: ['007_005'], intentos: 3, conSobre: false });
+  await alm.escribir(C.claveTesela(T, { fila: 5, col: 3 }), idatCorrupto(leerDato('tesela_20261117003000_005_005.png')));
+  const sl = sliderFalso({ tiempos: [T] });
+  const r = await correr({ almacen: alm, fetchFn: sl.fetchFn, ahoraMs: AHORA + 600000 });
+  assert.equal(r.recuperadas, 7, 'las 7 buenas; la rota no');
+  assert.deepEqual(sl.teselasPedidas().map((p) => p.url.slice(-11)).sort(), ['005_003.png', '007_005.png']);
+  const e = await entrada(alm, T);
+  assert.equal(e.intentos, 4);
+  assert.equal(e.estado, 'completo');
 });
 
 // ---------- 311b, 3.ª vuelta (n3-311b-v2): el PNG según la especificación, para paleta (tipo 3) ----------
@@ -426,10 +548,10 @@ test('[311b v3] en la corrida: una PLTE vacía (la de Codex) queda faltante, no 
   const sl = sliderFalso({ tiempos: [T], tesela: () => mala });
   const r = await correr({ almacen: alm, fetchFn: sl.fetchFn });
   assert.equal(r.teselas, 0);
-  const s = await leerJ(alm, C.claveSobre(T));
+  const s = await entrada(alm, T);
   assert.equal(s.estado, 'incompleto');
   assert.equal(s.faltantes.length, 9);
-  assert.ok(s.faltantes.every((x) => x.motivo === 'PNG con una PLTE de largo inválido'));
+  assert.ok(s.faltantes_detalle.every((x) => x.motivo === 'PNG con una PLTE de largo inválido'));
   const alm2 = nuevo();
   await alm2.escribir(C.claveTesela(T, { fila: 5, col: 3 }), mala);
   const sl2 = sliderFalso({ tiempos: [T] });

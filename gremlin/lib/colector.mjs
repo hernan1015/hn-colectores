@@ -34,6 +34,7 @@ const p3 = (n) => String(n).padStart(3, '0');
 export const nombreTesela = ({ fila, col }) => `${p3(fila)}_${p3(col)}`;
 const dirTiempo = (t) => { const { a, m, d } = partesTiempo(t); return `${RAIZ}/${a}/${m}/${d}/${t}`; };
 export const claveTesela = (t, tes) => `${dirTiempo(t)}/${String(ZOOM).padStart(2, '0')}/${nombreTesela(tes)}.png`;
+// [r2 · 2b] la clave del sobre de la v1: ya no se escribe; sólo se lee para los tiempos viejos (ver previoDe)
 export const claveSobre = (t) => `${dirTiempo(t)}/sobre.json`;
 export const claveIndiceDia = (t) => { const { a, m, d } = partesTiempo(t); return `${RAIZ}/${a}/${m}/${d}/indice.json`; };
 export const CLAVE_ALERTAS = `${RAIZ}/alertas.txt`;
@@ -44,8 +45,13 @@ export const acotarTope = (x) => {
   return Math.min(TOPE_MAX, Math.max(TOPE_MIN, n));
 };
 
+// [r2 · 2b] Versión del índice del día. La 2 trae, en cada entrada nueva, lo que antes iba en el sobre.json del tiempo
+// (teselas con bytes y sha256, faltantes con su motivo, tiempo, generado y nota). Un índice puede mezclar entradas
+// de la v1 (con «sobre»: la clave de su sobre.json) y de la v2 (con «teselas»), y las dos formas se leen.
+export const VERSION_INDICE = 2;
+
 const cabecera = () => ({
-  v: 1, producto: PRODUCTO, titulo: FUENTE.producto, satelite: SATELITE, sector: SECTOR,
+  v: VERSION_INDICE, producto: PRODUCTO, titulo: FUENTE.producto, satelite: SATELITE, sector: SECTOR,
   zoom: ZOOM, resolucion: RESOLUCION, tesela_px: TESELA_PX, caja: { ...CAJA },
   teselas_esperadas: teselasCaja().map(nombreTesela),
   fuente: { ...FUENTE, url_tiempos: urlTiempos(), url_teselas: `${BASE}/data/imagery/AAAA/MM/DD/${SATELITE}---${SECTOR}/${PRODUCTO}/AAAAMMDDhhmmss/${String(ZOOM).padStart(2, '0')}/FFF_CCC.png` },
@@ -56,6 +62,18 @@ const leerJSON = async (almacen, clave) => {
   if (!b) return null;
   try { return JSON.parse(b.toString('utf8')); } catch { return null; }
 };
+
+/** Lo que ya se sabe de un tiempo: su entrada del índice (v2) o, si la entrada es de la v1, su sobre.json (sigue en R2). */
+export async function previoDe(almacen, entrada, t) {
+  if (!entrada) return null;
+  if (Array.isArray(entrada.teselas)) return entrada;
+  if (entrada.sobre) {
+    const sobre = await leerJSON(almacen, claveSobre(t));
+    if (sobre) return sobre;
+  }
+  // una entrada v1 sin sobre legible: se conserva la cuenta de intentos; las teselas se adoptan por GET y se validan
+  return { intentos: entrada.intentos || 0, teselas: [] };
+}
 
 async function alertar(almacen, texto, ahoraMs) {
   const previo = (await almacen.leer(CLAVE_ALERTAS))?.toString('utf8') || '';
@@ -140,14 +158,16 @@ export async function correr({
   let fallasSeguidas = 0, cortar = null;
   for (const t of cola) {
     if (cortar) break;
-    const previo = await leerJSON(almacen, claveSobre(t));
+    const previo = await previoDe(almacen, indices.get(claveIndiceDia(t))?.tiempos?.[t], t);
     const guardadas = new Map((previo?.teselas || []).map((x) => [nombreTesela(x), x]));
-    // [311b · P1 de Codex] una corrida que se cortó a mitad (R2 o GitHub) deja teselas guardadas sin sobre: se listan,
-    // se leen, se validan y se adoptan con su sha256, para no volver a bajarlas. Una que no valida se vuelve a pedir.
-    const enR2 = new Set(await almacen.listar(`${dirTiempo(t)}/`));
+    // [311b · P1 de Codex] una corrida que se cortó a mitad (R2 o GitHub) deja teselas guardadas sin anotar en el
+    // índice: se leen, se validan y se adoptan con su sha256, para no volver a bajarlas. Una que no valida se vuelve a pedir.
+    // [r2 · 2a] Antes se LISTABA la carpeta del tiempo (1 clase A por tiempo). Ahora se pide con GET (clase B) cada
+    // clave esperada que no esté anotada; un 404 da null y la tesela se pide a SLIDER. Las claves son fijas (las 9 de
+    // la caja) y el LIST sólo servía para saber cuáles leer: el GET encuentra exactamente lo mismo.
     for (const tes of esperadas) {
       const clave = claveTesela(t, tes);
-      if (guardadas.has(nombreTesela(tes)) || !enR2.has(clave)) continue;
+      if (guardadas.has(nombreTesela(tes))) continue;
       const b = await almacen.leer(clave);
       if (!b || motivoTeselaMala(b)) continue;
       guardadas.set(nombreTesela(tes), { fila: tes.fila, col: tes.col, clave, bytes: b.length, sha256: crypto.createHash('sha256').update(b).digest('hex') });
@@ -175,16 +195,22 @@ export async function correr({
     const teselas = esperadas.filter((x) => guardadas.has(nombreTesela(x))).map((x) => guardadas.get(nombreTesela(x)));
     const estado = faltantes.length === 0 && teselas.length === esperadas.length ? 'completo' : 'incompleto';
     const intentos = (previo?.intentos || 0) + 1;
-    const sobre = {
-      ...cabecera(), tiempo: isoTiempo(tiempoMs(t)), tiempo_slider: t, estado, intentos,
-      teselas, faltantes, generado: isoTiempo(ahoraMs),
-      nota: estado === 'completo' ? 'Tiempo completo.'
-        : `Faltan ${faltantes.length} teselas: en esas zonas no se sabe nada (no es «sin ecos»). Se reintenta en otra corrida mientras SLIDER lo tenga, hasta ${MAX_INTENTOS} intentos.`,
-    };
-    await almacen.escribir(claveSobre(t), JSON.stringify(sobre, null, 1));
+    // [r2 · 2b] El sobre ya no es un objeto aparte (era 1 PUT clase A por tiempo): lo que llevaba va en la entrada del
+    // tiempo dentro del índice del día, que se escribía igual. La cabecera (producto, caja, zoom, fuente con la cita)
+    // es la del índice. Los sobre.json viejos quedan en R2 hasta que la retención borre su día.
     const ki = claveIndiceDia(t);
     const ind = indices.get(ki) || { ...cabecera(), tiempos: {} };
-    ind.tiempos = { ...(ind.tiempos || {}), [t]: { estado, n: teselas.length, faltantes: faltantes.map(nombreTesela), intentos, sobre: claveSobre(t) } };
+    ind.tiempos = {
+      ...(ind.tiempos || {}),
+      [t]: {
+        estado, n: teselas.length, faltantes: faltantes.map(nombreTesela), intentos,
+        tiempo: isoTiempo(tiempoMs(t)), tiempo_slider: t, generado: isoTiempo(ahoraMs),
+        teselas, faltantes_detalle: faltantes,
+        nota: estado === 'completo' ? 'Tiempo completo.'
+          : `Faltan ${faltantes.length} teselas: en esas zonas no se sabe nada (no es «sin ecos»). Se reintenta en otra corrida mientras SLIDER lo tenga, hasta ${MAX_INTENTOS} intentos.`,
+      },
+    };
+    ind.v = VERSION_INDICE;
     ind.actualizado = isoTiempo(ahoraMs);
     await almacen.escribir(ki, JSON.stringify(ind, null, 1));
     indices.set(ki, ind);

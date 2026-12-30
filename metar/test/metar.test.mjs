@@ -184,25 +184,48 @@ test('el pedido: UNO con las 93 estaciones juntas, JSON, 3 h; el relleno con la 
 });
 
 // ───────────────────────── el colector ─────────────────────────
-test('guarda cada parte una vez, con su clave por estación y hora del PARTE; el índice del día lo lista', async () => {
-  const alm = almacenCarpeta(carpeta());
+test('[r2-metar-lotes] los partes nuevos de una corrida van en UN lote (un PUT); el índice del día apunta con clave + línea', async () => {
+  const alm = contado(almacenCarpeta(carpeta()));
   const r = await correr({ almacen: alm, fetchFn: api(() => ({ cuerpo: ACTUAL })) });
   assert.equal(r.estado, 'ok');
   assert.equal(r.partes_api, 94);
-  assert.equal(r.guardados, 94); assert.equal(r.descartados, 0);
+  assert.equal(r.guardados, 94); assert.equal(r.descartados, 0); assert.equal(r.lotes, 1);
+  // EL AHORRO: 94 partes nuevos = 1 PUT del lote + 1 del índice del día (antes: 94 + 1)
+  assert.deepEqual(alm.c.claves, ['metar/2026/11/17/lotes/025759.jsonl', 'metar/2026/11/17/indice.json']);
   const ind = await leerJ(alm, 'metar/2026/11/17/indice.json');
   assert.equal(Object.keys(ind.obs).length, 94);
-  const saar = Object.values(ind.obs).find((o) => o.estacion === 'SAAR' && o.hora === '2026-11-17T02:51:00Z');
-  assert.match(saar.clave, /^metar\/2026\/11\/17\/SAAR\/0251-SPECI-[0-9a-f]{8}\.json$/);
-  const sobre = await leerJ(alm, saar.clave);
+  const lineas = (await alm.leer('metar/2026/11/17/lotes/025759.jsonl')).toString('utf8').split('\n');
+  assert.equal(lineas.length, 95); assert.equal(lineas[94], '', 'una línea por parte, con el salto final');
+  const [id, saar] = Object.entries(ind.obs).find(([, o]) => o.estacion === 'SAAR' && o.hora === '2026-11-17T02:51:00Z');
+  assert.equal(saar.clave, 'metar/2026/11/17/lotes/025759.jsonl');
+  assert.ok(Number.isInteger(saar.linea) && saar.linea >= 1 && saar.linea <= 94);
+  assert.equal(JSON.parse(lineas[saar.linea - 1]).id, id, 'la línea del índice es la del parte (1 = la primera)');
+  // los lectores del índice (vigia-estaciones, la validación, el público) usan estacion, hora, nil, granizo y crudo: siguen
+  // iguales; sólo cambian clave (ahora la del lote) y se suma linea
+  assert.deepEqual(Object.keys(saar).sort(), ['clave', 'cor', 'estacion', 'granizo', 'hora', 'linea', 'tipo', 'tormenta', 'tormenta_cerca']);
+  const sobre = await C.leerParte(alm, id, saar);
   assert.equal(sobre.crudo, 'SPECI SAAR 170251Z 20020KT 9000 -TSRA BKN013 FEW045CB 18/17 Q1004');
   assert.equal(sobre.fuente, 'METAR · aviationweather.gov (NOAA)');
   assert.equal(sobre.api.icaoId, 'SAAR', 'el crudo de la API va entero');
   assert.equal(sobre.parseado.granizo.tormenta, true);
-  // control negativo: el parte de las 23:xx del 16 va al índice del 16, no al de la corrida
+  // todos los partes del índice se leen de vuelta, cada uno el suyo (con caché: el lote se lee una sola vez)
+  const cache = new Map(); const leidasAntes = alm.c.leer;
+  for (const [k, o] of Object.entries(ind.obs)) assert.equal((await C.leerParte(alm, k, o, cache))?.id, k);
+  assert.equal(alm.c.leer - leidasAntes, 1);
+  // control negativo: con la línea corrida en uno, leerParte no devuelve OTRO parte, devuelve null
+  assert.equal(await C.leerParte(alm, id, { ...saar, linea: saar.linea === 1 ? 2 : saar.linea - 1 }), null);
+  assert.equal(await C.leerParte(alm, id, { ...saar, linea: 0 }), null);
+  assert.equal(await C.leerParte(alm, id, { ...saar, linea: 999 }), null);
+  // control negativo: el parte de las 23:xx del 16 va al índice del 16, no al de la corrida. Es la MISMA hora de corrida: la clave
+  // del lote ya está ocupada con otra cosa, así que va a <hhmmss>-<sha8>.jsonl, sin pisar el primero
+  const primero = (await alm.leer('metar/2026/11/17/lotes/025759.jsonl')).toString('utf8');
   const r2 = await correr({ almacen: alm, fetchFn: api(() => ({ cuerpo: [parte('METAR SAEZ 162300Z 18010KT CAVOK 20/10 Q1015')] })) });
-  assert.equal(r2.guardados, 1);
-  assert.ok(Object.values((await leerJ(alm, 'metar/2026/11/16/indice.json')).obs).some((o) => o.estacion === 'SAEZ'));
+  assert.equal(r2.guardados, 1); assert.equal(r2.lotes, 1);
+  const [id16, saez] = Object.entries((await leerJ(alm, 'metar/2026/11/16/indice.json')).obs).find(([, o]) => o.estacion === 'SAEZ');
+  assert.match(saez.clave, /^metar\/2026\/11\/17\/lotes\/025759-[0-9a-f]{8}\.jsonl$/);
+  assert.equal(saez.linea, 1);
+  assert.equal((await C.leerParte(alm, id16, saez)).crudo, 'METAR SAEZ 162300Z 18010KT CAVOK 20/10 Q1015');
+  assert.equal((await alm.leer('metar/2026/11/17/lotes/025759.jsonl')).toString('utf8'), primero, 'el primer lote quedó intacto');
 });
 
 test('IDEMPOTENCIA: correr dos veces con lo mismo no escribe ningún parte nuevo; un COR sí es otro parte', async () => {
@@ -221,16 +244,76 @@ test('IDEMPOTENCIA: correr dos veces con lo mismo no escribe ningún parte nuevo
   assert.ok(r3.guardados >= 1);
 });
 
-test('IDEMPOTENCIA tras un corte: el parte que quedó escrito sin índice se adopta (no se reescribe)', async () => {
-  const alm = almacenCarpeta(carpeta());
+test('[r2-metar-lotes] IDEMPOTENCIA tras un corte: el lote de la MISMA corrida (mismos bytes) se adopta; uno ajeno nunca', async () => {
+  const e = parte('SPECI SAOC 161825Z 23035G45KT 0400 +TSSHGRRA BKN030 FEW045CB 20/18 Q1003');
+  const ahoraMs = Date.parse('2026-11-16T19:00:00Z');
+  const run = (alm) => C.correr({ almacen: alm, fetchFn: api(() => ({ cuerpo: [e] })), llave: 'si', ahoraMs, esperar: sinEspera, log: callado });
+  // la corrida se corta DESPUÉS del lote y ANTES del índice; la repetición (misma hora, mismo contenido) adopta el lote
+  const base = almacenCarpeta(carpeta());
+  const corta = { ...base, leer: (k) => base.leer(k), listar: (p) => base.listar(p), escribir: (k, b, o) => { if (/indice\.json$/.test(k)) throw new Error('R2 escribir: HTTP 500'); return base.escribir(k, b, o); } };
+  await assert.rejects(run(corta), /R2/);
+  assert.ok(await base.leer('metar/2026/11/16/lotes/190000.jsonl'), 'el lote quedó escrito');
+  assert.equal(await base.leer('metar/2026/11/16/indice.json'), null, 'el índice no');
+  const alm = contado(base);
+  const r = await run(alm);
+  assert.equal(r.recuperados, 1); assert.equal(r.guardados, 0);
+  assert.deepEqual(alm.c.claves, ['metar/2026/11/16/lotes/190000.jsonl', 'metar/2026/11/16/indice.json'], 'el PUT condicional del lote (412) y el índice');
+  const ind = await leerJ(base, 'metar/2026/11/16/indice.json');
+  const [id, o] = Object.entries(ind.obs)[0];
+  assert.equal(o.granizo.observado, true);
+  assert.equal(o.crudo, e.rawOb, 'el índice lleva el crudo de los partes con granizo');
+  assert.equal(o.clave, 'metar/2026/11/16/lotes/190000.jsonl'); assert.equal(o.linea, 1);
+  assert.equal((await C.leerParte(base, id, o)).crudo, e.rawOb);
+  // control negativo: la clave ocupada con OTRO contenido no se adopta ni se pisa: va a <hhmmss>-<sha8>.jsonl
+  const b2 = almacenCarpeta(carpeta());
+  await b2.escribir('metar/2026/11/16/lotes/190000.jsonl', '{"dejado":"por otra corrida"}\n');
+  const r2 = await run(b2);
+  assert.equal(r2.guardados, 1); assert.equal(r2.recuperados, 0);
+  const [id2, o2] = Object.entries((await leerJ(b2, 'metar/2026/11/16/indice.json')).obs)[0];
+  assert.match(o2.clave, /^metar\/2026\/11\/16\/lotes\/190000-[0-9a-f]{8}\.jsonl$/);
+  assert.equal((await C.leerParte(b2, id2, o2)).crudo, e.rawOb);
+  assert.equal((await b2.leer('metar/2026/11/16/lotes/190000.jsonl')).toString('utf8'), '{"dejado":"por otra corrida"}\n');
+  // control negativo: las dos claves ocupadas con otra cosa → rojo, y el índice no dice que está lo que no está
+  const b3 = almacenCarpeta(carpeta());
+  const cuerpo = (await base.leer('metar/2026/11/16/lotes/190000.jsonl')).toString('utf8');
+  await b3.escribir('metar/2026/11/16/lotes/190000.jsonl', 'ajeno 1\n');
+  await b3.escribir(`metar/2026/11/16/lotes/190000-${C.sha8(cuerpo)}.jsonl`, 'ajeno 2\n');
+  await assert.rejects(run(b3), /R2 lote/);
+  assert.equal(await b3.leer('metar/2026/11/16/indice.json'), null);
+});
+
+test('[r2-metar-lotes] COMPATIBILIDAD: un índice viejo (un .json por parte, sin línea) se sigue leyendo y no se reescribe', async () => {
+  const alm = contado(almacenCarpeta(carpeta()));
   const e = parte('SPECI SAOC 161825Z 23035G45KT 0400 +TSSHGRRA BKN030 FEW045CB 20/18 Q1003');
   const x = C.normalizar(e);
-  await alm.escribir(C.claveParte(x.est, x.tipo, x.ms, x.crudo), '{"dejado":"por una corrida cortada"}');
+  const id = C.idParte(x.est, x.tipo, x.ms, x.crudo), viejaClave = C.claveParte(x.est, x.tipo, x.ms, x.crudo);
+  assert.match(viejaClave, /^metar\/2026\/11\/16\/SAOC\/1825-SPECI-[0-9a-f]{8}\.json$/);
+  // así quedaron los partes hasta el 24/12: el sobre suelto (sin id) y el índice con `clave` y sin `linea`
+  const sobreViejo = { v: 1, estacion: x.est, tipo: x.tipo, hora: '2026-11-16T18:25:00Z', crudo: x.crudo, parseado: x.parseado, api: e, fuente: C.CITA };
+  await alm.escribir(viejaClave, JSON.stringify(sobreViejo));
+  const indViejo = { v: 1, dia: '2026-11-16', obs: { [id]: { estacion: 'SAOC', tipo: 'SPECI', hora: '2026-11-16T18:25:00Z', cor: false, granizo: { observado: true, reciente: false, en_rmk: false, tipos: ['GR'], grupos: ['+TSSHGRRA'], intenso: true }, tormenta: true, tormenta_cerca: false, crudo: x.crudo, clave: viejaClave } }, horas: {} };
+  await alm.escribir('metar/2026/11/16/indice.json', JSON.stringify(indViejo));
+  const o = indViejo.obs[id];
+  assert.equal((await C.leerParte(alm, id, o)).crudo, x.crudo, 'la forma vieja se lee');
+  // control negativo: un id que no es el del sobre viejo da null (no otro parte)
+  assert.equal(await C.leerParte(alm, id.replace('SPECI', 'METAR'), o), null);
+  assert.equal(await C.leerParte(alm, id, { ...o, clave: 'otra/cosa.json' }), null, 'sólo claves de metar/');
+  // la corrida siguiente ve el parte en el índice viejo: «ya estaba», sin lote nuevo; la entrada vieja queda como estaba
+  const antes = alm.c.escribir;
   const r = await C.correr({ almacen: alm, fetchFn: api(() => ({ cuerpo: [e] })), llave: 'si', ahoraMs: Date.parse('2026-11-16T19:00:00Z'), esperar: sinEspera, log: callado });
-  assert.equal(r.recuperados, 1); assert.equal(r.guardados, 0);
+  assert.equal(r.repetidos, 1); assert.equal(r.guardados, 0); assert.equal(r.lotes, 0);
+  assert.equal(alm.c.claves.slice(antes).filter((k) => /\/lotes\//.test(k)).length, 0);
   const ind = await leerJ(alm, 'metar/2026/11/16/indice.json');
-  assert.equal(Object.values(ind.obs)[0].granizo.observado, true);
-  assert.equal(Object.values(ind.obs)[0].crudo, e.rawOb, 'el índice lleva el crudo de los partes con granizo');
+  assert.equal(ind.obs[id].clave, viejaClave); assert.equal(ind.obs[id].linea, undefined);
+  // la validación lee las dos formas juntas: el viejo y uno nuevo (con lote) del mismo día
+  const e2 = parte('SPECI SAOC 161845Z 24030KT 2000 TSGR BKN030 FEW045CB 19/17 Q1004');
+  await C.correr({ almacen: alm, fetchFn: api(() => ({ cuerpo: [e, e2] })), llave: 'si', ahoraMs: Date.parse('2026-11-16T19:30:00Z'), esperar: sinEspera, log: callado });
+  const mixto = await leerJ(alm, 'metar/2026/11/16/indice.json');
+  const formas = Object.values(mixto.obs).map((v) => (v.linea ? 'lote' : 'vieja')).sort();
+  assert.deepEqual(formas, ['lote', 'vieja']);
+  const ps = V.partesDe({ indices: [mixto] });
+  assert.equal(ps.length, 2); assert.ok(ps.every((p) => p.granizo && p.granizo.observado));
+  for (const [k, v] of Object.entries(mixto.obs)) assert.ok(await C.leerParte(alm, k, v), k);
 });
 
 test('FALTANTES: por hora cerrada, la estación sin parte es «sin dato»; un parte que llega tarde la pasa a «con dato»', async () => {
@@ -614,15 +697,19 @@ test('[317b] un log por tramo: «tramo X/Y (desde–hasta UTC): N partes · K nu
   assert.doesNotMatch(l2.find((s) => /tramo 1\/4/.test(s)), /guardado/);
 });
 
-test('[317b] los partes de un tramo se escriben en paralelo, de a 8 como mucho', async () => {
+test('[r2-metar-lotes] el relleno escribe UN lote por tramo (no uno por parte), con el tramo en la clave', async () => {
   const base = almacenCarpeta(carpeta());
-  let vivos = 0, max = 0;
-  const lento = { ...base, leer: (k) => base.leer(k), listar: (p) => base.listar(p),
-    escribir: async (k, b, o) => { if (!/\/S[A-Z]{3}\//.test(k)) return base.escribir(k, b, o); vivos++; max = Math.max(max, vivos); await new Promise((r) => setTimeout(r, 5)); vivos--; return base.escribir(k, b, o); } };
-  const r = await correr({ almacen: lento, fetchFn: api(() => ({ cuerpo: ACTUAL })) });
-  assert.equal(r.guardados, 94);
-  assert.equal(max, 8);
-  assert.equal(C.ESCRITURAS_PARALELAS, 8);
+  const alm = contado(base);
+  const r = await rellenar({ almacen: alm, fetchFn: api((u) => ({ cuerpo: porTramo(u) })) });
+  assert.equal(r.tramos, 4);
+  const lotes = alm.c.claves.filter((k) => /\/lotes\//.test(k));
+  assert.equal(lotes.length, r.lotes);
+  assert.ok(r.lotes >= 1 && r.lotes <= 4, String(r.lotes));
+  assert.ok(r.guardados > r.lotes, `${r.guardados} partes en ${r.lotes} lotes`);
+  for (const k of lotes) assert.match(k, /^metar\/\d{4}\/\d{2}\/\d{2}\/lotes\/\d{6}-r\d{10}\.jsonl$/);
+  // control negativo: ningún PUT a una clave por parte (la forma vieja)
+  assert.equal(alm.c.claves.filter((k) => /\/S[A-Z]{3}\//.test(k)).length, 0);
+  assert.equal(C.ESCRITURAS_PARALELAS, undefined);
 });
 
 test('[n3-317b] dos corridas intercaladas no pierden ningún «hecho» de la marca (se relee y se combina antes de escribir)', async () => {

@@ -64,6 +64,15 @@ async function frenada(fuente) {
 }
 
 const resumen = {};
+// [r2 · 24/12] Las rondas que guarda esta corrida van, al final, en la marca de la hora (_rondas/<hora>.json), que ya
+// se escribía: el parseo toma las claves de ahí con un GET en vez de LISTAR cada fuente (clase A). Sin PUT de más.
+const claves = [];
+async function guardarRonda(clave, cuerpo, opciones) {
+  // se anota ANTES de escribir: un PUT que falla pero llegó a R2 (un timeout de la respuesta) igual queda en la marca;
+  // si de verdad no llegó, el parseo hace un GET que da 404 y la saltea
+  claves.push(clave);
+  await r2.escribir(clave, cuerpo, opciones);
+}
 
 // ── Weathercloud: un solo pedido trae el mundo; se guarda Argentina.
 async function weathercloud() {
@@ -75,7 +84,7 @@ async function weathercloud() {
     if (!r.ok) throw errorHttp(r.status);
     const j = await r.json();
     const ar = (j.devices || []).filter((d) => enArgentina(d[2], d[3]));
-    await r2.escribir(`${PREF}weathercloud/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), devices: ar }));
+    await guardarRonda(`${PREF}weathercloud/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), devices: ar }));
     resumen.weathercloud = { en_argentina: ar.length, en_linea: ar.filter((d) => d[4] === 2).length };
     await marcaCorte('weathercloud', false);
   } catch (e) { resumen.weathercloud = 'error ' + claseError(e); try { await marcaCorte('weathercloud', 'error'); } catch {} }
@@ -115,7 +124,7 @@ async function weatherlink() {
     } catch (e) { err++; }
     await dormir(PASO_MS);
   }
-  if (filas.length) await r2.escribir(`${PREF}weatherlink/${dia}/${hora}.jsonl`, filas.join('\n') + '\n', { tipo: 'application/x-ndjson' });
+  if (filas.length) await guardarRonda(`${PREF}weatherlink/${dia}/${hora}.jsonl`, filas.join('\n') + '\n', { tipo: 'application/x-ndjson' });
   const seguidos = await marcaCorte('weatherlink', corte);
   resumen.weatherlink = { activas: activas.length, leidas: ok, con_error: err, salteadas, corte, corte_status: corteStatus, cortes_seguidos: seguidos };
 }
@@ -180,7 +189,7 @@ async function redes(soloUnPedido = false) {
       };
       await pedir(lista);
       if (!corte && red.extra && !soloUnPedido) await pedir(red.extra(partes));
-      if (Object.keys(partes).length) await r2.escribir(`${PREF}${red.id}/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), partes }));
+      if (Object.keys(partes).length) await guardarRonda(`${PREF}${red.id}/${dia}/${hora}.json`, JSON.stringify({ leido: ahora.toISOString(), partes }));
       await marcaCorte(red.id, corte);
       resumen[red.id] = corte ? 'corte' : red.resumir ? red.resumir(partes) : Object.fromEntries(Object.entries(partes).map(([k, v]) => [k, `${v.status} · ${Math.round(v.cuerpo.length / 1024)} KB`]));
     } catch (e) {
@@ -211,5 +220,7 @@ await weathercloud();
 await redes();
 await weatherlink();
 resumen.minutos = Math.round((Date.now() - t0) / 60000);
-await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), resumen }));
+// [r2] la misma escritura final de siempre, ahora con las claves (la de arriba, al empezar, va sin: el parseo la toma como
+// «ronda a medias o corriendo» y usa el LIST de respaldo)
+await r2.escribir(kHecha, JSON.stringify({ empezo: ahora.toISOString(), resumen, claves }));
 console.log(JSON.stringify(resumen));

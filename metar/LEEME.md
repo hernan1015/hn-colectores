@@ -20,7 +20,7 @@
 1. **La llave.** Sin `METAR_ON=si`, la corrida no pide nada ni toca R2.
 2. **UN pedido** con las 93 estaciones juntas y las últimas **3 h** (`hours=3`): cubre el atraso del cron de GitHub y los SPECI que salen entre hora y hora. El 17/11 a las 03 UTC, 2 h dieron 94 partes de 42 estaciones (las que no son de 24 h no dan parte de noche).
    - Si la respuesta llega a **400** (el tope de la API), puede estar cortada: se parte la lista en dos y se piden las mitades (2 pedidos más). Si el tope de la corrida no deja, se guarda lo que vino, se anota la alerta y **no se revisan las horas** (para no inventar faltantes).
-3. **Cada parte se guarda UNA vez.** La clave lleva la estación, la hora del parte y un sha256 del texto. Correr dos veces no escribe nada nuevo. Una corrección (`COR`) es otro texto: otra clave. Un parte que quedó escrito por una corrida cortada antes del índice se adopta, no se reescribe.
+3. **Cada parte se guarda UNA vez, y los nuevos de la corrida van juntos en UN objeto** (desde el 24/12, ver «Un lote por corrida» más abajo). El id del parte lleva la estación, la hora del parte, el tipo y un sha256 del texto, y el índice del día dice qué ids ya están: correr dos veces no escribe nada nuevo. Una corrección (`COR`) es otro texto: otro id. Un lote que quedó escrito por una corrida cortada antes del índice se adopta si la repetición escribe exactamente los mismos bytes; si no, el lote viejo queda huérfano (inofensivo) y se escribe otro.
 4. **Los faltantes.** Por cada hora cerrada de la ventana, el índice del día anota qué estaciones tienen parte (`con_dato`) y cuáles no (`sin_dato`). **Una estación sin parte es «sin dato», nunca «sin granizo».** Un parte que llega tarde pasa la estación a `con_dato`; lo que tenía dato no se borra.
 5. **El derivado público** para SATCHI: `metar/v1/ultimas.json` (las últimas 24 h): la última hora leída de cada estación (`null` = sin dato) y los partes con granizo, con su texto crudo.
 6. **Resumen:** sólo cantidades (el registro de Actions es público).
@@ -44,13 +44,35 @@
 
 **Privado (`R2_BUCKET`, los secretos de rayos-hora y gremlin):**
 ```
-metar/AAAA/MM/DD/<OACI>/<hhmm>-<METAR|SPECI>-<sha8>.json   un parte: el crudo, lo parseado y el objeto de la API entero
+metar/AAAA/MM/DD/lotes/<hhmmss>.jsonl                       [desde 24/12] los partes NUEVOS de una corrida: una línea JSON por parte (el sobre con su id, el crudo, lo parseado y el objeto de la API entero)
+metar/AAAA/MM/DD/lotes/<hhmmss>-r<AAAAMMDDHH>.jsonl         [desde 24/12] lo mismo, en el relleno: un lote por tramo (la hora final del tramo)
+metar/AAAA/MM/DD/lotes/<hhmmss>[-…]-<sha8>.jsonl            [desde 24/12] sólo si la clave de arriba ya existía con otro contenido (dos corridas en el mismo segundo)
+metar/AAAA/MM/DD/<OACI>/<hhmm>-<METAR|SPECI>-<sha8>.json   [HASTA el 24/12] un parte suelto. Ya no se escribe; los que están se siguen leyendo
 metar/AAAA/MM/DD/indice.json                                el índice del día: los partes (con el crudo de los que tienen granizo) y las horas con y sin dato
 metar/relleno.json                                          los tramos del relleno ya hechos
 metar/alertas.txt                                           una línea por novedad (las últimas 500)
 metar/validacion/<días>.md y .json                          la tabla de validación (workflow metar-validacion)
 ```
-El día de la clave es el **día UTC del parte**, no el de la corrida.
+El día del **índice** es el **día UTC del parte**, no el de la corrida. El día y la hora del **lote** son los de la **corrida** (UTC): un lote puede tener partes de dos días (una corrida de las 00:20 trae partes de las 22 a las 00), y cada índice apunta al lote que tiene su parte.
+
+### Un lote por corrida (r2-metar-lotes, 24/12/2026)
+
+**Por qué:** R2 cobra las escrituras (clase A) por millón entero, con 1 M gratis por mes, y la cuenta llegó a 1,88 M. El METAR escribía **un objeto por parte**: unos 29 PUT por corrida, ≈1.400 por día. Ahora escribe **un objeto por corrida**.
+
+**PUT por corrida normal:** antes ≈ 29 partes + 1-2 índices + 1 público ≈ **31-32**; ahora **1 lote + 1-2 índices + 1 público = 3-4** (y **2-3** si no hay partes nuevos: el lote no se escribe). Del depósito privado: ≈1.440 → ≈100-140 por día, unos **−40 k por mes**. El relleno: un lote por tramo de 3 h en vez de ~170 PUT.
+
+**El contrato del índice.** Cada entrada de `obs` (la clave del mapa es el id del parte) trae lo de siempre (`estacion`, `tipo`, `hora`, `cor`, `nil`, `granizo`, `tormenta`, `tormenta_cerca` y `crudo` en los de granizo) y apunta al parte guardado:
+- **forma nueva:** `clave` = el lote y **`linea`** = el renglón (**1 = el primero**). La línea es un JSON con su **`id`**, igual a la clave de `obs`.
+- **forma vieja** (los partes de hasta el 24/12): `clave` = el `.json` suelto, **sin `linea`**.
+
+**Escritura:** primero el lote, con `soloSiNoExiste` (If-None-Match: *), y recién con el lote escrito, el índice. Si la clave ya existe con los mismos bytes, se adopta; con otro contenido, va a `…-<sha8>.jsonl`, también condicional; si esa también está ocupada con otra cosa, la corrida sale en rojo y el índice no se toca. **Nunca se pisa ni se adopta un lote ajeno.**
+
+**Para leer un parte:** `leerParte(almacen, id, entrada, cache?)` de `lib/colector.mjs` entiende las dos formas, verifica que lo leído sea el parte del id (si no, `null`, nunca otro parte) y con un `Map` de caché lee cada lote una sola vez.
+
+**Quién lee qué** (buscado con `git grep` en origin/main de hn-colectores, hn-agro y hn-cortex el 24/12): **nadie leía los objetos por parte.** Todos leen el índice o el público, y usan sólo campos que no cambiaron:
+- `metar/lib/colector.mjs` (`armarPublico`, los faltantes) y `vigia-estaciones/lib/lectura.mjs` (`leerMetar`): `estacion`, `hora`, `nil`, `granizo`, `crudo`. No hizo falta tocarlos.
+- `metar/lib/validacion.mjs` (`partesDe`, la usan `validar-ojo.mjs` y el workflow `metar-validacion`): usaba `crudo || clave` como llave de los partes sin crudo, y con lotes la clave es la misma para toda una corrida. Ahora usa el id. Lee las dos formas igual.
+- hn-agro: `metar-granizo` lee sólo `metar/v1/ultimas.json` (el público, que no cambia); `metar.js` va directo a aviationweather. hn-cortex: sin scripts que lean `metar/`.
 
 **Público (`METAR_DEPOSITO_PUBLICO`, `satchi-metar` por defecto, con los secretos `R2_OPERA_*`):**
 ```
@@ -91,11 +113,11 @@ El mismo criterio de los casos del 13/11, 14/11 y 16/11: una celda **destacada**
 
 ## Tests
 
-`npm test` (dentro de `metar/`): **34 tests**, sin red (ver la 2.ª y la 3.ª vuelta).
+`npm test` (dentro de `metar/`): **42 tests**, sin red (ver la 2.ª y la 3.ª vuelta y el lote por corrida).
 - **El parser:** GR, GS, `+TSGR`, `+TSSHGRRA` y `REGR` reales de Río Cuarto (16/11), `VCTS` real de San Rafael, `RE TSRA` y `COR` reales de San Luis, la tendencia real de Córdoba, el ejemplo de `rawOb` de la OpenAPI de la API (KORD … RMK AO2 SLP162 VIRGA OHD …) y las RMK de granizo del FMH-1. Los 213 partes reales de los fixtures.
 - **El colector:** el pedido único con las 93 estaciones, el UA, las claves, la idempotencia (dos corridas, el COR y la corrida cortada), los faltantes (y el que llega tarde), los descartados, el tope de 400 (partir o truncar sin faltantes falsos), la API caída, el 429, la pausa, la llave, el seco, el relleno y el derivado público.
 - **La validación:** ACIERTO, PÉRDIDA y SIN DATO con ±30 min y ≤ 30 km, la ventana del `REGR` y las «no confirmadas».
-- **Control negativo contado:** `npm run mutantes`. 35 mutantes (el parser, el pedido, la cortesía, la idempotencia, los faltantes, la llave, el relleno, el público y la validación): **35 de 35 detectados**.
+- **Control negativo contado:** `npm run mutantes`. 35 mutantes (el parser, el pedido, la cortesía, la idempotencia, los faltantes, la llave, el relleno, el público y la validación): **35 de 35 detectados** (al 24/12, con el lote por corrida: **64 de 64**).
 
 ## 2.ª vuelta (Codex n3-317col-1611 y n3-317-1611, NO ENTRA → arreglado)
 - **NIL** («no hubo parte») se guarda marcado (`nil: true`) para auditar, pero **no** suma `con_dato`, **no** es `ultima` en el público y **no** sirve para «no confirmada».
@@ -116,7 +138,7 @@ El mismo criterio de los casos del 13/11, 14/11 y 16/11: una celda **destacada**
 **El arreglo:**
 - **Cada tramo se guarda apenas llega:** los índices de los días tocados y la marca de avance. Una corrida cortada deja lo hecho; la siguiente arranca en el primer tramo pendiente (siempre **del más viejo al más nuevo**: el 3/11 sale de la API el 3/12).
 - **Un log por tramo:** `tramo X/Y (MM-DD hh:mm–hh:mm UTC): N partes · K nuevos · guardado`, o `… falló (motivo) · queda pendiente`.
-- **Los partes de un tramo se escriben en R2 de a 8** (`ESCRITURAS_PARALELAS`).
+- **Los partes de un tramo se escriben en R2 de a 8** (`ESCRITURAS_PARALELAS`). [24/12: reemplazado por UN lote por tramo, ver «Un lote por corrida»; la constante ya no existe.]
 - **Un plazo por pedido de 30 s** que cubre cabeceras y cuerpo (un pedido colgado se aborta) y **un reintento corto** (5 s) ante cuelgue, red o 5xx (nunca ante 429/403). Cada intento cuenta para las 3 fallas seguidas.
 - **Un presupuesto de tiempo:** el relleno no empieza un tramo pasados `PRESUPUESTO_S` (480 s por defecto, para el job de 10 min) y corta prolijo, con la marca guardada.
 - **El tope del relleno** pasa a 300 por defecto (los 30 días, ~240 tramos, entran en una corrida).

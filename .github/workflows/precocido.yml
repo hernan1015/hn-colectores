@@ -5,6 +5,9 @@
 # APAGADO POR DEFECTO: el schedule corre sólo si la VARIABLE del repo PRECOCIDO_ON vale «si». A mano (Run workflow) corre en SECO por defecto.
 # El cron de GitHub es poco confiable con los colectores nuevos (17/11): el disparo de verdad va por pg_cron, como gremlin (0159), con una
 # migración nueva que decide el maker. El registro de Actions es PÚBLICO: se imprimen sólo cantidades.
+# [r2 · T5 · 24/12/2026] el contador del mes de clase A y el mail de salud: el checkout suma vigia/lib (el SMTP del vigía) y el paso recibe
+# los MISMOS secretos SATCHI_SMTP_* y SATCHI_VIGIA_DESTINO que vigia-satchi y robot-avisos (ninguno nuevo). PRECOCIDO_MARGEN_OTROS_30D
+# (variable del repo, opcional) cambia el margen de los otros depósitos (193000 por 30 días por defecto).
 name: colector-precocido
 on:
   schedule:
@@ -40,6 +43,7 @@ jobs:
           sparse-checkout: |
             rayos-hora/lib
             gremlin
+            vigia/lib
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -53,4 +57,11 @@ jobs:
           MODO: ${{ github.event_name == 'schedule' && 'real' || inputs.modo }}
           TOPE: ${{ github.event_name == 'schedule' && '120' || inputs.tope }}
           RETENCION_H: ${{ github.event_name == 'schedule' && (vars.PRECOCIDO_RETENCION_H || '6') || inputs.retencion_h }}
+          PRECOCIDO_MARGEN_OTROS_30D: ${{ vars.PRECOCIDO_MARGEN_OTROS_30D }}
+          SATCHI_SMTP_HOST: ${{ secrets.SATCHI_SMTP_HOST }}
+          SATCHI_SMTP_PORT: ${{ secrets.SATCHI_SMTP_PORT }}
+          SATCHI_SMTP_USER: ${{ secrets.SATCHI_SMTP_USER }}
+          SATCHI_SMTP_PASS: ${{ secrets.SATCHI_SMTP_PASS }}
+          SATCHI_SMTP_FROM: ${{ secrets.SATCHI_SMTP_FROM }}
+          SATCHI_VIGIA_DESTINO: ${{ secrets.SATCHI_VIGIA_DESTINO }}
         run: node gremlin/precocido.mjs

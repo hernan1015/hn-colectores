@@ -4,7 +4,7 @@
 # permiso «workflow», igual que precocido, gremlin, rayos-hora y granizo-archivo).
 # APAGADO POR DEFECTO: el schedule corre sólo si la VARIABLE del repo CRECIDAS_LITORAL_ON vale «si». A mano (Run workflow) corre en SECO
 # por defecto (escribe en una carpeta del runner y no toca R2).
-# CADA 3 HORAS, PERO SÓLO TRABAJA SI CAMBIÓ ALGO: litoral.py compara la firma (alturas medidas + pronósticos + versión del método) con la
+# DOS VECES POR DÍA, Y SÓLO TRABAJA SI CAMBIÓ ALGO: litoral.py compara la firma (alturas medidas + pronósticos + versión del método) con la
 # del índice publicado; igual firma el mismo día → no genera ni sube. Así «cuando cambia un pronóstico» sale barato (13 pedidos chicos).
 # Secrets (por nombre): R2_OPERA_CUENTA, R2_OPERA_ACCESS_KEY_ID, R2_OPERA_SECRET_ACCESS_KEY (el token del depósito público, el mismo del
 # precocido satelital) y EARTHDATA_TOKEN (el de IMERG). Las alturas y pronósticos salen de la function PÚBLICA del sitio: sin base de datos.
@@ -12,7 +12,7 @@
 name: colector-crecidas-litoral
 on:
   schedule:
-    - cron: '23 */3 * * *'
+    - cron: '23 5,17 * * *'
   workflow_dispatch:
     inputs:
       modo:
@@ -34,11 +34,12 @@ jobs:
   colectar:
     if: ${{ github.event_name == 'workflow_dispatch' || vars.CRECIDAS_LITORAL_ON == 'si' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
+            .github/actions
             rayos-hora/lib
             crecidas-litoral
       - uses: ./.github/actions/earthdata-token   # llave de Earthdata vigente (las del secreto vencen a los 60 días)
@@ -64,6 +65,7 @@ jobs:
           LITORAL_TRABAJO: ${{ runner.temp }}/litoral-trabajo
           LITORAL_OPERA_CACHE: _opera
           LITORAL_FORZAR: ${{ github.event_name == 'workflow_dispatch' && inputs.forzar || 'no' }}
+          LITORAL_DIAS: ${{ vars.LITORAL_DIAS }}
           EARTHDATA_TOKEN: ${{ env.EARTHDATA_TOKEN_FRESCA || secrets.EARTHDATA_TOKEN }}
         run: python -I crecidas-litoral/litoral.py
       - name: Subir (primero las teselas, después el índice; borrado diferido)
@@ -77,6 +79,6 @@ jobs:
           R2_OPERA_ACCESS_KEY_ID: ${{ secrets.R2_OPERA_ACCESS_KEY_ID }}
           R2_OPERA_SECRET_ACCESS_KEY: ${{ secrets.R2_OPERA_SECRET_ACCESS_KEY }}
         run: node crecidas-litoral/subir.mjs
-      - name: Recortar la caché de OPERA (más de 45 días, afuera)
+      - name: Recortar la caché de OPERA (más de 80 días, afuera)
         if: always()
-        run: find _opera -type f -mtime +45 -delete 2>/dev/null || true
+        run: find _opera -type f -mtime +80 -delete 2>/dev/null || true
