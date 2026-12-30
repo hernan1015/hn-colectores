@@ -32,6 +32,10 @@ const DECIMALES = { presion_hpa: 1, viento_dir_gr: 1 };
    firma de ninguna lectura que no la trae (no se reescribe nada) y la columna (migración 0174) puede llegar después. Rango:
    0 a 1.500 W/m² (la constante solar es 1.361 W/m²; nada a nivel del suelo la supera por mucho). */
 export const RADIACION = Object.freeze({ campo: 'radiacion_wm2', max: 1500, marca: 'radiacion_imposible' });
+/* [30/12 · EEAOC] La lluvia como SUMA MÓVIL de las últimas 24 h no es ninguna de las columnas (ni el acumulado del día ni la de
+   un período con nombre): vive en `crudo` y se controla acá. Fuera de rango → otro nombre en crudo, y la marca. */
+export const LLUVIA_24H = Object.freeze({ campo: 'lluvia_24h_mm', imposible: 'lluvia_24h_imposible_mm', marca: 'lluvia_24h_imposible' });
+export const lluvia24h = (l) => { const v = l.crudo?.[LLUVIA_24H.campo]; return typeof v === 'number' && Number.isFinite(v) ? v : null; };
 const MARCA = { temp_c: 'temp_imposible', hum_pct: 'hum_imposible', lluvia_mm: 'lluvia_imposible', lluvia_dia_mm: 'lluvia_dia_imposible',
   viento_ms: 'viento_imposible', racha_ms: 'racha_imposible', viento_dir_gr: 'dir_imposible', presion_hpa: 'presion_imposible' };
 
@@ -70,6 +74,15 @@ export function controlar(l) {
       imposibles++;
     } else out[RADIACION.campo] = redondear(v, 1);
   }
+  if (out.crudo[LLUVIA_24H.campo] != null) {
+    const v = out.crudo[LLUVIA_24H.campo];
+    if (lluvia24h(out) == null || !POSIBLE.lluvia_dia_mm(v)) {
+      out.marcas.push(LLUVIA_24H.marca);
+      delete out.crudo[LLUVIA_24H.campo];
+      out.crudo[LLUVIA_24H.imposible] = typeof v === 'number' && Number.isFinite(v) ? v : String(v).slice(0, 20);
+      imposibles++;
+    } else out.crudo[LLUVIA_24H.campo] = redondear(v, 2);
+  }
   if (out.lluvia_mm == null) out.lluvia_periodo_min = null;
   else if (!(Number.isInteger(out.lluvia_periodo_min) && out.lluvia_periodo_min >= 1 && out.lluvia_periodo_min <= 1440)) {
     out.marcas.push('lluvia_sin_periodo');
@@ -81,7 +94,10 @@ export function controlar(l) {
   return { lectura: out, imposibles };
 }
 
+/** Lo que la base acepta (el_algo, 0161): alguna variable en su columna. */
 export const conDatos = (l) => VARIABLES.some((k) => l[k] != null);
+/** Cuántos datos trae, con la suma de 24 h: entre dos lecturas del mismo instante no se pierde la que trae la lluvia. */
+const cuantos = (l) => VARIABLES.filter((k) => l[k] != null).length + (lluvia24h(l) != null ? 1 : 0);
 
 /** La firma del CONTENIDO de una lectura (no cuenta cuándo se leyó). */
 export function firmaLectura(l) {
@@ -96,23 +112,24 @@ export function firmaEstacion(e) {
     fuente_ubicacion, activa, metadatos })).digest('hex').slice(0, 32);
 }
 
-/** Todas las reglas sobre las lecturas de una red. `leidoMs` es el `leido` de la ronda. `edad`: la regla de las 12 h; sólo
- *  lib/recuperadas.mjs pasa otra (la ventana que se pidió).
+/** Todas las reglas sobre las lecturas de una red. `leidoMs` es el `leido` de la ronda.
+ *  `edad`: la regla de las 12 h; sólo lib/recuperadas.mjs pasa otra (la ventana que se pidió).
+ *  `vale`: qué lectura tiene algún dato (el diario acepta además la que sólo trae la suma de 24 h: no la guarda en la base).
  *  → { lecturas (limpias, con firma, deduplicadas por estación e instante), descartadas: { motivo: n }, imposibles } */
-export function limpiar(lecturas, leidoMs, descartadas = {}, edad = motivoEdad) {
+export function limpiar(lecturas, leidoMs, descartadas = {}, edad = motivoEdad, vale = conDatos) {
   const buenas = new Map(); let imposibles = 0;
   for (const l0 of lecturas) {
     const motivo = edad(l0, leidoMs);
     if (motivo) { sumar(descartadas, motivo); continue; }
     const { lectura: l, imposibles: n } = controlar(l0);
     imposibles += n;
-    if (!conDatos(l)) { sumar(descartadas, 'sin_variables'); continue; }
+    if (!vale(l)) { sumar(descartadas, 'sin_variables'); continue; }
     l.leido_en = leidoMs;
     l.firma = firmaLectura(l);
     const k = l.estacion_id + '|' + l.instante;
     const v = buenas.get(k);
     if (v) sumar(descartadas, 'repetida');
-    if (!v || VARIABLES.filter((x) => l[x] != null).length >= VARIABLES.filter((x) => v[x] != null).length) buenas.set(k, l);
+    if (!v || cuantos(l) >= cuantos(v)) buenas.set(k, l);
   }
   return { lecturas: [...buenas.values()], descartadas, imposibles };
 }

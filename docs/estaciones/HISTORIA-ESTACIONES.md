@@ -73,6 +73,7 @@ select fecha, hueco,
 - **tmin/tmax NULL con el día «con dato»:** la franja donde cae el extremo no quedó cubierta (§2). Lo observado está en `crudo->>'tmin_parcial_c'` y `crudo->>'tmax_parcial_c'`: es un techo de la mínima y un piso de la máxima. **No se muestran como la mínima o la máxima del día.**
 - **tmin/tmax son MUESTREADAS:** salen de lecturas cada `muestreo_min` (60 = una por hora). No son los extremos de la consola. La mínima verdadera puede ser más baja. Rotular «mín. muestreada (cada 60 min)».
 - **`lluvia_mm` NULL con `crudo->>'lluvia_completa' = 'false'`:** se vio sólo parte del día. Lo visto está en `crudo->>'lluvia_parcial_mm'` y es un **piso**: no se muestra como la lluvia del día. Si `lluvia_mm` tiene valor, la lluvia es del día completo.
+- **EEAOC:** su lluvia lleva `lluvia_origen = 'total_diario_fuente'` con `hora_corte = '00:00'`: es el día de 0 a 24, leído a no más de 30 min de las 24:00 (`crudo->>'lluvia_24h_desfase_min'`). Ver §2.
 - **`hora_corte = '09:00'`** (sólo el INA): la lluvia es la de 9 a 9. El día D va de D 09:00 a D+1 09:00, igual que el SNIH. Las temperaturas de esa fila siguen siendo de 00 a 24.
 - Lo que la red no da es **NULL, nunca 0**. Por ejemplo, el viento de SIGA o la radiación de WeatherLink.
 - **Uso interno:** las WeatherLink (`WEATHERLINK_PUB`) no van a pantallas de productores. En la telemetría del maker, sí.
@@ -144,7 +145,9 @@ Además:
   2. `suma_registros`: los registros cuyos períodos caen enteros en el día y no se pisan. Está completa con ≥ 95 %;
   3. `total_diario_fuente`: el INA, de 9 a 9.
 
-  Sin ninguna de las tres → NULL.
+  4. la EEAOC, `total_diario_fuente` con `hora_corte` 00:00. Su `RR_dia` **no es del día: es la suma de las últimas 24 h** (medido el 30/12; la fuente no lo declara). Va a `crudo.lluvia_24h_mm` y `lluvia_dia_mm` queda NULL. El día D es lo que vale a las 24:00 de D: la lectura más cercana, de cualquiera de los dos lados, a 30 min como mucho. Nunca el máximo, que contaba la misma tormenta en dos días. Sin esa lectura, NULL y `crudo.lluvia_24h_sin_cierre`.
+
+  Sin ninguna de las cuatro → NULL.
 
   **La lluvia incompleta tampoco se publica:** va NULL, y lo visto queda en `crudo` como `lluvia_parcial_mm`, `lluvia_parcial_origen` y `lluvia_completa: false`. La **columna** `lluvia_completa` queda NULL con ella: la 0178 exige que `lluvia_mm`, `lluvia_origen` y `lluvia_completa` tengan valor las tres o ninguna. Una lluvia completa ya guardada no se pierde, y una incompleta se corrige cuando se completa.
 - **Radiación** en MJ/m² sólo con ≥ 90 % de las casillas.
@@ -208,7 +211,7 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
 |---|---|---|---|---|---|---|
 | WeatherLink (`WEATHERLINK_PUB`) | sí | sí | sí / sí | `acumulado_consola` | no | 60 |
 | SIGA (`SIGA_RT`) | sí | sí | no | no (la precipitación va a crudo) | no | 60 (10 cuando venga la serie de 10 min) |
-| EEAOC (`EEAOC`) | sí | sí | no (unidad sin confirmar) | `acumulado_consola` (`RR_dia`; corte no publicado) | no | 60 |
+| EEAOC (`EEAOC`) | sí | sí | no (unidad sin confirmar) | `total_diario_fuente` de 0 a 24 (la suma de 24 h de `RR_dia` al cierre del día) | no | 60 |
 | Mendoza (`DACC_MZA`) | sí | sí | no (sólo dirección) | no (período desconocido) | no | 60 |
 | San Luis (`REM_SL`) | sí | no | no | no (período desconocido) | no | 60 |
 | BCP (`BCP_RT`) | sí | no | sí / sí | `acumulado_consola` | sí (W/m²) | 60 |
@@ -235,6 +238,8 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
   - **No está medido:** calculo 10-30 min. El tope es de 90.
 
 ## 5. MB por año y qué va dónde
+
+**⚠ Medido de nuevo el 30/12 (reemplaza los números de abajo):** las 48.142 filas del relleno en seco, inventadas con la mezcla real de redes y armadas con el código de hoy, ocupan **28,3 MB** en PGlite: 24,3 la tabla y 4,0 los dos índices, **617 bytes por fila**. Los 416 de abajo son de antes: desde el 30/12 `crudo` lleva las coberturas y los valores parciales (327 bytes de promedio). Al ritmo del relleno (~1.070 filas por día) son **~19 MB por mes y ~230 MB por año**. Con la base en 334 MB de 500, después del relleno quedan ~138: unos 7 meses, si lo demás no crece.
 
 **Medido** en PGlite, con el esquema real y la 0178: **≈ 416 bytes por fila**, con la PK y el índice por fecha. La prueba fue con 30.000 filas realistas (12 MB).
 
@@ -379,4 +384,4 @@ En hn-agro **no se cambió nada** en esta pieza.
   - Tampoco se compara **qué** horas cubre cada versión, sólo cuántas.
   - Si se cambian las reglas, hay que borrar las filas con `origen = 'r2_rondas_v1'` de ese tramo (el rol del colector no puede: lo hace el maker) y correr el relleno.
 - **La lluvia acumulada** se da por completa con una lectura en la última hora del día: puede faltar lo que llovió después de esa lectura. Por registros, alcanza con el 95 % del día.
-- **EEAOC:** el corte del `RR_dia` no está publicado. **Weathercloud** no se guarda en la base.
+- **EEAOC:** que `RR_dia` es la suma de 24 h está medido, no publicado. El cierre puede estar corrido hasta 30 min: la lluvia de esos minutos cae en el otro día. Si la estación estuvo cortada parte del día, no sabemos si la fuente suma lo que falta. **Weathercloud** no se guarda en la base.

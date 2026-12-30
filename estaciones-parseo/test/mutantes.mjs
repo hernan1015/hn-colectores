@@ -14,7 +14,7 @@ const MUTANTES = [
   ['lib/calidad.mjs', 'FUTURO_MS = 15 * 60e3', 'FUTURO_MS = 120 * 60e3', 'el tope del futuro'],
   ['lib/calidad.mjs', 'temp_c: (x) => x > -40 && x < 50', 'temp_c: (x) => x > -40 && x <= 50', '50 °C es imposible'],
   ['lib/calidad.mjs', 'hum_pct: (x) => x > 0 && x <= 100', 'hum_pct: (x) => x >= 0 && x <= 255', 'HR 0 y 255 son imposibles'],
-  ['lib/calidad.mjs', "if (!conDatos(l)) { sumar(descartadas, 'sin_variables'); continue; }", '', 'sin variables no entra'],
+  ['lib/calidad.mjs', "if (!vale(l)) { sumar(descartadas, 'sin_variables'); continue; }", '', 'sin variables no entra'],
   ['lib/calidad.mjs', 'out.crudo[k] = typeof v', 'out.crudo.x = typeof v', 'el imposible queda en crudo'],
   ['lib/calidad.mjs', 'const base = { i: l.instante, m: l.marcas, c: l.crudo, p: l.lluvia_periodo_min ?? null };', 'const base = { i: l.instante, n: Math.random() };', 'la firma es estable'],
   ['lib/comun.mjs', "if (!Number.isFinite(n) || n <= -999 || centinelas.includes(n)) return null;", 'if (!Number.isFinite(n)) return 0;', 'NULL nunca es 0'],

@@ -20,17 +20,18 @@ test('las 9 fuentes, cada una con su red y sin repetir', () => {
   assert.equal(new Set(REDES).size, 9);
 });
 
-test('EEAOC: hora argentina, RR_dia al acumulado del día, 0 mm sigue siendo 0, el viento sin unidad va a crudo', () => {
+test('EEAOC: hora argentina, RR_dia es la suma de 24 h y va a crudo (lluvia_dia_mm NULL), 0 mm sigue siendo 0, el viento sin unidad va a crudo', () => {
   const r = eeaoc.leer(ronda('eeaoc/2026-01-10/1511.json'));
   assert.equal(r.estaciones.length, 4);
   const [l] = de(r, '9001');
   assert.equal(l.instante, Date.parse('2026-01-10T15:00:00Z'));
   assert.equal(l.temp_c, 20);
-  assert.equal(l.lluvia_dia_mm, 0);              // un 0 medido no es «sin dato»
+  assert.equal(l.lluvia_dia_mm, null);           // no es el acumulado del día
+  assert.deepEqual([l.lluvia_mm, l.lluvia_periodo_min], [undefined, undefined]);   // ni el total de 9 a 9 (1440), que es del INA
   assert.equal(l.viento_ms, undefined);
-  assert.deepEqual(l.crudo, { viento_medio: 10, viento_max: 20 });
+  assert.deepEqual(l.crudo, { viento_medio: 10, viento_max: 20, lluvia_24h_mm: 0 });   // un 0 medido no es «sin dato»
   assert.equal(de(r, '9004')[0].presion_hpa, null);   // 10000 = sin dato
-  assert.equal(de(r, '9002')[0].lluvia_dia_mm, null);  // vacío = sin dato, nunca 0
+  assert.equal('lluvia_24h_mm' in de(r, '9002')[0].crudo, false);  // vacío = sin dato, nunca 0
 });
 
 test('EEAOC: si cambia la forma, no se guarda nada (y se anotan los NOMBRES de las claves); envuelta o con claves faltantes en la primera, sí', () => {
@@ -41,7 +42,7 @@ test('EEAOC: si cambia la forma, no se guarda nada (y se anotan los NOMBRES de l
   const sinRR = lista.map((x, i) => (i === 0 ? (({ RR_dia, ...r }) => r)(x) : x));
   const r0 = eeaoc.leer({ partes: { estaciones: { status: 200, cuerpo: JSON.stringify(sinRR) } } });
   assert.equal(r0.estaciones.length, 4);
-  assert.equal(r0.lecturas.find((l) => l.estacion_id === '9001').lluvia_dia_mm, null);
+  assert.equal('lluvia_24h_mm' in r0.lecturas.find((l) => l.estacion_id === '9001').crudo, false);
   const raro = eeaoc.leer({ partes: { estaciones: { status: 200, cuerpo: JSON.stringify({ error: 1, mensaje: 2 }) } } });
   assert.deepEqual(raro.claves_vistas, { error: 1, mensaje: 1 });
   const o = { leido: 'x', partes: { estaciones: { status: 200, cuerpo: JSON.stringify([{ id: 1, nombre: 'Prueba' }]) } } };
