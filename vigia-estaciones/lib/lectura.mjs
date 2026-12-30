@@ -1,6 +1,6 @@
 // HN AGRO · vigía de estaciones · LA LECTURA (sólo lectura, salvo el latido). USO INTERNO.
 // La base: el MISMO rol de los colectores (colector_estaciones, secreto SIPAN_PG_URL, vía estaciones-parseo/lib/base.mjs con
-// sus defensas). Ese rol ve sus redes por RLS (0147b + 0161): estaciones_lecturas y estaciones_obs. Cinco consultas (las 3 de la red y las 2 por estación), más una por red grande con estaciones clave.
+// sus defensas). Ese rol ve sus redes por RLS (0147b + 0161): estaciones_lecturas y estaciones_obs. Seis consultas (las 4 de la red y las 2 por estación), más una por red grande con estaciones clave.
 // R2: el MISMO depósito privado de la ronda (R2_*): las marcas `estaciones-internas/<red>/_cortes.json` y los índices del
 // METAR `metar/AAAA/MM/DD/indice.json` (9 días UTC). Como mucho 8 + 9 = 17 lecturas a R2, ningún pedido a las redes.
 // Las ventanas se miden con el reloj de la BASE (now()) en la base y con `ahoraMs` en R2 (la diferencia es de segundos).
@@ -12,11 +12,27 @@ const DIA = 864e5;
 export const VENTANAS = 8;   // d = 0 (las últimas 24 h) y d = 1..7 (la serie de la mediana)
 
 /** Las estaciones distintas por ventana de 24 h hacia atrás (d = 0 … 7), en UNA pasada. Un instante hasta 1 h en el futuro
- *  (un reloj de estación adelantado) cuenta como d = 0; más adelante no cuenta. */
+ *  (un reloj de estación adelantado) cuenta como d = 0; más adelante no cuenta.
+ *  [30/12] La LLUVIA DIARIA no cuenta acá (va en SQL_DIARIA_VENTANAS): lleva instante 12Z y entra en la base ~16Z, así que
+ *  entre las 12Z y las 16Z la de ayer ya salió de las 24 h y la de hoy no llegó; el resumen de las 9 ART (12Z) comparaba el INA
+ *  sin ella (~285) contra una mediana con ella (~370). Una fila de 12Z que además trae otra variable SÍ cuenta. */
+export const SOLO_LLUVIA_DIARIA = `(coalesce(lluvia_periodo_min, 0) = 1440
+   and num_nonnulls(temp_c, hum_pct, lluvia_dia_mm, viento_ms, racha_ms, viento_dir_gr, presion_hpa) = 0)`;
 export const SQL_LECTURAS_VENTANAS = `
 select red, greatest(0, floor(extract(epoch from (now() - instante)) / 86400))::int as d, count(distinct estacion_id)::int as n
   from public.estaciones_lecturas
  where red = any($1::text[]) and instante > now() - interval '8 days' and instante <= now() + interval '1 hour'
+   and not ${SOLO_LLUVIA_DIARIA}
+ group by 1, 2`;
+/** [30/12] La lluvia diaria, aparte, con ventanas de 48 h (siempre tienen adentro al menos un día ya cargado): d = 0, las
+ *  últimas 48 h; d = 1 … 6, las 48 h que terminan hace d días (la serie de su mediana; entra justo en los 8 días). */
+export const VENTANAS_DIARIA = 7;
+export const SQL_DIARIA_VENTANAS = `
+select red, k as d, count(distinct estacion_id)::int as n
+  from public.estaciones_lecturas cross join generate_series(0, ${VENTANAS_DIARIA - 1}) as k
+ where red = any($1::text[]) and instante > now() - interval '8 days' and instante <= now() + interval '1 hour'
+   and ${SOLO_LLUVIA_DIARIA}
+   and instante > now() - make_interval(hours => 24 * k + 48) and (k = 0 or instante <= now() - make_interval(hours => 24 * k))
  group by 1, 2`;
 export const SQL_LECTURAS_ULTIMO = `
 select red, max(leido_en) as ultimo from public.estaciones_lecturas where red = any($1::text[]) group by red`;
@@ -77,6 +93,18 @@ async function leerBase(db, redes, claves = {}) {
       const id = porRed[f.red]; const d = Number(f.d);
       if (!id || !(d >= 0 && d < VENTANAS)) continue;
       if (d === 0) out[id].n24 = Number(f.n) || 0; else out[id].serie[d - 1] = Number(f.n) || 0;
+    }
+    for (const f of await db.q(SQL_DIARIA_VENTANAS, [nombres], 'vigia_diaria')) {
+      const id = porRed[f.red]; const d = Number(f.d);
+      if (!id || !(d >= 0 && d < VENTANAS_DIARIA)) continue;
+      const x = out[id].diaria ||= { n48: 0, serie: Array(VENTANAS_DIARIA - 1).fill(0) };
+      if (d === 0) x.n48 = Number(f.n) || 0; else x.serie[d - 1] = Number(f.n) || 0;
+    }
+    /* una red que SÓLO informa lluvia diaria (ninguna otra lectura en los 8 días) se cuenta por ella, con sus 48 h: no queda en
+       cero. Si en la semana tuvo otra cosa, no: ahí el cero de las 24 h es una caída de verdad. */
+    for (const r of lect) {
+      const x = out[r.id];
+      if (x.diaria && x.n24 === 0 && x.serie.every((n) => n === 0)) Object.assign(x, { n24: x.diaria.n48, serie: [...x.diaria.serie], soloDiaria: true });
     }
     for (const f of await db.q(SQL_LECTURAS_ULTIMO, [nombres], 'vigia_ultimo')) {
       const id = porRed[f.red]; if (id) out[id].ultimoDato = msDe(f.ultimo);

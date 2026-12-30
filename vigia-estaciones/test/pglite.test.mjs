@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SIN_PGLITE, PGlite } from '../../estaciones-parseo/test/ayuda.mjs';
 import { conectarPglite } from '../../estaciones-parseo/lib/base.mjs';
-import { leerTodo, registrarLatido } from '../lib/lectura.mjs';
+import { leerTodo, registrarLatido, SQL_LECTURAS_VENTANAS, SOLO_LLUVIA_DIARIA } from '../lib/lectura.mjs';
 import { evaluarAhora } from '../vigia-estaciones.mjs';
 import { r2Falso, MARCA_MENDOZA } from './escenario.mjs';
 
@@ -162,4 +162,67 @@ test('[21/12] SIPAN sólo con la estación callada: «sin dato» y «24 h» en c
   const v = await evaluarAhora({ db, almacen: r2Falso({ ahoraMs: ahora }), ahoraMs: ahora });
   const sipan = v.porRed.find((r) => r.id === 'sipan');
   assert.ok(sipan.condiciones.some((c) => c.clave === 'sin-dato:sipan'), JSON.stringify(sipan.condiciones.map((c) => c.clave)));
+});
+
+/* [30/12 · informe estaciones-flojas] LA LLUVIA DIARIA del INA lleva instante 12Z y entra ~4 h después. El peor momento (12Z-16Z):
+   la última cargada tiene más de 24 h. i1-i6 = temperatura cada hora; d1-d3 = sólo lluvia diaria, la última hace 25 h.
+   e1 = Entre Ríos, UNA fila por día con temperatura y lluvia de 1440 min: es una lectura completa, cuenta en las 24 h.
+   BCP = una red de mentira que sólo informa lluvia diaria: no puede quedar en cero. SIGA = tenía temperatura y la perdió hace
+   3 días, pero sigue la lluvia diaria: eso ES una caída. */
+async function conDiaria() {
+  const db = await base();
+  await db.pg.exec('reset role');
+  const lluvia = (red, pref, n) => `
+    insert into estaciones (red, estacion_id) select '${red}', '${pref}' || g from generate_series(1, ${n}) g;
+    insert into estaciones_lecturas (red, estacion_id, instante, lluvia_mm, lluvia_periodo_min, firma, leido_en)
+      select '${red}', '${pref}' || g, now() - make_interval(hours => 25 + 24 * d), 0, 1440, md5('x' || g || d), now() - make_interval(hours => 21 + 24 * d)
+        from generate_series(1, ${n}) g, generate_series(0, 8) d;`;
+  const temp = (red, pref, n, desde) => `
+    insert into estaciones (red, estacion_id) select '${red}', '${pref}' || g from generate_series(1, ${n}) g;
+    insert into estaciones_lecturas (red, estacion_id, instante, temp_c, firma, leido_en)
+      select '${red}', '${pref}' || g, now() - make_interval(hours => h), 20, md5('t' || g || h), now() - make_interval(hours => h)
+        from generate_series(1, ${n}) g, generate_series(${desde}, 9 * 24) h;`;
+  await db.pg.exec(temp('INA_ALERTA', 'i', 6, 0) + lluvia('INA_ALERTA', 'd', 3) + lluvia('BCP_RT', 'b', 4)
+    + temp('SIGA_RT', 't', 5, 72) + lluvia('SIGA_RT', 'll', 5) + `
+    insert into estaciones (red, estacion_id) values ('ER_HIDRAULICA', 'e1');
+    insert into estaciones_lecturas (red, estacion_id, instante, temp_c, lluvia_mm, lluvia_periodo_min, firma, leido_en)
+      select 'ER_HIDRAULICA', 'e1', now() - make_interval(hours => 2 + 24 * d), 20, 0, 1440, md5('e' || d), now() - make_interval(hours => 1 + 24 * d) from generate_series(0, 8) d;`);
+  await db.pg.exec('set role colector_estaciones');
+  return db;
+}
+
+test('[30/12] la lluvia diaria del INA no entra en las 24 h ni en la mediana, y va aparte en 48 h', opts, async () => {
+  const db = await conDiaria();
+  const ahora = Date.parse((await db.q('select now() as n'))[0].n);
+  const { porRed } = await leerTodo({ db, almacen: null, ahoraMs: ahora });
+  const ina = porRed.ina.datos;
+  assert.equal(ina.n24, 6);
+  assert.deepEqual(ina.serie, Array(7).fill(6));
+  assert.deepEqual(ina.diaria, { n48: 3, serie: Array(6).fill(3) });
+  assert.equal(ina.soloDiaria, undefined);
+  assert.equal(porRed.weatherlink.datos.diaria, undefined);
+  assert.equal(porRed.entrerios.datos.n24, 1, 'una fila diaria CON temperatura es una estación viva');
+  assert.deepEqual(porRed.entrerios.datos.serie, Array(7).fill(1));
+  // control negativo: la consulta de antes da 6 contra 9 (el aviso falso de «flojas»)
+  const antes = SQL_LECTURAS_VENTANAS.replace(`   and not ${SOLO_LLUVIA_DIARIA}\n`, '');
+  assert.notEqual(antes, SQL_LECTURAS_VENTANAS);
+  const f = Object.fromEntries((await db.q(antes, [['INA_ALERTA']])).map((x) => [x.d, x.n]));
+  assert.deepEqual([f[0], f[1], f[7]], [6, 9, 9]);
+  await db.cerrar();
+});
+
+test('[30/12] una red de SÓLO lluvia diaria no queda en cero; una que perdió la temperatura, sí avisa', opts, async () => {
+  const db = await conDiaria();
+  const ahora = Date.parse((await db.q('select now() as n'))[0].n);
+  const { porRed } = await leerTodo({ db, almacen: null, ahoraMs: ahora });
+  assert.equal(porRed.bcp.datos.n24, 4);
+  assert.deepEqual(porRed.bcp.datos.serie, Array(6).fill(4));
+  assert.equal(porRed.bcp.datos.soloDiaria, true);
+  assert.equal(porRed.siga.datos.n24, 0);
+  assert.equal(porRed.siga.datos.diaria.n48, 5);
+  const v = await evaluarAhora({ db, almacen: r2Falso({ ahoraMs: ahora }), ahoraMs: ahora });
+  const claves = v.dec.nuevos.map((c) => c.clave);
+  assert.ok(!claves.includes('caida:bcp') && !claves.includes('caida:ina'), claves.join(','));
+  assert.ok(claves.includes('caida:siga'), claves.join(','));
+  await db.cerrar();
 });
