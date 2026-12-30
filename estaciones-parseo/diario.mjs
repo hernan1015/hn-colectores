@@ -2,8 +2,8 @@
 // fila por (red, estación, día local). USO INTERNO. Directiva 138b + pedido del maker del 22/12.
 //   · Lee R2 con el MISMO parseo que parsear.mjs (fuentes/*.mjs + lib/calidad.mjs) y arma el día con lib/diario.mjs.
 //   · SÓLO LEE R2 (el almacén congelado de lib/almacen.mjs) y no le pide nada a ninguna fuente.
-//   · IDEMPOTENTE: la fila se reescribe sólo si cambió algo Y la nueva no tiene menos lecturas que la guardada (un hueco
-//     nunca pisa un día con dato). No toca filas de otros escritores (SNIH, SIPAN): sólo las de origen = lib/diario VERSION.
+//   · IDEMPOTENTE: la fila se reescribe sólo si cambió algo Y no empeora la guardada: no pierde variables, horas ni casillas,
+//     y trae las mismas lecturas o más, o completa una mínima, máxima o variable que faltaba (un hueco nunca pisa un dato). No toca filas de otros escritores (SNIH, SIPAN): sólo las de origen = lib/diario VERSION.
 //   · Sin la migración 0178 aplicada no escribe NADA: sale con `diario: esquema_0178_sin_aplicar`.
 //   · [30/12] LAS CLAVES SALEN DE LAS MARCAS _rondas/<hora>.json (GET, clase B), como en parsear.mjs, y no de un LIST por
 //     fuente y día (clase A: eran 120 por día). El LIST queda de respaldo, sólo para el día que lo necesita (clavesDelDia).
@@ -15,6 +15,7 @@
 //   node estaciones-parseo/diario.mjs --desde 2026-11-15 --hasta 2026-12-21     el relleno
 //   … --seco [--carpeta D]                                     R2 (o una carpeta) → PGlite en memoria, no toca la base
 //   … --fuentes weatherlink,ina                                sólo esas
+//   … --limite MS                                              no pedir nada más después de ese instante (lib/lanzar-diario.mjs)
 import { fileURLToPath } from 'node:url';
 import { FUENTES } from './fuentes/index.mjs';
 import { limpiar, VARIABLES } from './lib/calidad.mjs';
@@ -44,8 +45,9 @@ const COLS = [
   ['tmin_noche_c', 'numeric'], ['tmin_noche_en', 'timestamptz'], ['noche_registros', 'smallint'], ['noche_esperados', 'smallint'],
   ['crudo', 'jsonb'],
 ];
-const CAMBIA = ['hueco', 'registros_validos', 'lecturas_n', 'tmin_c', 'tmax_c', 'temp_media_c', 'hum_media_pct', 'viento_medio_ms', 'racha_max_ms',
-  'rad_mj_m2', 'lluvia_mm', 'lluvia_origen', 'lluvia_completa', 'tmin_noche_c', 'noche_registros', 'muestreo_min'];
+/* Lo que un día guardado no puede perder: si estaba, tiene que seguir estando */
+const NO_PERDER = ['tmin_c', 'tmax_c', 'temp_media_c', 'hum_media_pct', 'viento_medio_ms', 'racha_max_ms', 'rad_mj_m2', 'lluvia_mm', 'tmin_noche_c'];
+const CONTENIDO = COLS.map(([c]) => c).filter((c) => c !== 'fecha');
 
 export const SQL_ESTACIONES_FALTANTES = `
 insert into public.estaciones (red, estacion_id, nombre, lat, lon, precision_ubicacion, fuente_ubicacion, activa, metadatos, actualizado_en)
@@ -62,8 +64,16 @@ select $1, x.estacion_id, ${COLS.map(([c]) => 'x.' + c).join(', ')}, now()
 on conflict (red, estacion_id, fecha) do update set
   ${COLS.filter(([c]) => c !== 'fecha').map(([c]) => `${c} = excluded.${c}`).join(', ')}, leido_en = now()
 where o.origen = excluded.origen
-  and (o.hueco or coalesce(excluded.lecturas_n, 0) >= coalesce(o.lecturas_n, 0))
-  and (${CAMBIA.map((c) => 'o.' + c).join(', ')}) is distinct from (${CAMBIA.map((c) => 'excluded.' + c).join(', ')})
+  and (${CONTENIDO.map((c) => 'o.' + c).join(', ')}) is distinct from (${CONTENIDO.map((c) => 'excluded.' + c).join(', ')})
+  and (o.hueco or (not excluded.hueco
+    -- no empeora: no pierde ninguna variable, ni horas, ni casillas, ni una lluvia completa …
+    and ${NO_PERDER.map((c) => `(o.${c} is null or excluded.${c} is not null)`).join(' and ')}
+    and coalesce(excluded.horas_validas, 0) >= coalesce(o.horas_validas, 0)
+    and (o.muestreo_min is distinct from excluded.muestreo_min or coalesce(excluded.registros_validos, 0) >= coalesce(o.registros_validos, 0))
+    and (o.lluvia_completa is not true or excluded.lluvia_completa is true)
+    -- … y trae al menos las mismas lecturas, o completa algo que faltaba (llegó la madrugada, aunque no haya más lecturas)
+    and (coalesce(excluded.lecturas_n, 0) >= coalesce(o.lecturas_n, 0)
+      or ${NO_PERDER.map((c) => `(o.${c} is null and excluded.${c} is not null)`).join(' or ')})))
 returning (xmax = 0) as nueva`;
 
 const HORA_MS = 3600e3;
@@ -250,15 +260,17 @@ export function ventanaDiaria(ahoraMs, dias = 3) {
 /** ¿Le toca al parseo horario armar el diario? A las 04, 12 y 20 h ARG (tres oportunidades por día: si una ronda se cae, la
  *  siguiente lo hace; es idempotente). */
 export const HORAS_DIARIO = Object.freeze([4, 12, 20]);
-/** Hasta cuándo puede leer el diario dentro de la cadena: un minuto antes de la hora en punto. La cadena calcula la próxima
- *  ronda DESPUÉS del parseo («la hora siguiente, minuto 11»): si el diario cruza la hora, esa ronda no se hace y el dato se
- *  pierde para siempre. El diario se puede repetir; la ronda, no. */
-export const limiteDiario = (ahoraMs) => (Math.floor(ahoraMs / HORA_MS) + 1) * HORA_MS - 60e3;
+/** El orden de las fuentes gira en cada oportunidad: si el tiempo se corta siempre a la misma altura, no son siempre las
+ *  mismas las que quedan sin hacer. */
+export function rotar(fuentes, ahoraMs) {
+  const k = Math.floor(ahoraMs / (8 * HORA_MS)) % (fuentes.length || 1);
+  return [...fuentes.slice(k), ...fuentes.slice(0, k)];
+}
 export const diarioToca = (ahoraMs) => HORAS_DIARIO.includes(new Date(ahoraMs - 3 * 3600e3).getUTCHours());
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 export function opciones(argv, ahora = Date.now()) {
-  const o = { seco: false, carpeta: null, dias: 3, desde: null, hasta: null, fuentes: null };
+  const o = { seco: false, carpeta: null, dias: 3, desde: null, hasta: null, fuentes: null, limite: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seco') o.seco = true;
@@ -267,6 +279,7 @@ export function opciones(argv, ahora = Date.now()) {
     else if (a === '--desde') o.desde = argv[++i];
     else if (a === '--hasta') o.hasta = argv[++i];
     else if (a === '--fuentes') o.fuentes = String(argv[++i]).split(',');
+    else if (a === '--limite') { o.limite = Number(argv[++i]); if (!Number.isFinite(o.limite)) throw new Error('límite mal'); }
     else throw new Error('opción desconocida');
   }
   if (o.desde || o.hasta) {
@@ -285,10 +298,10 @@ async function principal() {
   if (o.carpeta && !o.seco) throw new Error('--carpeta va sólo con --seco');
   const almacen = o.carpeta ? almacenDeCarpeta(o.carpeta) : almacenDeR2();
   const db = o.seco ? await conectarPgliteDiario(conectarPglite) : await conectarPg({ url: process.env.PARSEO_PG_URL });
-  const fuentes = o.fuentes ? FUENTES_DIARIO.filter((f) => o.fuentes.includes(f.id)) : FUENTES_DIARIO;
+  const fuentes = o.fuentes ? FUENTES_DIARIO.filter((f) => o.fuentes.includes(f.id)) : rotar(FUENTES_DIARIO, Date.now());
   try {
-    const r = await correrDiario({ almacen, db, desde: o.desde, hasta: o.hasta, fuentes });
-    console.log(JSON.stringify({ modo: o.seco ? 'seco' : 'real', ...r }));
+    const r = await correrDiario({ almacen, db, desde: o.desde, hasta: o.hasta, fuentes, limite: o.limite });
+    console.log(JSON.stringify({ diario: true, modo: o.seco ? 'seco' : 'real', ...r }));
     if (!r.ok) process.exitCode = 1;
   } finally { await db.cerrar(); }
 }

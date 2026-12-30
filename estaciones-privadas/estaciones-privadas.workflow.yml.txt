@@ -45,6 +45,7 @@ jobs:
         env:
           PARSEO_ON: ${{ vars.ESTACIONES_PARSEO_ON }}
           ESTACIONES_HELADAS: ${{ vars.ESTACIONES_HELADAS }}
+          ESTACIONES_DIARIO: ${{ vars.ESTACIONES_DIARIO }}   # el diario de estaciones_obs: apagado salvo que valga 'si'
           PARSEO_R2_ACCESS_KEY_ID: ${{ secrets.PARSEO_R2_ACCESS_KEY_ID }}
           PARSEO_R2_SECRET_ACCESS_KEY: ${{ secrets.PARSEO_R2_SECRET_ACCESS_KEY }}
           PARSEO_PG_URL: ${{ vars.ESTACIONES_PARSEO_ON == 'si' && secrets.SIPAN_PG_URL || '' }}

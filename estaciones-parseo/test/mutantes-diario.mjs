@@ -26,17 +26,35 @@ const MUTANTES = [
   ['lib/diario.mjs', 'lluvia_completa: ultima >= fin - 3600e3', 'lluvia_completa: true', 'el acumulado sin la última hora es completo'],
   ['lib/diario.mjs', 'const n0 = ini - 6 * 3600e3, n1 = ini + 9 * 3600e3;', 'const n0 = ini, n1 = ini + 9 * 3600e3;', 'la noche empieza a las 00'],
   ['diario.mjs', "for (const d of todos) if (d >= primero && d <= ultimo && !s.has(d)) {", 'for (const d of todos) if (!s.has(d)) {', 'huecos fuera del tramo con dato'],
-  ['diario.mjs', "  and (o.hueco or coalesce(excluded.lecturas_n, 0) >= coalesce(o.lecturas_n, 0))\n", '', 'un hueco pisa un día con dato'],
-  ['diario.mjs', 'where o.origen = excluded.origen\n  and', 'where', 'pisa filas de otro escritor'],
   ['diario.mjs', "  if (!(await hayEsquema(db))) return", '  if (false) return', 'escribe sin la 0178'],
   ['diario.mjs', "export const FUENTES_DIARIO = Object.freeze(FUENTES.filter((f) => f.id !== 'weathercloud'));", 'export const FUENTES_DIARIO = FUENTES;', 'lee Weathercloud'],
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "      and coalesce(registros_validos, 0) = 0 and coalesce(lecturas_n, 0) = 0));", "      and true));", 'el CHECK del hueco'],
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "  nuevas constant text[] := array['WEATHERLINK_PUB', 'WEATHERCLOUD_PUB', 'SIGA_RT', 'EEAOC', 'DACC_MZA', 'REM_SL',\n                                  'BCP_RT', 'ER_HIDRAULICA', 'INA_ALERTA'];", "  nuevas constant text[] := array['WEATHERLINK_PUB'];", 'la política sin las redes nuevas'],
-  ['parsear.mjs', "process.env.ESTACIONES_DIARIO !== 'no'", "true", 'el diario sin llave de apagado'],
-  ['lib/diario.mjs', 'MADRUGADA_SIN_DATO_MAX = 1', 'MADRUGADA_SIN_DATO_MAX = 9', 'la mínima sin madrugada pasa por completa'],
-  ['lib/diario.mjs', 'MADRUGADA_SIN_DATO_MAX = 1', 'MADRUGADA_SIN_DATO_MAX = 0', 'una ronda salteada invalida la mínima'],
-  ['lib/diario.mjs', "casillas(lecturas, 'temp_c', 60)", "casillas(lecturas, 'hum_pct', 60)", 'la madrugada se mide con otra variable'],
-  ['lib/diario.mjs', 'horas++; seguidas = 0;', 'horas++;', 'las horas sueltas se suman como seguidas'],
+  // [30/12] lo que no vio su franja no se publica
+  ['lib/diario.mjs', 'const minOk = madrugada.cubierta && dia70', 'const minOk = true', 'la mínima sin madrugada se publica'],
+  ['lib/diario.mjs', 'maxOk = tarde.cubierta && dia70', 'maxOk = true', 'la máxima sin tarde se publica'],
+  ['lib/diario.mjs', 'n >= Math.ceil(COBERTURA_MIN * de) && peor', 'peor', 'huecos alternados: sin mínimo de casillas'],
+  ['lib/diario.mjs', ' && peor <= VACIAS_SEGUIDAS_MAX', '', 'dos horas seguidas vacías pasan'],
+  ['lib/diario.mjs', "const dia70 = casillas(delDia, 'temp_c', pasoEst).size >= COBERTURA_MIN * casillasDia;", 'const dia70 = true;', 'medio día sin datos publica la mínima'],
+  ['lib/diario.mjs', 'paso > MUESTREO_NOMINAL ? n === de : ', '', 'a la de cada 2 h no se le exige toda la franja'],
+  ['lib/diario.mjs', 'pasos[Math.floor(pasos.length / 10)]', 'pasos[pasos.length >> 1]', 'el paso por la mediana: rondas perdidas pasan por estación espaciada'],
+  ['lib/diario.mjs', 'if (ts.length < 9) return MUESTREO_NOMINAL;', 'if (ts.length < 2) return MUESTREO_NOMINAL;', 'paso inventado con pocas lecturas'],
+  ['lib/diario.mjs', 'return Math.min(PASO_MAX, ', 'return Math.max(0, ', 'cada 6 h alcanza para una mínima'],
+  ['lib/diario.mjs', 'parcial[nombre] = v; return null;', 'return null;', 'lo observado se pierde'],
+  ['lib/diario.mjs', "madrugada.cubierta, 'tmin_noche_parcial_c'", "true, 'tmin_noche_parcial_c'", 'la mínima de la noche sin madrugada se publica'],
+  ['lib/diario.mjs', "minOk && maxOk, 'temp_media_parcial_c'", "true, 'temp_media_parcial_c'", 'la media sin madrugada se publica'],
+  // [30/12] reescribir un día
+  ['diario.mjs', 'where o.origen = excluded.origen\n  and', 'where', 'pisa filas de otro escritor'],
+  ['diario.mjs', "    and ${NO_PERDER.map((c) => `(o.${c} is null or excluded.${c} is not null)`).join(' and ')}\n", '', 'un día pierde una variable'],
+  ['diario.mjs', "    and coalesce(excluded.horas_validas, 0) >= coalesce(o.horas_validas, 0)\n    and (o.muestreo_min is distinct from excluded.muestreo_min or coalesce(excluded.registros_validos, 0) >= coalesce(o.registros_validos, 0))\n", '', 'un día pierde horas'],
+  ['diario.mjs', "\n      or ${NO_PERDER.map((c) => `(o.${c} is null and excluded.${c} is not null)`).join(' or ')}", '', 'la madrugada que llega con menos lecturas no corrige'],
+  // [30/12] el tope y la llave
+  ['lib/lanzar-diario.mjs', "hijo.kill('SIGKILL');", '', 'el tope no mata al diario'],
+  ['lib/lanzar-diario.mjs', "env.ESTACIONES_DIARIO === 'si'", "env.ESTACIONES_DIARIO !== 'no'", 'prendido por defecto'],
+  ['lib/lanzar-diario.mjs', 'return [hora + 10 * MIN, ', 'return [', 'el diario pisa la ronda de las hh:11'],
+  ['lib/lanzar-diario.mjs', 'if (duro - ahora < minimo) return', 'if (false) return', 'arranca sin tiempo'],
+  ['parsear.mjs', 'diarioPrendido() && ', '', 'el parseo ignora la llave'],
+  ['diario.mjs', 'return [...fuentes.slice(k), ...fuentes.slice(0, k)];', 'return [...fuentes];', 'el orden no gira'],
   // [30/12] las claves desde las marcas, el tiempo y los reintentos
   ['diario.mjs', "      if (ks) return { claves: ks, listados: 0 };\n", '', 'el LIST por fuente y día de antes'],
   ['diario.mjs', 'marcas && marcas.some((m) => m.marca !== null)', 'marcas', 'un día sin ninguna marca queda vacío en vez de listarse'],
@@ -47,7 +65,6 @@ const MUTANTES = [
   ['diario.mjs', "if (limite != null && reloj() >= limite) throw errorCon('sin_tiempo');", '', 'sin límite de tiempo'],
   ['diario.mjs', 'tanda[i % LECTURAS_A_LA_VEZ]', 'tanda[0]', 'la tanda mezcla las rondas'],
   ['diario.mjs', 'if (i >= INTENTOS || ', 'if (true || ', 'sin reintentos'],
-  ['parsear.mjs', ', limite: limiteDiario(o.ahora)', '', 'el diario puede cruzar la hora y comerse una ronda'],
 ];
 
 const tmp = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'mutantes-diario-'));
@@ -58,10 +75,12 @@ for (const [i, [arch, de, a, que]] of MUTANTES.entries()) {
   fs.cpSync(path.join(REPO, 'estaciones-parseo'), path.join(dest, 'estaciones-parseo'), { recursive: true });
   fs.cpSync(path.join(REPO, 'sipan-alto-valle', 'lib'), path.join(dest, 'sipan-alto-valle', 'lib'), { recursive: true });
   fs.cpSync(path.join(REPO, 'sipan-alto-valle', 'migracion'), path.join(dest, 'sipan-alto-valle', 'migracion'), { recursive: true });
+  fs.mkdirSync(path.join(dest, 'estaciones-privadas'));
+  fs.copyFileSync(path.join(REPO, 'estaciones-privadas', 'estaciones-privadas.workflow.yml.txt'), path.join(dest, 'estaciones-privadas', 'estaciones-privadas.workflow.yml.txt'));
   const p = path.join(dest, 'estaciones-parseo', arch);
   const t = fs.readFileSync(p, 'utf8');
   if (!t.includes(de)) { console.log(`?? ${i} no encontré el texto: ${que}`); vivos.push(que + ' (no aplicado)'); continue; }
-  fs.writeFileSync(p, t.replace(de, a));
+  fs.writeFileSync(p, t.replace(de, () => a));
   const r = spawnSync(process.execPath, ['--test', 'test/diario.test.mjs'], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
   if (r.status !== 0) { muertos++; console.log(`muerto  ${i} ${que}`); } else { vivos.push(que); console.log(`VIVO    ${i} ${que}`); }
   fs.rmSync(dest, { recursive: true, force: true });

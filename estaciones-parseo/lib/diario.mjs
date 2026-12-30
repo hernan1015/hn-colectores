@@ -9,14 +9,19 @@
 //     lecturas, no los extremos de la consola: la mínima verdadera puede ser más baja. `muestreo_min` lo dice (0147).
 //       - lecturas instantáneas → muestreo_min = el paso nominal de la ronda (60 min). Las mini-rondas de heladas (10 min,
 //         mayo-septiembre de 0 a 9 h) suman lecturas, pero NO cambian el paso declarado (sería mentir sobre el día entero);
+//       - la estación que informa cada 2 o 3 h declara 120 o 180: se le espera lo que manda, no una por hora;
 //       - registros de consola (Entre Ríos, la serie de 10 min del SIGA) → la mediana del paso entre registros, a la grilla.
 //   · VÁLIDOS Y ESPERADOS: el día se parte en casillas de `muestreo_min`; `registros_validos` = casillas con al menos una
 //     temperatura válida (nunca más que las esperadas, aunque haya lecturas de más); `registros_esperados` = 1440 / paso.
 //     Una lectura con la temperatura en NULL (imposible o faltante) NO cuenta.
-//   · LA MÍNIMA SIN MADRUGADA (30/12): válidos/esperados dice CUÁNTAS casillas faltan, no CUÁLES. Un día con 21 de 24 puede
-//     haber perdido justo de 0 a 2 h (le pasa al INA). `crudo.tmin_completa` = false si entre las 00 y las 09 h locales hay
-//     2 horas seguidas o más sin temperatura: la tmin de esa fila es un TECHO (la verdadera pudo ser más baja).
-//     `crudo.madrugada_horas` = cuántas de esas 9 horas tienen temperatura. Va en `crudo` para no pedir otra migración.
+//   · LA MÍNIMA SIN MADRUGADA Y LA MÁXIMA SIN TARDE NO SE PUBLICAN (30/12): válidos/esperados dice CUÁNTAS casillas faltan, no
+//     CUÁLES. Un día con 21 de 24 puede haber perdido justo de 0 a 2 h (le pasa al INA). tmin_c va NULL si la franja de 00
+//     a 09 h no está cubierta, y tmax_c si no lo está la de 12 a 19 h; lo observado queda en crudo.tmin_parcial_c /
+//     crudo.tmax_parcial_c, así ningún lector lo toma por la mínima o la máxima del día. Franja cubierta (estación horaria):
+//       - al menos el 70 % de sus casillas (7 de 9 y 5 de 7), Y nunca 2 seguidas vacías;
+//       - y el día entero con al menos el 70 % de las casillas (la mínima puede caer a las 23 h con un frente).
+//     La estación que informa cada 2 o 3 h se mide con SU paso (pasoDeEstacion) y necesita TODAS las casillas de la franja.
+//     Con el mismo criterio: tmin_noche_c pide la madrugada, y temp_media_c, las dos franjas.
 //   · HUECO: un día sin ninguna lectura válida es `hueco = true`, con TODAS las variables en NULL. NUNCA se rellena: ni con
 //     el día anterior, ni interpolado, ni con 0. Un día con pocas lecturas no es hueco: es incompleto (válidos < esperados).
 //   · LA LLUVIA DEL DÍA, por orden de preferencia y SIN mezclar orígenes:
@@ -38,8 +43,11 @@ export const MUESTREO_NOMINAL = 60;               // la ronda: una por hora
 export const GRILLA = [1, 5, 10, 15, 20, 30, 60, 120, 180, 360, 720, 1440];
 export const LLUVIA_COMPLETA = 0.95;
 export const RAD_MIN = 0.9;
-export const MADRUGADA_HORAS = 9;                 // de 00 a 09 h locales: donde cae casi siempre la mínima
-export const MADRUGADA_SIN_DATO_MAX = 1;          // horas SEGUIDAS sin temperatura que se toleran
+export const MADRUGADA = Object.freeze([0, 9]);   // horas locales [desde, hasta): donde cae casi siempre la mínima
+export const TARDE = Object.freeze([12, 19]);     // y la máxima
+export const COBERTURA_MIN = 0.7;                 // de las casillas de la franja, y de las del día
+export const VACIAS_SEGUIDAS_MAX = 1;             // en una estación horaria
+export const PASO_MAX = 180;                      // más espaciada que esto no alcanza para una mínima ni una máxima
 const DIA_MS = 864e5;
 
 /** ms → minuto del día LOCAL (0..1439). */
@@ -116,14 +124,28 @@ export function lluviaDelDia(dia, lecturas) {
   return { lluvia_mm: null, lluvia_origen: null, lluvia_completa: null, hora_corte: '00:00' };
 }
 
-/** ¿La mínima del día vio la madrugada? → { tmin_completa, madrugada_horas } (ver las reglas arriba). */
-export function madrugada(lecturas) {
-  const con = new Set(casillas(lecturas, 'temp_c', 60).keys());
-  let horas = 0, seguidas = 0, peor = 0;
-  for (let h = 0; h < MADRUGADA_HORAS; h++) {
-    if (con.has(h)) { horas++; seguidas = 0; } else peor = Math.max(peor, ++seguidas);
+/**
+ * Cada cuánto informa la ESTACIÓN, en minutos: 60, 120 o 180. Sale de TODAS sus lecturas con temperatura (los días leídos),
+ * con el percentil 10 de los pasos y no la mediana: si alguna vez informó cada hora, se le espera cada hora, y las rondas
+ * que perdimos nosotros no la hacen pasar por una estación más espaciada. Con pocas lecturas: 60 (lo más exigente).
+ */
+export function pasoDeEstacion(lecturas) {
+  const ts = [...new Set(lecturas.filter((l) => ok(l.temp_c)).map((l) => l.instante))].sort((a, b) => a - b);
+  if (ts.length < 9) return MUESTREO_NOMINAL;
+  const pasos = ts.slice(1).map((t, i) => (t - ts[i]) / 60e3).sort((a, b) => a - b);
+  return Math.min(PASO_MAX, Math.max(MUESTREO_NOMINAL, aGrilla(pasos[Math.floor(pasos.length / 10)])));
+}
+
+/** ¿Las lecturas cubren la franja [desde, hasta) de horas locales? `paso`: 60, 120 o 180. → { cubierta, n, de } en casillas. */
+export function cobertura(lecturas, [desde, hasta], paso = MUESTREO_NOMINAL) {
+  const con = casillas(lecturas, 'temp_c', paso);
+  const de = Math.floor((hasta - desde) * 60 / paso);
+  let n = 0, seguidas = 0, peor = 0;
+  for (let c = desde * 60 / paso; c < desde * 60 / paso + de; c++) {
+    if (con.has(c)) { n++; seguidas = 0; } else peor = Math.max(peor, ++seguidas);
   }
-  return { tmin_completa: con.size ? peor <= MADRUGADA_SIN_DATO_MAX : null, madrugada_horas: horas };
+  const cubierta = paso > MUESTREO_NOMINAL ? n === de : n >= Math.ceil(COBERTURA_MIN * de) && peor <= VACIAS_SEGUIDAS_MAX;
+  return { cubierta, n, de };
 }
 
 /** La fila de un día SIN dato: hueco. Todo NULL, nada rellenado. */
@@ -139,12 +161,12 @@ const VARS_DIA = ['temp_c', 'hum_pct', 'viento_ms', 'racha_ms', 'lluvia_mm', 'll
 const tieneAlgo = (l) => VARS_DIA.some((k) => ok(l[k]));
 
 /** El resumen de UN día local de una estación. `lecturas` = TODAS las de la estación (de cualquier día: se filtra acá). */
-export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL } = {}) {
+export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst = pasoDeEstacion(lecturas) } = {}) {
   const ini = inicioLocal(dia), fin = ini + DIA_MS;
   const delDia = lecturas.filter((l) => l.instante >= ini && l.instante < fin && !(l.lluvia_periodo_min === 1440));
   const conDato = delDia.filter(tieneAlgo);
   const ll = lluviaDelDia(dia, lecturas);
-  const paso = muestreoDelDia(delDia, nominal);
+  const paso = muestreoDelDia(delDia, Math.max(nominal, pasoEst));
   if (!conDato.length && ll.lluvia_mm == null) return filaHueco(dia, paso);
 
   const esperados = Math.round(1440 / paso);
@@ -165,14 +187,26 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL } = {}) {
   for (const l of noche) if (!mn || l.temp_c < mn.temp_c) mn = l;
   const nocheEsp = Math.round(900 / paso);
 
+  /* lo que no vio su franja no se publica: va a crudo con un nombre que lo dice */
+  const madrugada = cobertura(delDia, MADRUGADA, pasoEst), tarde = cobertura(delDia, TARDE, pasoEst);
+  const casillasDia = 1440 / pasoEst;
+  const dia70 = casillas(delDia, 'temp_c', pasoEst).size >= COBERTURA_MIN * casillasDia;
+  const minOk = madrugada.cubierta && dia70, maxOk = tarde.cubierta && dia70;
+  const parcial = {};
+  const publicar = (v, completa, nombre) => { if (v == null || completa) return v; parcial[nombre] = v; return null; };
+  const tmin = publicar(temps.length ? redondear(Math.min(...temps), 2) : null, minOk, 'tmin_parcial_c');
+  const tmax = publicar(temps.length ? redondear(Math.max(...temps), 2) : null, maxOk, 'tmax_parcial_c');
+  const tmed = publicar(t.size ? redondear(media([...t.values()].map(media)), 2) : null, minOk && maxOk, 'temp_media_parcial_c');
+  const tnoche = publicar(mn ? redondear(mn.temp_c, 2) : null, madrugada.cubierta, 'tmin_noche_parcial_c');
+
   return {
     fecha: dia, hueco: false, origen: VERSION, muestreo_min: paso,
     registros_validos: Math.min(t.size, esperados), registros_esperados: esperados,
     horas_validas: horas.size ? horas.size : (ll.lluvia_mm != null ? null : 0),
     lecturas_n: conDato.length + (ll.lluvia_origen === 'total_diario_fuente' ? 1 : 0),
-    tmin_c: temps.length ? redondear(Math.min(...temps), 2) : null,
-    tmax_c: temps.length ? redondear(Math.max(...temps), 2) : null,
-    temp_media_c: t.size ? redondear(media([...t.values()].map(media)), 2) : null,
+    tmin_c: tmin,
+    tmax_c: tmax,
+    temp_media_c: tmed,
     hum_media_pct: hum.length ? redondear(media(hum), 1) : null,
     hum_min_pct: hum.length ? redondear(Math.min(...hum), 1) : null,
     hum_max_pct: hum.length ? redondear(Math.max(...hum), 1) : null,
@@ -181,11 +215,12 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL } = {}) {
     rad_mj_m2: radOk ? redondear(media([...rad.values()].map(media)) * 0.0864, 2) : null,
     rad_registros: rad.size ? Math.min(rad.size, esperados) : null,
     ...ll,
-    tmin_noche_c: mn ? redondear(mn.temp_c, 2) : null,
-    tmin_noche_en: mn ? new Date(mn.instante).toISOString() : null,
+    tmin_noche_c: tnoche,
+    tmin_noche_en: tnoche != null ? new Date(mn.instante).toISOString() : null,
     noche_registros: noche.length ? Math.min(nocheCas.size, nocheEsp) : null,
     noche_esperados: noche.length ? nocheEsp : null,
-    crudo: { v: 1, ...madrugada(delDia), n: { t: temps.length, h: hum.length, v: vie.length, r: rad.size } },
+    crudo: { v: 1, ...(temps.length ? { tmin_completa: minOk, tmax_completa: maxOk } : {}), ...parcial,
+      madrugada: [madrugada.n, madrugada.de], tarde: [tarde.n, tarde.de], n: { t: temps.length, h: hum.length, v: vie.length, r: rad.size } },
   };
 }
 
@@ -200,10 +235,11 @@ export function diasDeEstacion(lecturas, { desde, hasta, nominal = MUESTREO_NOMI
   const orden = [...conDato].sort();
   if (!orden.length) return [];
   const primero = orden[0], ultimo = orden[orden.length - 1];
+  const pasoEst = pasoDeEstacion(lecturas);
   const filas = [];
   for (const dia of diasEntre(desde, hasta)) {
     if (dia < primero || dia > ultimo) continue;
-    const f = resumenDia(dia, lecturas, { nominal });
+    const f = resumenDia(dia, lecturas, { nominal, pasoEst });
     filas.push(f);
   }
   return filas;

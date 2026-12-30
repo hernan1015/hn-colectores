@@ -6,8 +6,8 @@
 # parseo horario de colector-estaciones-privadas (parsear.mjs → diario.mjs a las 04, 12 y 20 h ARG).
 #   · SECO por defecto: lee R2 y escribe en una PGlite en memoria que se tira al terminar (no toca la base).
 #   · REAL: además la llave ESTACIONES_PARSEO_ON = 'si' (la misma del parseo) y la 0178 aplicada; sin la 0178 no escribe nada.
-#   · IDEMPOTENTE: se puede correr las veces que haga falta; un día ya guardado sólo cambia si la nueva cuenta tiene igual o
-#     más lecturas. Los días sin archivos quedan como hueco (nunca rellenados).
+#   · IDEMPOTENTE: se puede correr las veces que haga falta; un día ya guardado sólo cambia si la nueva cuenta no pierde
+#     nada y trae más, o completa lo que faltaba. Los días sin archivos quedan como hueco (nunca rellenados).
 # Los secretos (sólo por nombre; ya existen, son los del parseo): R2_ACCOUNT_ID, R2_BUCKET, PARSEO_R2_ACCESS_KEY_ID,
 #   PARSEO_R2_SECRET_ACCESS_KEY (R2 de SÓLO LECTURA) y SIPAN_PG_URL (el rol colector_estaciones, por el pooler).
 # El registro de Actions es PÚBLICO: el job imprime sólo cantidades y categorías (diario.mjs · soloCantidades).

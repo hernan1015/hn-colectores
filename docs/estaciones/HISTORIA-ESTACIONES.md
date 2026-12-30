@@ -8,10 +8,12 @@ La causa del corte del 28-30/11 en R2 la investiga otro agente (cambio de repart
 
 - **La 0178 está aplicada** desde el 22/12 (la corrió local en el editor del maker). Donde más abajo diga «si se corre la 0178», ya está.
 - **Por qué `estaciones_obs` sigue sólo con SNIH e INTA_SIPAN_AV:** el armado del diario vive en esta rama (PR #35) y la rama no se mergeó. En `main` ningún código de las estaciones privadas escribe esa tabla. No falta nada en la base.
-- **Al mergear, el diario se prende solo:** la llave `ESTACIONES_PARSEO_ON` ya está en `si`. El workflow de la cadena no le pasa `ESTACIONES_DIARIO` al job, así que una variable del repo no alcanza para apagarlo.
+- **Mergear no prende nada:** el diario tiene llave propia, `ESTACIONES_DIARIO`, apagada salvo que valga `si`. Además, el workflow de la cadena todavía no se la pasa al job (§7, paso 6).
 - **Cambios del 30/12**, al traer `main`:
   - las claves de las rondas salen de las marcas `_rondas/<hora>.json` (GET), como en `parsear.mjs`. Antes eran 120 LIST por día (clase A); ahora, 0 fuera de la temporada de heladas. El LIST queda de respaldo para el día que lo necesita;
-  - el diario deja de leer un minuto antes de la hora en punto. La cadena calcula la ronda siguiente después del parseo: si el diario cruza la hora, se pierde esa ronda;
+  - el diario va en un proceso aparte con un tope que lo mata (§3): no puede atrasar una ronda;
+  - una mínima sin la madrugada, o una máxima sin la tarde, no se publican: van NULL (§2);
+  - un día guardado no empeora, y uno incompleto se corrige cuando llega lo que faltaba (§2);
   - lee R2 de a 6 archivos y reintenta hasta 3 veces un tropiezo (no un 4xx).
 
 ### Días guardados en R2, por red (15/11 al 30/12, 46 días argentinos)
@@ -39,7 +41,7 @@ La última ronda contada es la del 30/12 a las 08:11 (la cadena siguiente estaba
 - **EEAOC:** del 20/12 13:10 al 21/12 01:11.
 - **SIGA**, tramos de 6 h: 3/12 17:10, 12/12 06:10, 18/12 14:10, 19/12 00:10 y 15:10, y 20/12 16:11.
 - **Todas, desde el 22/12:** 18 o 19 rondas por día en vez de 24 (15 el 22/12). Del 21 al 29/12 faltan 48 de 216 (§8). WeatherLink, además, queda recortada en las rondas largas (380 de 414 estaciones el 30/12 a las 09 UTC).
-- **INA, la madrugada:** se pierden temperatura y humedad de ~23 a ~02 h. El INA carga la noche de golpe, tarde, y la ronda pide sólo 6 h. **Comprobado** la noche del 30/12 (informe del frente 3). **Inferido** por el tamaño de las respuestas en otras 18 noches, y empezó antes de lo que se creía: 9, 11 al 15, 17, 19 al 30/12 (la del 18/12 no tiene registro). Del 16/11 al 8/12, el 10 y el 16/12 no se ve. Los días figuran «con dato» en la tabla, pero su tmin sale con `tmin_completa = false` si faltan 2 horas seguidas.
+- **INA, la madrugada:** se pierden temperatura y humedad de ~23 a ~02 h. El INA carga la noche de golpe, tarde, y la ronda pide sólo 6 h. **Comprobado** la noche del 30/12 (informe del frente 3). **Inferido** por el tamaño de las respuestas en otras 18 noches, y empezó antes de lo que se creía: 9, 11 al 15, 17, 19 al 30/12 (la del 18/12 no tiene registro). Del 16/11 al 8/12, el 10 y el 16/12 no se ve. Los días figuran «con dato» en la tabla, pero su `tmin_c` sale NULL si faltan 2 horas seguidas.
 
 **Supuesto o dudoso:**
 - **18/12, 02:11 a 09:34:** la cadena murió sin registro. Local contó 20 archivos de WeatherLink ese día en R2 y acá salen 17, así que 3 rondas de ese tramo parecen estar guardadas.
@@ -68,7 +70,7 @@ select fecha, hueco,
   - Sólo hay filas `hueco` entre el primer y el último día con dato de la estación.
   - Antes de que la estación empiece y después de que se calle, **no hay fila**: ausencia de fila = sin dato.
 - **Día incompleto:** `registros_validos < registros_esperados`. Dice cuántas casillas faltan, no cuáles.
-- **¿La mínima vio la madrugada?** `(crudo->>'tmin_completa')::boolean`. `false` = entre las 00 y las 09 h faltan 2 horas seguidas o más de temperatura: la tmin es un **techo**, no se muestra como la mínima del día. `crudo->>'madrugada_horas'` = cuántas de esas 9 horas tienen dato. Para pantalla: tmin sólo «completa» con `tmin_completa` y ≥ 75 % de registros válidos. La noche entera (18 a 09 h) está en `noche_registros` / `noche_esperados`.
+- **tmin/tmax NULL con el día «con dato»:** la franja donde cae el extremo no quedó cubierta (§2). Lo observado está en `crudo->>'tmin_parcial_c'` y `crudo->>'tmax_parcial_c'`: es un techo de la mínima y un piso de la máxima. **No se muestran como la mínima o la máxima del día.**
 - **tmin/tmax son MUESTREADAS:** salen de lecturas cada `muestreo_min` (60 = una por hora). No son los extremos de la consola. La mínima verdadera puede ser más baja. Rotular «mín. muestreada (cada 60 min)».
 - **`lluvia_completa = false`** quiere decir que la lluvia es un **piso**: faltó parte del día.
 - **`hora_corte = '09:00'`** (sólo el INA): la lluvia es la de 9 a 9. El día D va de D 09:00 a D+1 09:00, igual que el SNIH. Las temperaturas de esa fila siguen siendo de 00 a 24.
@@ -122,6 +124,19 @@ Además:
   - registros de consola (Entre Ríos, la serie de 10 min del SIGA) → la mediana entre registros, llevada a la grilla.
 - **Válidos/esperados:** se cuentan casillas de `muestreo_min` con temperatura válida, con tope en las esperadas (1440/paso). Una lectura con la temperatura en NULL (imposible o faltante) **no cuenta**.
 - **Hueco:** un día sin ninguna lectura válida es hueco, todo NULL, **nunca rellenado**.
+- **La mínima y la máxima, sólo si se vio su franja.** Válidos/esperados dice cuántas casillas faltan, no cuáles: con 21 de 24 puede faltar justo la madrugada (le pasa al INA). La protección está en el dato, no en quien lo lee:
+
+  | columna | franja (hora argentina) | estación horaria | cada 2 o 3 h |
+  |---|---|---|---|
+  | `tmin_c` y `tmin_noche_c` | 00 a 09 | 7 de 9 casillas y nunca 2 seguidas vacías | todas |
+  | `tmax_c` | 12 a 19 | 5 de 7 y nunca 2 seguidas vacías | todas |
+  | `temp_media_c` | las dos | las dos | las dos |
+
+  - `tmin_c` y `tmax_c` piden además el 70 % de las casillas del día: la mínima puede caer a la noche, con un frente.
+  - Lo que no pasa va NULL, y lo observado queda en `crudo` como `tmin_parcial_c`, `tmax_parcial_c`, `tmin_noche_parcial_c` o `temp_media_parcial_c`.
+  - **El paso de la estación** sale de todas sus lecturas leídas, con el percentil 10 y no la mediana: si alguna vez informó cada hora, se le espera cada hora. Así, las rondas que perdemos nosotros no la hacen pasar por una estación más espaciada. Más de 3 h no alcanza nunca.
+  - La HR mínima y máxima siguen siendo las de lo observado: nadie las lee todavía.
+- **Reescribir un día guardado:** entra sólo si no pierde ninguna variable, ni horas, ni casillas, ni una lluvia completa; y si trae las mismas lecturas o más, **o** completa algo que faltaba. Por eso una madrugada que llega tarde corrige el día aunque la cantidad de lecturas no cambie.
 - **Lluvia:**
   1. `acumulado_consola`: el **mayor** del día, no la suma. Está completa si hubo una lectura en la última hora;
   2. `suma_registros`: los registros cuyos períodos caen enteros en el día y no se pisan. Está completa con ≥ 95 %;
@@ -131,7 +146,7 @@ Además:
 - **Radiación** en MJ/m² sólo con ≥ 90 % de las casillas.
 - **La noche:** (D−1 18:00, D 09:00].
 
-**Tests** (30/12): `estaciones-parseo/test/diario.test.mjs`, **29/29** con PGlite. Cubren:
+**Tests** (30/12): `estaciones-parseo/test/diario.test.mjs`, **41/41** con PGlite. Cubren:
 - la cuenta pura;
 - el job de punta a punta como el rol con la 0178;
 - la idempotencia: la 2.ª corrida no escribe;
@@ -141,7 +156,7 @@ Además:
 - los CHECK;
 - lo estático del workflow y del enganche.
 
-**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **36/36 muertos**. Entre ellos:
+**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **50/50 muertos**. Entre ellos:
 - **rellenar un hueco** con el día anterior;
 - **usar el día UTC** en vez del local (tres variantes);
 - **contar inválidos** como registros válidos;
@@ -166,18 +181,21 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
 ## 3. El armado diario, dentro del colector (no desde una PC)
 
 - `estaciones-parseo/diario.mjs` arma los días desde R2 con **el mismo parseo** que `parsear.mjs` (`fuentes/*.mjs` + `lib/calidad.mjs`) y hace el upsert.
-- **El enganche** no toca ningún workflow:
-  - `parsear.mjs` ya corre después de **cada ronda horaria** de `colector-estaciones-privadas`;
-  - ahora, a las **04, 12 y 20 h ARG**, después del parseo, arma los **3 días completos que terminan ayer**;
-  - son tres oportunidades por día: si una ronda se cae, la siguiente lo hace;
-  - es idempotente, y cubre lecturas que llegan tarde, como los registros de Entre Ríos o el 9 a 9 del INA.
+- **El enganche:** `parsear.mjs`, que corre después de cada ronda horaria, lanza el diario a las **04, 12 y 20 h ARG** y arma los **3 días completos que terminan ayer**.
+  - Son tres oportunidades por día y es idempotente: lo que una no hizo, lo hace la siguiente.
+  - Cubre lecturas que llegan tarde, como los registros de Entre Ríos o el 9 a 9 del INA.
+- **El tope** (`lib/lanzar-diario.mjs`): va en un proceso aparte. La cadena espera al parseo, así que un diario colgado se comería una ronda.
+  - El proceso se mata (SIGKILL) a las hh:10 o hh:59, lo que venga primero: antes de la ronda de las hh:11 y sin cruzar la hora. Corta un pedido a R2, una escritura o la cuenta misma.
+  - 30 s antes deja de pedir, para cerrar ordenado. Con menos de 90 s por delante, ni arranca.
+  - **Lo cortado no queda a medias:** cada fila se arma con todas las rondas del día ya leídas, y entra entera o no entra. Si la base ya había recibido el lote, puede terminarlo sola después del corte.
+  - El orden de las redes gira en cada oportunidad, para que un corte no deje siempre afuera a las mismas.
 - **Cuándo no corre:**
   - en seco;
   - con `--fuentes` (la mini-ronda de heladas);
   - con `--ahora` del pasado;
-  - con la variable de entorno `ESTACIONES_DIARIO=no`.
+  - **sin la llave:** sólo corre con la variable de entorno `ESTACIONES_DIARIO=si`.
 - **Un diario que falla no cambia** el resultado del parseo.
-- **Sin la 0178 sale** con `diario: esquema_0178_sin_aplicar` y no escribe nada. O sea: **se prende solo cuando el maker corre el SQL**.
+- **Sin la 0178 sale** con `diario: esquema_0178_sin_aplicar` y no escribe nada.
 - **Weathercloud no se lee** (formato sin verificar, no se guarda).
 
 ### Qué da cada red (lo que sale del parseo de hoy)
@@ -263,14 +281,15 @@ El detalle de la propuesta original (opción A):
    - **No está hecho**: necesita una llave de **escritura** en R2 para ese job (la del parseo es de sólo lectura a propósito) y una de lectura en Netlify. Decide el maker.
 4. **Alternativa:** pasar Supabase a un plan pago. Es gastar plata: decide el maker.
 
-**Mientras el maker no decida**, la 0178 + el armado diario + el relleno suman ~16 MB ahora y ~13 MB por mes. Si la decisión tarda, se apaga agregando `ESTACIONES_DIARIO: 'no'` al `env` del paso de las rondas en `estaciones-privadas.yml` (y en `estaciones-parseo.yml`).
+**Mientras el maker no decida**, la 0178 + el armado diario + el relleno suman ~16 MB ahora y ~13 MB por mes. Si hace falta frenarlo, alcanza con borrar la variable `ESTACIONES_DIARIO` del repo.
 
 ## 6. Lectores de `estaciones_obs`: qué cambia
 
 | lector | lee | ¿hay que cambiarlo? |
 |---|---|---|
+| `netlify/functions/estaciones-mapa.js` + `_lib/estaciones-mapa.js` (`_v1936`), leído en `origin/main` e2214edb | la última fila de los 10 días: `lluvia_mm`, `tmin_c`, `tmax_c`, `horas_validas` | **No.** Un NULL sigue siendo null (nunca 0) y la ficha sólo escribe «mín / máx» si están las dos; si falta una, no muestra ninguna. No lee `crudo`, así que el valor parcial no aparece. |
 | `netlify/functions/can-clima.js` (`_v1897`) | `lluvia_mm` por (red, estación, día), con `estaciones_lecturas` (máx. de `lluvia_dia_mm`) para los días que `estaciones_obs` no tiene | **No hace falta para que lea el diario:** las filas nuevas entran solas por la misma consulta. Los huecos tienen lluvia NULL y quedan afuera por el `lluvia_mm is not null`. **Cambia el resultado:** aparecen días «medido» del INA (9 a 9), Entre Ríos, EEAOC y BCP que antes no estaban, y días viejos de WeatherLink. **Sugerencia (no aplicada):** sumar `and o.lluvia_completa is not false` para no tomar un piso como el día entero. Lo decide local. |
-| `netlify/functions/_lib/clima-medido.mjs` + `0172`/`0175` (`clima_punto_medido`) | `estaciones_obs` de **hoy y ayer** (`fecha`, `lluvia_mm`, `horas_validas`, `tmin_c`, `tmax_c`) | **No.** El diario no escribe hoy. Ayer pasa tal cual: `horas_validas` = horas locales con alguna lectura (0-24), con la misma semántica. |
+| `netlify/functions/_lib/clima-medido.mjs` + `0172`/`0175` (`clima_punto_medido`) | `estaciones_obs` de **hoy y ayer** (`fecha`, `lluvia_mm`, `horas_validas`, `tmin_c`, `tmax_c`) | **No.** El diario no escribe hoy, y un NULL se descarta (sale «estimado»). Ayer pasa tal cual: `horas_validas` = horas locales con alguna lectura (0-24), con la misma semántica. |
 | `tools/validar-lluvia-estaciones.mjs` (`_v873`) | `estaciones_obs ⋈ estaciones` por red | No. Con `--red WEATHERLINK_PUB` (u otra) ahora tiene datos. |
 | `snih-lecturas-background.js`, `supabase/functions/snih-toma` | ESCRIBEN el SNIH | No: nombran sus columnas y el diario nunca toca filas con otro origen. |
 | `tests/v873_snih_pluviometros.test.mjs` ⑥ | «ninguna otra function usa estaciones_obs» | **No se toca** (decisión pendiente: «No toco v873», canal 21/12 19:49). Según el código, ⑥ ya debería estar en rojo en main por `can-clima.js`, desde antes de esta rama. No lo corrí. |
@@ -280,7 +299,8 @@ En hn-agro **no se cambió nada** en esta pieza.
 
 ## 7. Los pasos que faltan, en orden
 
-1. **Mergear el PR #35** (local, con el OK del maker). La cadena toma el código al arrancar y dura ~5 h: desde la siguiente, el diario de los últimos 3 días se arma a las 04, 12 y 20 h ARG.
+0. **Primero, los arreglos de rondas** (rama `pc-nanci/estaciones-flojas-arreglos`): hoy se pierden 5 o 6 rondas por día, y con esos días muchas mínimas y máximas saldrían NULL.
+1. **Mergear el PR #35** (local, con el OK del maker y con Codex en ENTRA). No prende nada.
 2. **Copiar el workflow del relleno** a `main` (hace falta el permiso «workflow»). Con `cp`, no con `git mv`: un test lee el `.txt`.
    ```
    cp estaciones-parseo/estaciones-diario-relleno.workflow.yml.txt .github/workflows/estaciones-diario-relleno.yml
@@ -292,7 +312,7 @@ En hn-agro **no se cambió nada** en esta pieza.
    - `rondas` > 0 en las 8 fuentes;
    - `huecos` de WeatherLink: del orden de 3 × 400 o más (28, 29 y 30/11);
    - `total.filas` + `total.huecos`: del orden de 45.000. Si da mucho más, frenar: son MB.
-4. **Corrida real:** lo mismo con `modo: real`, fuera de las 04, 12 y 20 h ARG. Se puede repetir: la segunda da `nuevas: 0`.
+4. **Corrida real:** lo mismo con `modo: real`, con el diario todavía apagado. Se puede repetir: la segunda da `nuevas: 0`.
 5. **Consulta de verificación** (sólo lectura):
    ```sql
    select red, count(*) filter (where not hueco) dias, count(*) filter (where hueco) huecos,
@@ -309,9 +329,14 @@ En hn-agro **no se cambió nada** en esta pieza.
    select pg_size_pretty(pg_database_size(current_database())) base, pg_size_pretty(pg_total_relation_size('estaciones_obs')) diario;
    ```
    Y 2 o 3 estaciones conocidas contra `estaciones_lecturas`: tmin y tmax tienen que ser el mínimo y el máximo de las lecturas de ese día local.
-6. **El maker decide la retención** (§5).
+6. **Recién ahí, prender el diario** (dos partes; hace falta el permiso «workflow»):
+   - copiar `estaciones-privadas/estaciones-privadas.workflow.yml.txt` sobre `.github/workflows/estaciones-privadas.yml`. Agrega una línea al `env` del paso de las rondas: `ESTACIONES_DIARIO: ${{ vars.ESTACIONES_DIARIO }}`. Si los arreglos de rondas también tocaron ese archivo, tienen que estar los dos cambios;
+   - crear la variable del repo `ESTACIONES_DIARIO` con el valor `si`.
+   - Vale desde la cadena siguiente (hasta ~5 h después). A las 04, 12 o 20 h ARG, el registro tiene que mostrar `{"diario":true,"resultado":"termino"}`. Con `cortado` o `sin_tiempo` varias veces seguidas, avisar.
+   - **Apagarlo:** borrar la variable.
+7. **El maker decide la retención** (§5).
 
-**Orden con las otras ramas:** primero ésta y después `pc-nanci/estaciones-pba` (vista en 73c173b). El único choque es en `lib/base.mjs`: cada rama agrega una constante en el mismo lugar y se conservan las dos (`MIGRACION_0178` y `MIGRACION_0184`). `parsear.mjs` se une solo. SIMPARH no entra en el diario: esa rama la deja fuera de `FUENTES`.
+**Orden con las otras ramas:** primero los arreglos de rondas, después ésta y después `pc-nanci/estaciones-pba` (vista en 73c173b). El único choque es en `lib/base.mjs`: cada rama agrega una constante en el mismo lugar y se conservan las dos (`MIGRACION_0178` y `MIGRACION_0184`). `parsear.mjs` se une solo. SIMPARH no entra en el diario: esa rama la deja fuera de `FUENTES`.
 
 **Paso opcional, sin hacer: volver a pedirle al INA las madrugadas perdidas.** Probado el 30/12 con 5 pedidos (dos series de temperatura, un día por pedido): 28/12, 29/11, 10/11, 29/12/2025 y 15/07/2024 (éste, una sola serie). Los cinco contestaron 200 con las 24 horas, incluidas las de 02 a 05 UTC.
 - **Hasta dónde llega:** el listado del INA declara datos desde el 22/07/2023 en las series más viejas; 276 de las 285 activas empiezan antes del 15/11. Lo más viejo que se probó es el 15/07/2024.
@@ -322,8 +347,7 @@ En hn-agro **no se cambió nada** en esta pieza.
 ## 8. Límites conocidos y sin verificar
 
 - **Se pierden 5 o 6 rondas por día en TODAS las redes desde el 22/12**, no por esta rama. La serie de 10 min de SIGA (arreglada el 21/12, cada 3 h) alarga la ronda más allá de la hora en punto, y `estaciones-privadas.yml` calcula la ronda siguiente después de terminar: se saltea una. Se arregla ahí, calculando `prox` desde el comienzo de la ronda. Hasta entonces los días dan ~19 de 24 registros válidos.
-- **La madrugada del INA** (arriba) y las rondas salteadas se arreglan en el colector, no acá: espera la respuesta de local. El relleno no puede recuperar lo que no está en R2 (para el INA, ver el paso opcional de abajo). La versión del 22/12 de esta rama daba esas mínimas sin ningún aviso: 21 de 24 registros válidos parecía un día casi entero.
-- **`estaciones-mapa` (hn-agro) no mira `tmin_completa`:** entrega `tmin_c` tal cual, con `horas_validas` al lado. Falta que lo lea. `clima-medido` sólo usa la fila de HOY, y el diario escribe hasta ayer: no lo toca.
+- **La madrugada del INA** (arriba) y las rondas salteadas se arreglan en el colector, no acá: espera la respuesta de local. El relleno no puede recuperar lo que no está en R2 (para el INA, ver el paso opcional de abajo). Esos días salen con `tmin_c` NULL.
 - **Un corte de 4 días o más** no queda marcado por el armado diario, que lee 5 días y necesita ver dato de los dos lados. Esos días quedan sin fila (= sin dato) hasta que se corra de nuevo el relleno sobre ese tramo.
 - **Sin medir:** cuánto tardan en Actions el diario y el relleno (tope: 90 min), y el tamaño actual de la base (el último dato es del 22/12).
 - **EEAOC:** el corte del `RR_dia` no está publicado. **Weathercloud** no se guarda en la base.

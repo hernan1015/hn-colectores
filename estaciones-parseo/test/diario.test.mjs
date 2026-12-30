@@ -9,9 +9,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SIN_PGLITE, PGlite } from './ayuda.mjs';
-import { resumenDia, diasDeEstacion, lluviaDelDia, minutoLocal, inicioLocal, aGrilla, muestreoDelDia, filaHueco } from '../lib/diario.mjs';
+import { resumenDia, diasDeEstacion, lluviaDelDia, minutoLocal, inicioLocal, aGrilla, muestreoDelDia, filaHueco, pasoDeEstacion } from '../lib/diario.mjs';
 import { correrDiario, ventanaDiaria, diarioToca, opciones, SQL_DIARIO, FUENTES_DIARIO, clavesDelDia, leerFuente, almacenDelDiario,
-  limiteDiario, LECTURAS_A_LA_VEZ } from '../diario.mjs';
+  guardarDiario, rotar, LECTURAS_A_LA_VEZ } from '../diario.mjs';
+import { lanzarDiario, limiteDuro, diarioPrendido } from '../lib/lanzar-diario.mjs';
 import { claveMarca, PREF, PREF_RONDAS } from '../parsear.mjs';
 import { conectarPglite, MIGRACION_0178 } from '../lib/base.mjs';
 import { almacenDeCarpeta } from '../lib/almacen.mjs';
@@ -24,7 +25,9 @@ const lect = (t, o = {}) => ({ estacion_id: 'p1', instante: t, tipo: 'instantane
 // ── la cuenta pura ──────────────────────────────────────────────────────────────────────────────────────────────
 test('el día es el LOCAL argentino: las 22 h ART del 9 (01 h UTC del 10) son del 9', () => {
   assert.equal(minutoLocal(Date.parse('2026-01-10T01:00:00Z')), 22 * 60);
-  const ls = [lect(Date.parse('2026-01-10T01:00:00Z'), { temp_c: 30 }), lect(ar('2026-01-10', 10), { temp_c: 20 })];
+  // los dos días enteros a 20 °C, y 30 °C sólo a las 01:30 UTC del 10
+  const ls = ['2026-01-09', '2026-01-10'].flatMap((dia) => Array.from({ length: 24 }, (_, h) => lect(ar(dia, h, 6), { temp_c: 20 })));
+  ls.push(lect(Date.parse('2026-01-10T01:30:00Z'), { temp_c: 30 }));
   assert.equal(resumenDia('2026-01-09', ls).tmax_c, 30);
   assert.equal(resumenDia('2026-01-10', ls).tmax_c, 20);
   assert.equal(resumenDia('2026-01-10', ls).tmin_c, 20);
@@ -51,25 +54,70 @@ test('tmin/tmax MUESTREADAS con muestreo_min = 60; válidos = casillas con tempe
   assert.equal(d.lluvia_origen, null);
 });
 
-const horario = (faltan, t = (h) => 10 + h) => Array.from({ length: 24 }, (_, h) => h).filter((h) => !faltan.includes(h))
-  .map((h) => lect(ar('2026-01-10', h, 6), { temp_c: t(h) }));
-const minima = (ls) => { const d = resumenDia('2026-01-10', ls); return [d.registros_validos, d.registros_esperados, d.crudo.tmin_completa, d.crudo.madrugada_horas]; };
+const horario = (faltan, t = (h) => 10 + h, dia = '2026-01-10') => Array.from({ length: 24 }, (_, h) => h).filter((h) => !faltan.includes(h))
+  .map((h) => lect(ar(dia, h, 6), { temp_c: t(h) }));
+const D10 = (ls) => resumenDia('2026-01-10', ls);
+const publica = (faltan) => { const d = D10(horario(faltan)); return [d.tmin_c, d.tmax_c, d.temp_media_c]; };
 
-test('la mínima sin la madrugada no pasa por completa: el INA sin 0, 1 y 2 h da 21 de 24 y tmin_completa = false', () => {
-  assert.deepEqual(minima(horario([])), [24, 24, true, 9]);
-  assert.deepEqual(minima(horario([0, 1, 2])), [21, 24, false, 6]);
-  assert.deepEqual(minima(horario([7, 8])), [22, 24, false, 7]);
-  assert.deepEqual(minima(horario([0, 1, 2, 3, 4, 5, 6, 7, 8])), [15, 24, false, 0]);
-  // rondas salteadas de a una (la cadena desde el 22/12): faltan en válidos, pero la madrugada está muestreada
-  assert.deepEqual(minima(horario([1, 4, 7, 10, 13, 16])), [18, 24, true, 6]);
-  // las 2 h que faltan a la tarde no tocan la mínima
-  assert.deepEqual(minima(horario([15, 16])), [22, 24, true, 9]);
+test('sin la madrugada, tmin_c es NULL y lo observado queda en crudo como parcial (el INA sin 0, 1 y 2 h: 21 de 24)', () => {
+  assert.deepEqual(publica([]), [10, 33, 21.5]);
+  const d = D10(horario([0, 1, 2]));
+  assert.deepEqual([d.registros_validos, d.registros_esperados], [21, 24]);
+  assert.deepEqual([d.tmin_c, d.tmax_c, d.temp_media_c, d.tmin_noche_c, d.tmin_noche_en], [null, 33, null, null, null]);
+  assert.deepEqual([d.crudo.tmin_parcial_c, d.crudo.tmin_noche_parcial_c, d.crudo.temp_media_parcial_c], [13, 13, 23]);
+  assert.deepEqual([d.crudo.tmin_completa, d.crudo.tmax_completa, d.crudo.madrugada, d.crudo.tarde], [false, true, [6, 9], [7, 7]]);
+  assert.equal('tmax_parcial_c' in d.crudo, false);
 });
 
-test('una lectura SIN temperatura en la madrugada no la completa; un día sin temperaturas no opina', () => {
+test('huecos ALTERNADOS en la madrugada: nunca hay 2 seguidos, pero con menos de 7 de 9 tampoco se publica', () => {
+  assert.equal(publica([1, 4])[0], 10);                     // 7 de 9, sueltas
+  assert.equal(publica([1, 4, 7])[0], null);                // 6 de 9
+  assert.equal(publica([1, 3, 5, 7])[0], null);             // 5 de 9
+  assert.equal(publica([7, 8])[0], null);                   // 7 de 9, pero 2 seguidas
+});
+
+test('tmax_c, igual con la tarde (12 a 19 h): 5 de 7 y sin 2 seguidas; la mínima no se toca', () => {
+  assert.deepEqual(publica([13, 16]).slice(0, 2), [10, 33]);
+  assert.deepEqual(publica([15, 16]).slice(0, 2), [10, null]);
+  assert.deepEqual(publica([12, 14, 16]).slice(0, 2), [10, null]);
+  assert.equal(D10(horario([15, 16])).crudo.tmax_parcial_c, 33);
+});
+
+test('con la franja cubierta pero medio día sin datos tampoco: la mínima pudo caer a la noche', () => {
+  const d = D10(horario([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]));
+  assert.deepEqual([d.tmin_c, d.tmax_c, d.crudo.madrugada, d.crudo.tmin_parcial_c], [null, null, [9, 9], 10]);
+});
+
+/** Varios días de una estación que mide cada `paso` horas; `faltan`: horas del 10 que no llegaron. */
+const cada = (paso, faltan = []) => ['2026-01-08', '2026-01-09', '2026-01-10', '2026-01-11']
+  .flatMap((dia) => horario([], (h) => 10 + h, dia).filter((_, h) => h % paso === 0 && !(dia === '2026-01-10' && faltan.includes(h))));
+
+test('la estación que informa cada 3 h se mide con SU paso: 8 de 8; si le falta una de la madrugada, NULL', () => {
+  const d = D10(cada(3));
+  assert.deepEqual([d.muestreo_min, d.registros_validos, d.registros_esperados], [180, 8, 8]);
+  assert.deepEqual([d.tmin_c, d.tmax_c, d.crudo.madrugada, d.crudo.tarde], [10, 31, [3, 3], [2, 2]]);
+  assert.equal(D10(cada(3, [3])).tmin_c, null);
+  assert.equal(D10(cada(3, [15])).tmax_c, null);
+  assert.equal(D10(cada(2)).muestreo_min, 120);
+  assert.equal(D10(cada(2, [2])).tmin_c, null);
+  assert.equal(D10(cada(6)).tmin_c, null);                   // cada 6 h no alcanza para una mínima
+});
+
+test('CONTROL NEGATIVO: una estación horaria a la que le perdimos rondas alternadas NO pasa por una de cada 2 h', () => {
+  const ls = [...horario([], undefined, '2026-01-09'), ...horario([1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23])];
+  assert.equal(pasoDeEstacion(ls), 60);
+  assert.deepEqual([D10(ls).registros_esperados, D10(ls).tmin_c, D10(ls).tmax_c], [24, null, null]);
+  // rondas perdidas casi siempre: la mediana del paso ya da 2 h, pero alguna vez informó cada hora
+  const peor = ['2026-01-07', '2026-01-08', '2026-01-09', '2026-01-10'].flatMap((d) => horario([1, 3, 5, 7, 9, 11, 13, 15, 17, 19], undefined, d));
+  assert.equal(pasoDeEstacion(peor), 60);
+  assert.equal(pasoDeEstacion(cada(3).slice(0, 4)), 60);     // con pocas lecturas, lo más exigente
+});
+
+test('una lectura SIN temperatura en la madrugada no la cubre; un día sin temperaturas no opina', () => {
   const ls = horario([0, 1, 2]); for (const h of [0, 1, 2]) ls.push(lect(ar('2026-01-10', h, 6), { temp_c: null, hum_pct: 80 }));
-  assert.deepEqual(minima(ls), [21, 24, false, 6]);
-  assert.equal(minima([lect(ar('2026-01-10', 5), { hum_pct: 80 })])[2], null);
+  assert.equal(D10(ls).tmin_c, null);
+  const d = D10([lect(ar('2026-01-10', 5), { hum_pct: 80 })]);
+  assert.deepEqual([d.tmin_c, 'tmin_completa' in d.crudo, 'tmin_parcial_c' in d.crudo], [null, false, false]);
 });
 
 test('una lectura con la temperatura en NULL (imposible) NO cuenta como registro válido', () => {
@@ -147,11 +195,11 @@ test('registros de consola: el paso es la mediana entre registros, a la grilla',
 });
 
 test('la noche (D−1 18:00, D 09:00]: la mínima con su instante', () => {
-  const ls = [lect(ar('2026-01-09', 23, 40), { temp_c: -1.5 }), lect(ar('2026-01-10', 6), { temp_c: 0.5 }), lect(ar('2026-01-10', 12), { temp_c: 15 })];
+  const ls = [lect(ar('2026-01-09', 23, 40), { temp_c: -1.5 }), ...Array.from({ length: 24 }, (_, h) => lect(ar('2026-01-10', h, 6), { temp_c: h === 6 ? 0.5 : 5 + h }))];
   const d = resumenDia('2026-01-10', ls);
   assert.equal(d.tmin_noche_c, -1.5);
   assert.equal(d.tmin_noche_en, new Date(ar('2026-01-09', 23, 40)).toISOString());
-  assert.equal(d.noche_registros, 2);
+  assert.equal(d.noche_registros, 10);
   assert.equal(d.noche_esperados, 15);
   assert.equal(d.tmin_c, 0.5);                       // el día sigue siendo de 00 a 24
 });
@@ -170,7 +218,6 @@ test('el diario no lee Weathercloud (formato sin verificar) y el SQL no pisa otr
   assert.ok(!FUENTES_DIARIO.some((f) => f.id === 'weathercloud'));
   assert.equal(FUENTES_DIARIO.length, 8);
   assert.match(SQL_DIARIO, /where o\.origen = excluded\.origen/);
-  assert.match(SQL_DIARIO, /\(o\.hueco or coalesce\(excluded\.lecturas_n, 0\) >= coalesce\(o\.lecturas_n, 0\)\)/);
   assert.match(SQL_DIARIO, /\(\$2::text\)::jsonb/);
 });
 
@@ -262,9 +309,50 @@ test('las lecturas van de a tandas acotadas y cada ronda se queda con SU conteni
   assert.deepEqual(ls.map((l) => Math.round(l.temp_c)), Array.from({ length: 24 }, (_, h) => 10 + h));
 });
 
-test('el límite del diario dentro de la cadena: un minuto antes de la hora en punto', () => {
-  assert.equal(new Date(limiteDiario(Date.parse('2026-12-29T23:53:43Z'))).toISOString(), '2026-12-29T23:59:00.000Z');
-  assert.equal(new Date(limiteDiario(Date.parse('2026-12-30T07:01:44Z'))).toISOString(), '2026-12-30T07:59:00.000Z');
+// ── el tope de verdad: un proceso aparte que se mata ─────────────────────────────────────────────────────────────
+const programa = (dir, txt) => { const p = path.join(dir, 'p.mjs'); fs.writeFileSync(p, txt); return p; };
+
+test('el tope duro: antes de la ronda de las hh:11 y sin cruzar la hora', () => {
+  const l = (h) => new Date(limiteDuro(Date.parse(`2026-12-29T${h}Z`))).toISOString().slice(11, 16);
+  assert.deepEqual([l('07:01:44'), l('07:10:00'), l('07:44:16'), l('23:53:43'), l('23:59:00')], ['07:10', '07:59', '07:59', '23:59', '00:10']);
+});
+
+test('un diario COLGADO (pedido sin respuesta, o la CPU ocupada) se corta en el tope y devuelve el control', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanzar-'));
+  for (const cuelgue of ['setTimeout(() => {}, 8000);', 'const f = Date.now() + 8000; while (Date.now() < f);']) {
+    const marca = path.join(dir, 'termino'), ahora = Date.now();
+    const p = programa(dir, `import fs from 'node:fs'; process.on('exit', () => fs.writeFileSync(${JSON.stringify(marca)}, 'x'));\n${cuelgue}`);
+    const r = await lanzarDiario({ ahora, duro: ahora + 1500, minimo: 0, programa: p, salida: 'ignore' });
+    assert.equal(r.resultado, 'cortado');
+    assert.ok(Date.now() - ahora < 6000, String(Date.now() - ahora));
+    assert.equal(fs.existsSync(marca), false);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('el que termina a tiempo recibe --limite antes del tope; el que falla no lanza; sin margen, ni arranca', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanzar-')); const ahora = Date.now(), duro = ahora + 60e3;
+  const bien = programa(dir, `process.exit(process.argv[2] === '--limite' && Number(process.argv[3]) === ${duro - 30e3} ? 0 : 1);`);
+  assert.equal((await lanzarDiario({ ahora, duro, minimo: 0, programa: bien, salida: 'ignore' })).resultado, 'termino');
+  const mal = programa(dir, 'process.exit(1);');
+  assert.equal((await lanzarDiario({ ahora, duro, minimo: 0, programa: mal, salida: 'ignore' })).resultado, 'con_error');
+  assert.equal((await lanzarDiario({ ahora, duro: ahora + 80e3, programa: '/no/existe.mjs', salida: 'ignore' })).resultado, 'sin_tiempo');
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(opciones(['--limite', '123']).limite, 123);
+  assert.throws(() => opciones(['--limite', 'x']));
+});
+
+test('LA LLAVE: apagado por defecto; sólo «si» lo prende', () => {
+  assert.equal(diarioPrendido({}), false);
+  for (const v of ['', 'no', 'SI', 'true', '1']) assert.equal(diarioPrendido({ ESTACIONES_DIARIO: v }), false, v);
+  assert.equal(diarioPrendido({ ESTACIONES_DIARIO: 'si' }), true);
+});
+
+test('el orden de las fuentes gira: en 8 oportunidades cada una va primera una vez, y nunca falta ninguna', () => {
+  const t0 = Date.parse('2026-12-29T07:44:00Z');
+  const vs = Array.from({ length: 8 }, (_, i) => rotar(FUENTES_DIARIO, t0 + i * 8 * H));
+  assert.equal(new Set(vs.map((v) => v[0].id)).size, 8);
+  for (const v of vs) assert.equal(new Set(v.map((f) => f.id)).size, 8);
 });
 
 // ── de punta a punta con PGlite, como el rol ────────────────────────────────────────────────────────────────────
@@ -377,6 +465,56 @@ test('sin tiempo: la fuente que no llegó no escribe NADA (ni huecos falsos), qu
   await db.cerrar();
 });
 
+// ── reescribir un día: nunca peor, y se corrige cuando llega lo que faltaba ─────────────────────────────────────
+const reescribir = async (db, ...versiones) => {
+  const g = [];
+  for (const ls of versiones) g.push(await guardarDiario(db, 'INA_ALERTA', new Map(), [{ estacion_id: 'prueba-ina-9', ...resumenDia('2026-01-10', ls, { pasoEst: 60 }) }]));
+  const [x] = await comoAdmin(db, () => db.q("select tmin_c::float8 as tmin, tmax_c::float8 as tmax, lecturas_n as n, registros_validos as val, (crudo->>'tmin_parcial_c')::float8 as parcial, lluvia_mm::float8 as lluvia from estaciones_obs where estacion_id = 'prueba-ina-9'"));
+  return { g, x };
+};
+const tarde3 = [20, 21, 22].map((h) => lect(ar('2026-01-10', h, 36), { temp_c: 25 }));
+
+test('llega la madrugada con la MISMA cantidad de lecturas, o con menos: el día se corrige (tmin de NULL al valor)', opts, async () => {
+  const db = await conDiario();
+  const sin = [...horario([0, 1, 2]), ...tarde3];                                  // 21 + 3 repetidas = 24 lecturas
+  const a = await reescribir(db, sin);
+  assert.deepEqual([a.x.tmin, a.x.parcial, a.x.n], [null, 13, 24]);
+  const b = await reescribir(db, horario([]));                                       // las 24 h de verdad = 24 lecturas
+  assert.deepEqual([b.x.tmin, b.x.parcial, b.x.n, b.g[0].cambiadas], [10, null, 24, 1]);
+  await comoAdmin(db, () => db.q('delete from estaciones_obs'));
+  const mas = [...sin, ...[19, 23].map((h) => lect(ar('2026-01-10', h, 46), { temp_c: 25 }))];
+  assert.deepEqual((({ x }) => [x.tmin, x.n])(await reescribir(db, mas, horario([]))), [10, 24]);
+  await db.cerrar();
+});
+
+test('un día completo no empeora: ni con menos horas, ni con las mismas lecturas en otras horas, ni perdiendo la lluvia', opts, async () => {
+  const db = await conDiario();
+  const llueve = (ls) => ls.map((l) => ({ ...l, lluvia_dia_mm: 4, hum_pct: 60 }));
+  const { g, x } = await reescribir(db, llueve(horario([])),
+    llueve([...horario([0, 1, 2]), ...tarde3]),                                       // las mismas lecturas, sin madrugada
+    [...horario([]), ...tarde3],                                                      // más lecturas, sin lluvia ni humedad
+    llueve([...horario([]), ...tarde3]).map((l) => ({ ...l, hum_pct: null })),        // más lecturas, sin humedad
+    llueve([...horario([5]), ...tarde3]),                                             // más lecturas, con una hora menos
+    llueve(horario([5])), []);
+  assert.deepEqual([x.tmin, x.tmax, x.n, x.val, x.lluvia], [10, 33, 24, 24, 4]);
+  assert.deepEqual(g.slice(1).map((y) => y.cambiadas), [0, 0, 0, 0, 0, 0]);
+  assert.equal((await reescribir(db, llueve([...horario([]), ...tarde3]))).g[0].cambiadas, 1);   // más y sin perder nada: sí
+  await db.cerrar();
+});
+
+test('un corte en la escritura no deja un día a medias: o entró entero o no está, y la vuelta siguiente completa', opts, async () => {
+  const obj = r2ConMarcas(['2026-12-25', '2026-12-26', '2026-12-27'], { ids: ['weatherlink'] });
+  const v = { desde: '2026-12-25', hasta: '2026-12-27', fuentes: [wl] };
+  const db = await conDiario();
+  const corta = { ...db, q: (sql, ...a) => (sql === SQL_DIARIO ? Promise.reject(Object.assign(new Error('x'), { codigo: '57014' })) : db.q(sql, ...a)) };
+  const r = await correrDiario({ ...v, almacen: memoria(obj), db: corta });
+  assert.deepEqual([r.ok, r.fuentes.weatherlink.error], [false, 'base:57014']);
+  assert.equal((await filas(db)).length, 0);
+  assert.equal((await correrDiario({ ...v, almacen: memoria(obj), db })).ok, true);
+  assert.deepEqual((await filas(db)).map((f) => [f.val, f.tmin, f.tmax]), [[24, 10, 33], [24, 10, 33], [24, 10, 33]]);
+  await db.cerrar();
+});
+
 test('no pisa una fila de otro escritor (origen NULL: SNIH, SIPAN)', opts, async () => {
   const dir = armarR2();
   const db = await conDiario();
@@ -437,9 +575,12 @@ test('el workflow del relleno: sólo a mano, seco por defecto, la llave para el 
   assert.doesNotMatch(wf, /set -x/);
 });
 
-test('el parseo horario arma el diario sólo en real, con la hora de verdad, sin --fuentes y con su llave de apagado', () => {
+test('el parseo horario lanza el diario sólo en real, con la hora de verdad, sin --fuentes, con SU llave y con la base ya cerrada', () => {
   const p = fs.readFileSync(new URL('../parsear.mjs', import.meta.url), 'utf8');
-  assert.match(p, /if \(!o\.seco && !o\.fuentes && Math\.abs\(Date\.now\(\) - o\.ahora\) < 3 \* 3600e3 && process\.env\.ESTACIONES_DIARIO !== 'no'\)/);
-  assert.match(p, /if \(diarioToca\(o\.ahora\)\)/);
-  assert.match(p, /limite: limiteDiario\(o\.ahora\)/);
+  assert.match(p, /if \(!o\.seco && !o\.fuentes && Math\.abs\(Date\.now\(\) - o\.ahora\) < 3 \* 3600e3\) \{/);
+  assert.match(p, /if \(diarioPrendido\(\) && diarioToca\(o\.ahora\)\) .*await lanzarDiario\(\)/);
+  assert.ok(p.indexOf('await db.cerrar()') < p.indexOf('await lanzarDiario()'));
+  assert.doesNotMatch(p, /correrDiario/);                    // nunca adentro del proceso de la cadena
+  const wf = fs.readFileSync(new URL('../../estaciones-privadas/estaciones-privadas.workflow.yml.txt', import.meta.url), 'utf8');
+  assert.match(wf, /^ {10}ESTACIONES_DIARIO: \$\{\{ vars\.ESTACIONES_DIARIO \}\}/m);
 });

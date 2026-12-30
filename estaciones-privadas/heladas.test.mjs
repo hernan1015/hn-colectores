@@ -49,6 +49,8 @@ test('el workflow real: o es todavía el viejo (sin parseo en el lazo) o es IGUA
   if (real.includes("- cron: '11 */2 * * *'")) {
     txt = txt.replace(/^# \[21\/12\] El respaldo pasa de cada 2 h[^\n]*\n#[^\n]*\n/m, '').replace("- cron: '11 * * * *'", "- cron: '11 */2 * * *'");
   }
+  // [30/12] copia pendiente de la llave del diario: mientras el real no la tenga, tiene que ser igual al .txt salvo esa línea
+  if (!real.includes('ESTACIONES_DIARIO')) txt = txt.replace(/^ +ESTACIONES_DIARIO: [^\n]*\n/m, '');
   assert.equal(real, txt);
 });
 
