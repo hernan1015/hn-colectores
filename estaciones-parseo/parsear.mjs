@@ -230,10 +230,10 @@ async function principal() {
        completos que terminan ayer en estaciones_obs (diario.mjs). Sólo en real, con la hora de verdad y todas las fuentes;
        sin la 0178 no escribe nada. Un diario que falla NO cambia el resultado del parseo. Apagado: ESTACIONES_DIARIO=no. */
     if (!o.seco && !o.fuentes && Math.abs(Date.now() - o.ahora) < 3 * 3600e3 && process.env.ESTACIONES_DIARIO !== 'no') {
-      const { correrDiario, ventanaDiaria, diarioToca } = await import('./diario.mjs');
+      const { correrDiario, ventanaDiaria, diarioToca, limiteDiario } = await import('./diario.mjs');
       if (diarioToca(o.ahora)) {
         try {
-          const d = await correrDiario({ almacen, db, ...ventanaDiaria(o.ahora, 3) });
+          const d = await correrDiario({ almacen, db, ...ventanaDiaria(o.ahora, 3), limite: limiteDiario(o.ahora) });
           console.log(JSON.stringify({ diario: true, ...d }));
         } catch (e) {
           console.log(JSON.stringify({ diario: true, ok: false, error: e && e.codigo ? 'base:' + String(e.codigo).slice(0, 16) : 'error' }));

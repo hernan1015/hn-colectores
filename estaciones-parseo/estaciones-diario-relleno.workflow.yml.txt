@@ -1,7 +1,7 @@
 # HN AGRO · EL RELLENO DE LA HISTORIA de las estaciones: R2 (las rondas desde el 15/11) → estaciones_obs, una fila por
 # estación y día local. USO INTERNO. Pedido del maker del 22/12 (directiva 138b). Ver docs/HISTORIA-ESTACIONES.md.
 # ⚠ ESTE ARCHIVO ES .txt A PROPÓSITO: el token de pc-nanci no tiene el permiso «workflow». Lo instala el maker:
-#     git mv estaciones-parseo/estaciones-diario-relleno.workflow.yml.txt .github/workflows/estaciones-diario-relleno.yml
+#     cp estaciones-parseo/estaciones-diario-relleno.workflow.yml.txt .github/workflows/estaciones-diario-relleno.yml
 # SÓLO A MANO (workflow_dispatch): no tiene schedule ni workflow_run. El armado de TODOS LOS DÍAS no está acá: lo hace el
 # parseo horario de colector-estaciones-privadas (parsear.mjs → diario.mjs a las 04, 12 y 20 h ARG).
 #   · SECO por defecto: lee R2 y escribe en una PGlite en memoria que se tira al terminar (no toca la base).

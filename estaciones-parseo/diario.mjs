@@ -5,6 +5,8 @@
 //   · IDEMPOTENTE: la fila se reescribe sólo si cambió algo Y la nueva no tiene menos lecturas que la guardada (un hueco
 //     nunca pisa un día con dato). No toca filas de otros escritores (SNIH, SIPAN): sólo las de origen = lib/diario VERSION.
 //   · Sin la migración 0178 aplicada no escribe NADA: sale con `diario: esquema_0178_sin_aplicar`.
+//   · [30/12] LAS CLAVES SALEN DE LAS MARCAS _rondas/<hora>.json (GET, clase B), como en parsear.mjs, y no de un LIST por
+//     fuente y día (clase A: eran 120 por día). El LIST queda de respaldo, sólo para el día que lo necesita (clavesDelDia).
 //   · EL LOG DE ACTIONS ES PÚBLICO: sólo cantidades y categorías (soloCantidades de parsear.mjs).
 //
 // Uso:
@@ -17,8 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { FUENTES } from './fuentes/index.mjs';
 import { limpiar, VARIABLES } from './lib/calidad.mjs';
 import { instante, diaArg } from './lib/comun.mjs';
-import { PREF, instanteDeClave, soloCantidades } from './parsear.mjs';
-import { diasEntre, sumarDias, diasDeEstacion, diasConDato, filaHueco, MUESTREO_NOMINAL } from './lib/diario.mjs';
+import { PREF, instanteDeClave, soloCantidades, leerMarcas, clavesDeMarcas, tocaTemporadaHeladas, FUENTES_HELADAS } from './parsear.mjs';
+import { diasEntre, sumarDias, inicioLocal, diasDeEstacion, diasConDato, filaHueco, MUESTREO_NOMINAL } from './lib/diario.mjs';
 
 export const PROCESO = 'estaciones_diario';
 export const BLOQUE_DIAS = 7;
@@ -64,28 +66,78 @@ where o.origen = excluded.origen
   and (${CAMBIA.map((c) => 'o.' + c).join(', ')}) is distinct from (${CAMBIA.map((c) => 'excluded.' + c).join(', ')})
 returning (xmax = 0) as nueva`;
 
-/** Las claves de una fuente en las carpetas de los días `dias` (día ARG de la ronda). */
-async function claves(almacen, fuente, dias) {
-  const ext = fuente.ext || /\.json$/;
-  const out = [];
-  for (const dia of dias) {
-    for (const k of await almacen.listar(`${PREF}${fuente.id}/${dia}/`)) {
-      if (!ext.test(k)) continue;
-      const t = instanteDeClave(k);
-      if (t != null) out.push({ clave: k, t });
+const HORA_MS = 3600e3;
+/** Cuántos GET a la vez (es nuestro R2, no una fuente). Un relleno son ~10.000 rondas: de a una no entra en el tope. */
+export const LECTURAS_A_LA_VEZ = 6;
+const INTENTOS = 3;
+const errorCon = (codigo) => Object.assign(new Error(codigo), { codigo, propio: true });
+
+/** El almacén del diario: reintenta un tropiezo de R2 (no un 4xx: ése no se arregla insistiendo) y, con `limite` (ms),
+ *  deja de pedir cuando se acaba el tiempo. Sigue siendo sólo de lectura. */
+export function almacenDelDiario(almacen, { limite = null, espera = 500, reloj = Date.now } = {}) {
+  const con = (f) => async (x) => {
+    for (let i = 1; ; i++) {
+      if (limite != null && reloj() >= limite) throw errorCon('sin_tiempo');
+      try { return await f(x); } catch (e) {
+        if (i >= INTENTOS || /HTTP 4\d\d$/.test(String(e && e.message))) throw e;
+        await new Promise((r) => setTimeout(r, espera * i));
+      }
+    }
+  };
+  return Object.freeze({ tipo: almacen.tipo, leer: con((k) => almacen.leer(k)), listar: con((p) => almacen.listar(p)) });
+}
+
+/** Las marcas de las 24 horas de un día ARG, una sola vez por corrida (`cache`) para todas las fuentes. null = no se pudieron leer. */
+async function marcasDelDia(almacen, dia, cache) {
+  if (!cache.has(dia)) {
+    const fin = inicioLocal(dia) + 864e5 - 1;
+    let m = null;
+    try { m = await leerMarcas(almacen, fin, 23); } catch (e) { if (e && e.propio) throw e; }
+    cache.set(dia, m);
+  }
+  return cache.get(dia);
+}
+
+/**
+ * Las claves de una fuente en un día ARG. De las marcas de sus 24 horas, sin LIST, con las reglas de parsear.mjs. Va el LIST
+ * de ESE día si: ninguna hora tiene marca, alguna marca no trae `claves` (todas las de antes del 24/12, o una ronda cortada)
+ * o no es de fiar, no se pudieron leer, o el día es de la temporada de heladas y la red es de la mini-ronda (no deja marca).
+ */
+export async function clavesDelDia(almacen, fuente, dia, cache = new Map()) {
+  const ini = inicioLocal(dia), fin = ini + 864e5 - 1;
+  if (!(FUENTES_HELADAS.includes(fuente.id) && tocaTemporadaHeladas(ini, fin))) {
+    const marcas = await marcasDelDia(almacen, dia, cache);
+    if (marcas && marcas.some((m) => m.marca !== null)) {
+      const ks = clavesDeMarcas(marcas, fuente, ini - 1, fin);
+      if (ks) return { claves: ks, listados: 0 };
     }
   }
-  return out.sort((a, b) => a.t - b.t);
+  const ext = fuente.ext || /\.json$/;
+  const claves = [];
+  for (const k of await almacen.listar(`${PREF}${fuente.id}/${dia}/`)) {
+    if (!ext.test(k)) continue;
+    const t = instanteDeClave(k);
+    if (t != null) claves.push({ clave: k, t });
+  }
+  return { claves, listados: 1 };
 }
 
 /** Lee y limpia las rondas de `dias` de una fuente → { estaciones: Map, porEstacion: Map(id → lecturas) }. */
-export async function leerFuente(almacen, f, dias, r) {
-  const ks = await claves(almacen, f, dias);
+export async function leerFuente(almacen, f, dias, r, cache = new Map()) {
+  const ks = [];
+  for (const dia of dias) {
+    const c = await clavesDelDia(almacen, f, dia, cache);
+    ks.push(...c.claves);
+    r.listados = (r.listados || 0) + c.listados;
+  }
+  ks.sort((a, b) => a.t - b.t);
   const ctx = f.contexto ? await f.contexto({ almacen, dias }) : {};
   const ests = new Map(); const lects = new Map();
   const llenas = (y) => VARIABLES.filter((c) => y[c] != null).length;
-  for (const { clave, t } of ks) {
-    const b = await almacen.leer(clave);
+  let tanda = [];
+  for (const [i, { clave, t }] of ks.entries()) {
+    if (i % LECTURAS_A_LA_VEZ === 0) tanda = await Promise.all(ks.slice(i, i + LECTURAS_A_LA_VEZ).map((k) => almacen.leer(k.clave)));
+    const b = tanda[i % LECTURAS_A_LA_VEZ];
     if (!b) continue;
     let obj;
     try { obj = f.abrir ? f.abrir(b.toString('utf8')) : JSON.parse(b.toString('utf8')); } catch { r.rondas_rotas++; continue; }
@@ -130,12 +182,16 @@ export async function guardarDiario(db, red, estaciones, filas) {
  * Una corrida: para cada fuente, de a bloques de `bloque` días (con un día de margen a cada lado para la noche, las lecturas
  * de las 23 h que trae la ronda de las 00 h y el total de 9 a 9), arma las filas y las guarda. Los HUECOS se deciden al
  * final, con los días con dato de TODA la ventana leída. → el resumen (sólo cantidades).
+ * `limite` (ms): a esa hora deja de leer R2; las fuentes que no llegaron quedan con error «sin_tiempo», sin escribir nada
+ * suyo, y las hace la oportunidad siguiente.
  */
-export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTES_DIARIO, bloque = BLOQUE_DIAS, registrar = true }) {
+export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTES_DIARIO, bloque = BLOQUE_DIAS, registrar = true, limite = null, reloj = Date.now }) {
   const resumen = { dias: diasEntre(desde, hasta).length, fuentes: {}, total: { filas: 0, huecos: 0, nuevas: 0, cambiadas: 0, iguales: 0 } };
   if (!(await hayEsquema(db))) return soloCantidades({ ...resumen, ok: true, diario: 'esquema_0178_sin_aplicar' });
   let ok = true;
   const todos = diasEntre(desde, hasta);
+  const r2 = almacenDelDiario(almacen, { limite, reloj });
+  const cache = new Map();
   for (const f of fuentes) {
     const r = { rondas: 0, rondas_rotas: 0, estaciones: 0, filas: 0, huecos: 0, descartadas: {} };
     resumen.fuentes[f.id] = r;
@@ -146,7 +202,7 @@ export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTE
       for (let i = 0; i < todos.length; i += bloque) {
         const a = todos[i], b = todos[Math.min(todos.length, i + bloque) - 1];
         const leidos = diasEntre(sumarDias(a, -1), sumarDias(b, 1));
-        const { estaciones, porEstacion } = await leerFuente(almacen, f, leidos, r);
+        const { estaciones, porEstacion } = await leerFuente(r2, f, leidos, r, cache);
         for (const [id, e] of estaciones) ests.set(id, e);
         for (const [id, ls] of porEstacion) {
           const s = conDato.get(id) || new Set();
@@ -173,7 +229,7 @@ export async function correrDiario({ almacen, db, desde, hasta, fuentes = FUENTE
       resumen.total.filas += filasConDato.length; resumen.total.huecos += huecos.length;
     } catch (e) {
       ok = false;
-      r.error = e && e.codigo ? 'base:' + e.codigo : 'error';
+      r.error = e && e.propio ? e.codigo : e && e.codigo ? 'base:' + e.codigo : 'error';
     }
   }
   resumen.ok = ok;
@@ -194,6 +250,10 @@ export function ventanaDiaria(ahoraMs, dias = 3) {
 /** ¿Le toca al parseo horario armar el diario? A las 04, 12 y 20 h ARG (tres oportunidades por día: si una ronda se cae, la
  *  siguiente lo hace; es idempotente). */
 export const HORAS_DIARIO = Object.freeze([4, 12, 20]);
+/** Hasta cuándo puede leer el diario dentro de la cadena: un minuto antes de la hora en punto. La cadena calcula la próxima
+ *  ronda DESPUÉS del parseo («la hora siguiente, minuto 11»): si el diario cruza la hora, esa ronda no se hace y el dato se
+ *  pierde para siempre. El diario se puede repetir; la ronda, no. */
+export const limiteDiario = (ahoraMs) => (Math.floor(ahoraMs / HORA_MS) + 1) * HORA_MS - 60e3;
 export const diarioToca = (ahoraMs) => HORAS_DIARIO.includes(new Date(ahoraMs - 3 * 3600e3).getUTCHours());
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;

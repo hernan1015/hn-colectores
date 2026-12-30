@@ -4,6 +4,49 @@ pc-nanci, a pedido del maker vía local (canal `2026-12-22_0318_local-a-pc-nanci
 Rama `feat/historia-estaciones` de **hn-colectores**. **Desde pc-nanci no se tocó la base ni R2, no se disparó ninguna Action y no se publicó nada.**
 La causa del corte del 28-30/11 en R2 la investiga otro agente (cambio de reparto del 22/12): no está en este documento.
 
+## Estado al 30/12/2026 (leer primero)
+
+- **La 0178 está aplicada** desde el 22/12 (la corrió local en el editor del maker). Donde más abajo diga «si se corre la 0178», ya está.
+- **Por qué `estaciones_obs` sigue sólo con SNIH e INTA_SIPAN_AV:** el armado del diario vive en esta rama (PR #35) y la rama no se mergeó. En `main` ningún código de las estaciones privadas escribe esa tabla. No falta nada en la base.
+- **Al mergear, el diario se prende solo:** la llave `ESTACIONES_PARSEO_ON` ya está en `si`. El workflow de la cadena no le pasa `ESTACIONES_DIARIO` al job, así que una variable del repo no alcanza para apagarlo.
+- **Cambios del 30/12**, al traer `main`:
+  - las claves de las rondas salen de las marcas `_rondas/<hora>.json` (GET), como en `parsear.mjs`. Antes eran 120 LIST por día (clase A); ahora, 0 fuera de la temporada de heladas. El LIST queda de respaldo para el día que lo necesita;
+  - el diario deja de leer un minuto antes de la hora en punto. La cadena calcula la ronda siguiente después del parseo: si el diario cruza la hora, se pierde esa ronda;
+  - lee R2 de a 6 archivos y reintenta hasta 3 veces un tropiezo (no un 4xx).
+
+### Días guardados en R2, por red (15/11 al 30/12, 46 días argentinos)
+
+**Contado** en los registros de Actions de `colector-estaciones-privadas`: 218 cadenas terminadas bien, 1.017 rondas con su resumen por red. El resumen dice si la ronda guardó el archivo. No se miró R2.
+
+| red | primera ronda | días con dato | días enteros sin dato | rondas guardadas |
+|---|---|---:|---|---:|
+| WeatherLink | 15/11 13:03 | 43 | **28, 29 y 30/11** | 941 |
+| Weathercloud (no se parsea) | 15/11 13:03 | 46 | ninguno | 1.016 |
+| SIGA | 15/11 14:39 | 46 | ninguno | 983 |
+| EEAOC | 15/11 14:39 | 46 | ninguno | 999 |
+| Mendoza | 15/11 14:39 | 44 | **19 y 20/12** | 857 |
+| San Luis | 15/11 14:39 | 46 | ninguno | 1.015 |
+| BCP | 15/11 14:39 | 46 | ninguno | 1.015 |
+| Entre Ríos | 15/11 14:39 | 46 | ninguno | 1.015 |
+| INA | 15/11 14:39 | 46 | ninguno | 992 |
+
+La última ronda contada es la del 30/12 a las 08:11 (la cadena siguiente estaba corriendo); en Mendoza, la de las 03:11. El 15/11 y el 30/12 son días parciales.
+
+**Huecos con fecha (hora argentina, de la última ronda buena a la siguiente):**
+- **WeatherLink:** del 27/11 19:11 al 1/12 00:10 (77 h). Las otras 8 redes sí guardaron esos días.
+- **Mendoza:** del 18/12 11:10 al 21/12 13:10 (74 h). El 18 y el 21 tienen datos parciales (5 y 7 rondas). **Desde entonces sigue cortando:** entre 1 y 16 rondas por día del 22 al 29/12.
+- **Todas las redes:** 18/12 de 02:11 a 09:34 (ver lo supuesto) y 22/12 de 15:11 a 21:10.
+- **EEAOC:** del 20/12 13:10 al 21/12 01:11.
+- **SIGA**, tramos de 6 h: 3/12 17:10, 12/12 06:10, 18/12 14:10, 19/12 00:10 y 15:10, y 20/12 16:11.
+- **Todas, desde el 22/12:** 18 o 19 rondas por día en vez de 24 (§8).
+
+**Supuesto o dudoso:**
+- **18/12, 02:11 a 09:34:** la cadena murió sin registro. Local contó 20 archivos de WeatherLink ese día en R2 y acá salen 17, así que 3 rondas de ese tramo parecen estar guardadas.
+- **INA (9 rondas) y EEAOC (1):** el resumen dice «corte» y esas redes hacen varios pedidos: pudo guardarse una parte. No están sumadas, y ningún día depende de ellas.
+- **«Día con dato» = al menos una ronda guardada.** No dice cuántas estaciones traían lecturas válidas. Eso sale de la corrida en seco del relleno.
+
+**Para confirmarlo contra R2** (local, con el token de sólo lectura): `node estaciones-parseo/contar-r2.mjs`. Sólo lista nombres: ~20 LIST (clase A) y ningún GET.
+
 ## 0. Para el Frente B (el mapa y la telemetría): cómo se lee el diario
 
 Una fila por **(red, estacion_id, fecha)** en `public.estaciones_obs`. `fecha` es el **día local argentino**. Se lee **sólo desde el servidor**, con el pool (`netlify/functions/_lib/db`) y la puerta de maker. La tabla tiene RLS activa sin políticas para anon/authenticated (0110), así que el navegador no la ve.
@@ -86,7 +129,7 @@ Además:
 - **Radiación** en MJ/m² sólo con ≥ 90 % de las casillas.
 - **La noche:** (D−1 18:00, D 09:00].
 
-**Tests:** `estaciones-parseo/test/diario.test.mjs`, **19/19** con PGlite. Cubren:
+**Tests** (30/12): `estaciones-parseo/test/diario.test.mjs`, **27/27** con PGlite. Cubren:
 - la cuenta pura;
 - el job de punta a punta como el rol con la 0178;
 - la idempotencia: la 2.ª corrida no escribe;
@@ -96,7 +139,7 @@ Además:
 - los CHECK;
 - lo estático del workflow y del enganche.
 
-**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **22/22 muertos**. Entre ellos:
+**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **32/32 muertos**. Entre ellos:
 - **rellenar un hueco** con el día anterior;
 - **usar el día UTC** en vez del local (tres variantes);
 - **contar inválidos** como registros válidos;
@@ -153,7 +196,7 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
 
 - El workflow `estaciones-parseo/estaciones-diario-relleno.workflow.yml.txt` va como **.txt** porque el token no tiene el permiso «workflow». **El maker lo copia:**
   ```
-  git mv estaciones-parseo/estaciones-diario-relleno.workflow.yml.txt .github/workflows/estaciones-diario-relleno.yml
+  cp estaciones-parseo/estaciones-diario-relleno.workflow.yml.txt .github/workflows/estaciones-diario-relleno.yml
   ```
 - **Se dispara sólo a mano** (`workflow_dispatch`), con `desde` (por defecto 2026-11-15), `hasta` (vacío = ayer) y `modo`.
 - **`modo`** es **seco** por defecto: lee R2 y escribe en una PGlite que se tira.
@@ -163,7 +206,8 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
 - **Idempotente:** se puede repetir.
 - **Los días sin archivos** quedan como hueco entre el primer y el último día con dato de cada estación. Ejemplo: el 28, 29 y 30/11 de WeatherLink.
 - **Lee de a 7 días** (con un día de margen a cada lado), para no cargar 37 días en memoria.
-- **Lo que lee:** ~37 días × 8 fuentes. WeatherLink son ~24 archivos/día.
+- **Lo que gasta en R2** (estimado): hasta el 23/12 las marcas no traen las claves, así que esos días van por LIST: unos 450 LIST (clase A) y ~12.000 GET (clase B) por corrida. La seca gasta lo mismo que la real.
+- **El 28, 29 y 30/11** no tienen archivos de WeatherLink: quedan como 3 huecos por estación (hay un test con ese caso exacto).
   - **No está medido:** calculo 10-30 min. El tope es de 90.
 
 ## 5. MB por año y qué va dónde
@@ -191,10 +235,22 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
 | por año | ~380.000 | **~155-160** |
 | relleno 15/11 → 21/12 (37 días) | ~38.000 | ~16 |
 
-**Con 418,7 de 500 MB (81 libres), el diario entero NO entra un año en la base.** Entra unos 5 meses, sin contar lo que crece todo lo demás. Propuesta, a decidir por el maker:
+**El diario entero NO entra un año en la base.** Última medida: 427 MB de 500 el 22/12 (73 libres). El relleno del 15/11 al 29/12 (45 días) suma ~19 MB: quedan ~54.
+
+### La decisión del maker: cuánto se guarda en la base
+
+| opción | ocupa el diario | libre después | qué implica |
+|---|---:|---:|---|
+| **A.** 120 días en la base, lo viejo a R2 | ~52 MB, fijo | ~21 MB | cubre una campaña; deja poco aire para lo demás |
+| **B.** 60 días en la base, lo viejo a R2 | ~26 MB, fijo | ~47 MB | más aire; `can-clima` (pide hasta 400 días) ve sólo 60 |
+| **C.** guardar todo | +13 MB por mes | se llena en ~4 meses (fines de abril) | después, plan pago de Supabase (gastar plata) |
+
+Los «libres» cuentan **sólo** lo que crece el diario; el resto de la base también crece. **A y B todavía no están hechas:** el exportador `archivo-base` no incluye `estaciones_obs` y hay que sumarla, y el rol del colector no puede borrar. Hay tiempo: con historia desde el 15/11, el corte de 60 días empieza a sacar filas a mediados de enero, y el de 120, a mediados de marzo.
+
+El detalle de la propuesta original (opción A):
 
 1. **En la base, sólo el diario de los últimos ~120 días** (≈ 52 MB). Es la ventana caliente: alcanza para la campaña en curso, para `clima-medido` (hoy y ayer) y para la mayoría de `can-clima`, que pide hasta 400 días.
-2. **Lo más viejo del diario, a R2 por mes.** Se hace con el exportador que ya existe en hn-agro-modelos (`archivo-base`, PR del 21/12):
+2. **Lo más viejo del diario, a R2 por mes.** Se haría con el exportador de hn-agro-modelos (`archivo-base`, rama `feat/archivo-base-r2`), sumándole esta tabla:
    - `archivo-base/estaciones_obs/<AAAA-MM>.csv.gz` en `hn-respaldo`, con verificación;
    - el borrado de lo verificado con el `04` de ese plan;
    - corte: `fecha < now() − 120 días`, **sólo filas con `origen = 'r2_rondas_v1'`**: SNIH y SIPAN no se tocan;
@@ -205,7 +261,7 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
    - **No está hecho**: necesita una llave de **escritura** en R2 para ese job (la del parseo es de sólo lectura a propósito) y una de lectura en Netlify. Decide el maker.
 4. **Alternativa:** pasar Supabase a un plan pago. Es gastar plata: decide el maker.
 
-**Mientras el maker no decida**, la 0178 + el armado diario + el relleno suman ~16 MB ahora y ~13 MB por mes. Si la decisión tarda, se puede apagar el diario sin tocar nada más (`ESTACIONES_DIARIO=no` en el workflow, o no correr la 0178).
+**Mientras el maker no decida**, la 0178 + el armado diario + el relleno suman ~16 MB ahora y ~13 MB por mes. Si la decisión tarda, se apaga agregando `ESTACIONES_DIARIO: 'no'` al `env` del paso de las rondas en `estaciones-privadas.yml` (y en `estaciones-parseo.yml`).
 
 ## 6. Lectores de `estaciones_obs`: qué cambia
 
@@ -220,26 +276,42 @@ Los tests del parseo que ya estaban siguen verdes, corridos de a uno: estatico 7
 
 En hn-agro **no se cambió nada** en esta pieza.
 
-## 7. Falta verificar
+## 7. Los pasos que faltan, en orden
 
-1. **El maker** corre `0178_estaciones_diario_PROPUESTA.sql` en el editor SQL.
-   - Mirar que los dos conteos (`antes` / `despues`) sean iguales;
-   - si algo no cuadra, el script aborta solo.
-2. **El maker** copia el workflow del relleno (`git mv …`, §4) y lo dispara **en seco** primero (`modo: seco`).
-   - Mirar en el log que `rondas` > 0 por fuente y que `huecos` tenga sentido: las WeatherLink deberían dar ~3 días × ~400 el 28-30/11.
-   - **Después, en real.**
-3. **Local** verifica en la base:
-   ```sql
-   select red, count(*) filter (where not hueco) dias, count(*) filter (where hueco) huecos, min(fecha), max(fecha)
-     from estaciones_obs where origen = 'r2_rondas_v1' group by red order by red;
+1. **Mergear el PR #35** (local, con el OK del maker). La cadena toma el código al arrancar y dura ~5 h: desde la siguiente, el diario de los últimos 3 días se arma a las 04, 12 y 20 h ARG.
+2. **Copiar el workflow del relleno** a `main` (hace falta el permiso «workflow»). Con `cp`, no con `git mv`: un test lee el `.txt`.
    ```
-   - y mirar 2-3 estaciones conocidas contra su `estaciones_lecturas` de los últimos 10 días;
-   - tmin/tmax tienen que coincidir con el min/max de las lecturas del día local.
-4. **El primer armado automático** es a las 04, 12 o 20 h ARG siguientes a la 0178.
-   - En el log de `colector-estaciones-privadas` aparece una línea `{"diario":true,…}`;
-   - `registro_procesos` tiene `proceso = 'estaciones_diario'`.
-5. **No medido:** cuánto tarda el armado dentro de la ronda (calculo < 2 min, 5 días × 8 fuentes) y cuánto el relleno.
-6. **El formato** de cada red está verificado sólo hasta donde lo está el parseo de hoy:
-   - EEAOC: el corte del `RR_dia` no está publicado;
-   - Weathercloud: no se guarda.
-7. **La decisión de MB (§5)** es del maker: ventana caliente de 120 días + archivo a R2, el horario largo a R2, o plan pago.
+   cp estaciones-parseo/estaciones-diario-relleno.workflow.yml.txt .github/workflows/estaciones-diario-relleno.yml
+   git add .github/workflows/estaciones-diario-relleno.yml
+   git commit -m "ci(estaciones): instala el relleno del diario [skip netlify]"
+   ```
+3. **Corrida en seco:** Actions → `estaciones-diario-relleno` → `modo: seco`, `desde: 2026-11-15`, `hasta` vacío. No toca la base. En el registro mirar:
+   - `ok: true` y ninguna fuente con `error`;
+   - `rondas` > 0 en las 8 fuentes;
+   - `huecos` de WeatherLink: del orden de 3 × 400 o más (28, 29 y 30/11);
+   - `total.filas` + `total.huecos`: del orden de 45.000. Si da mucho más, frenar: son MB.
+4. **Corrida real:** lo mismo con `modo: real`, fuera de las 04, 12 y 20 h ARG. Se puede repetir: la segunda da `nuevas: 0`.
+5. **Consulta de verificación** (sólo lectura):
+   ```sql
+   select red, count(*) filter (where not hueco) dias, count(*) filter (where hueco) huecos,
+          count(distinct estacion_id) estaciones, min(fecha), max(fecha)
+     from estaciones_obs where origen = 'r2_rondas_v1' group by red order by red;
+
+   -- WeatherLink, 28 al 30/11: todo hueco y ningún valor
+   select fecha, count(*) filas, count(*) filter (where hueco) huecos, count(tmin_c) con_tmin, count(lluvia_mm) con_lluvia
+     from estaciones_obs where red = 'WEATHERLINK_PUB' and fecha between '2026-11-27' and '2026-12-01' group by fecha order by fecha;
+
+   -- SNIH y SIPAN no se tocaron: con_origen = 0
+   select red, count(*), count(origen) con_origen from estaciones_obs where red in ('SNIH', 'INTA_SIPAN_AV') group by red;
+
+   select pg_size_pretty(pg_database_size(current_database())) base, pg_size_pretty(pg_total_relation_size('estaciones_obs')) diario;
+   ```
+   Y 2 o 3 estaciones conocidas contra `estaciones_lecturas`: tmin y tmax tienen que ser el mínimo y el máximo de las lecturas de ese día local.
+6. **El maker decide la retención** (§5).
+
+## 8. Límites conocidos y sin verificar
+
+- **Se pierden 5 o 6 rondas por día en TODAS las redes desde el 22/12**, no por esta rama. La serie de 10 min de SIGA (arreglada el 21/12, cada 3 h) alarga la ronda más allá de la hora en punto, y `estaciones-privadas.yml` calcula la ronda siguiente después de terminar: se saltea una. Se arregla ahí, calculando `prox` desde el comienzo de la ronda. Hasta entonces los días dan ~19 de 24 registros válidos.
+- **Un corte de 4 días o más** no queda marcado por el armado diario, que lee 5 días y necesita ver dato de los dos lados. Esos días quedan sin fila (= sin dato) hasta que se corra de nuevo el relleno sobre ese tramo.
+- **Sin medir:** cuánto tardan en Actions el diario y el relleno (tope: 90 min), y el tamaño actual de la base (el último dato es del 22/12).
+- **EEAOC:** el corte del `RR_dia` no está publicado. **Weathercloud** no se guarda en la base.

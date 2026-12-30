@@ -10,7 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { SIN_PGLITE, PGlite } from './ayuda.mjs';
 import { resumenDia, diasDeEstacion, lluviaDelDia, minutoLocal, inicioLocal, aGrilla, muestreoDelDia, filaHueco } from '../lib/diario.mjs';
-import { correrDiario, ventanaDiaria, diarioToca, opciones, SQL_DIARIO, FUENTES_DIARIO } from '../diario.mjs';
+import { correrDiario, ventanaDiaria, diarioToca, opciones, SQL_DIARIO, FUENTES_DIARIO, clavesDelDia, leerFuente, almacenDelDiario,
+  limiteDiario, LECTURAS_A_LA_VEZ } from '../diario.mjs';
+import { claveMarca, PREF, PREF_RONDAS } from '../parsear.mjs';
 import { conectarPglite, MIGRACION_0178 } from '../lib/base.mjs';
 import { almacenDeCarpeta } from '../lib/almacen.mjs';
 
@@ -151,6 +153,99 @@ test('el diario no lee Weathercloud (formato sin verificar) y el SQL no pisa otr
   assert.match(SQL_DIARIO, /\(\$2::text\)::jsonb/);
 });
 
+// ── de dónde salen las claves: las marcas _rondas (GET), con el LIST de respaldo sólo para el día que lo necesita ──
+/** R2 en memoria, que cuenta. */
+function memoria(obj, { falla = () => null } = {}) {
+  const n = { leer: 0, listar: 0, marcas: 0, a_la_vez: 0, max: 0 };
+  return { n, tipo: 'memoria',
+    leer: async (k) => {
+      n.leer++; if (k.startsWith(PREF_RONDAS)) n.marcas++;
+      n.a_la_vez++; n.max = Math.max(n.max, n.a_la_vez);
+      await new Promise((r) => setImmediate(r));
+      n.a_la_vez--;
+      const e = falla(k, n); if (e) throw new Error(e);
+      return k in obj ? Buffer.from(obj[k]) : null;
+    },
+    listar: async (p) => { n.listar++; return Object.keys(obj).filter((k) => k.startsWith(p)).sort(); } };
+}
+const claveDe = (id, t) => `${PREF}${id}/${new Date(t - 3 * H).toISOString().slice(0, 10)}/${new Date(t).toISOString().slice(11, 16).replace(':', '')}${id === 'weatherlink' ? '.jsonl' : '.json'}`;
+/** Una ronda por hora de los días ARG `dias`, todas las fuentes, con su marca. `marca(t)`: 'claves' | 'vieja' | 'no'. */
+function r2ConMarcas(dias, { marca = () => 'claves', ids = FUENTES_DIARIO.map((f) => f.id) } = {}) {
+  const obj = {};
+  for (const dia of dias) for (let h = 0; h < 24; h++) {
+    const t = ar(dia, h, 11); const ks = ids.map((id) => claveDe(id, t));
+    for (const k of ks) obj[k] = k.endsWith('.jsonl') ? JSON.stringify({ id: 'prueba-wl-1', leido: new Date(t).toISOString(),
+      d: { lastTimestamp: Math.floor((t - 5 * 60e3) / 1000), temperature: String((10 + h) * 1.8 + 32), temperatureUnit: '&deg;F' } }) + '\n' : '{}';
+    const m = marca(t); const k = claveMarca(Math.floor(t / H) * H);
+    if (m === 'claves') obj[k] = JSON.stringify({ empezo: '', resumen: {}, claves: ks });
+    else if (m === 'vieja') obj[k] = JSON.stringify({ empezo: '', resumen: {} });
+  }
+  return obj;
+}
+const wl = FUENTES_DIARIO.find((f) => f.id === 'weatherlink');
+const siga = FUENTES_DIARIO.find((f) => f.id === 'siga');
+
+test('con las marcas: las MISMAS claves que el LIST para cada fuente y día, sin ningún LIST, y cada marca se lee una sola vez', async () => {
+  const dias = ['2026-12-26', '2026-12-27'];
+  const obj = r2ConMarcas(dias); const con = memoria(obj); const cache = new Map();
+  const sin = memoria(Object.fromEntries(Object.entries(obj).filter(([k]) => !k.startsWith(PREF_RONDAS))));
+  for (const f of FUENTES_DIARIO) for (const dia of dias) {
+    const a = await clavesDelDia(con, f, dia, cache), b = await clavesDelDia(sin, f, dia);
+    assert.equal(a.claves.length, 24, f.id);                       // las 24 h del día ARG: de 03 UTC a 02 UTC del siguiente
+    const orden = (x) => x.claves.sort((p, q) => p.t - q.t);
+    assert.deepEqual(orden(a), orden(b));
+    assert.deepEqual([a.listados, b.listados], [0, 1]);
+  }
+  assert.equal(con.n.listar, 0);
+  assert.equal(con.n.marcas, 48);
+});
+
+test('una hora sin marca no aporta y no obliga al LIST; una marca sin claves lista SÓLO ese día; un día sin marcas también', async () => {
+  const corte = ar('2026-12-27', 5, 11), falta = ar('2026-12-26', 5, 11);
+  const obj = r2ConMarcas(['2026-12-25', '2026-12-26', '2026-12-27'], { marca: (t) => (t === corte ? 'vieja' : t === falta || t < ar('2026-12-26', 0) ? 'no' : 'claves') });
+  const a = memoria(obj); const cache = new Map();
+  const r = {};
+  for (const dia of ['2026-12-25', '2026-12-26', '2026-12-27']) r[dia] = await clavesDelDia(a, wl, dia, cache);
+  assert.deepEqual([r['2026-12-25'].listados, r['2026-12-25'].claves.length], [1, 24]);
+  assert.deepEqual([r['2026-12-26'].listados, r['2026-12-26'].claves.length], [0, 23]);
+  assert.deepEqual([r['2026-12-27'].listados, r['2026-12-27'].claves.length], [1, 24]);
+});
+
+test('heladas: en temporada, las redes de la mini-ronda van por el LIST (no dejan marca); WeatherLink, no', async () => {
+  const a = memoria(r2ConMarcas(['2026-07-10'])); const cache = new Map();
+  assert.equal((await clavesDelDia(a, siga, '2026-07-10', cache)).listados, 1);
+  assert.equal((await clavesDelDia(a, wl, '2026-07-10', cache)).listados, 0);
+});
+
+test('marcas que no se pueden leer: LIST de respaldo; un tropiezo de R2 se reintenta y un 403 no', async () => {
+  const obj = r2ConMarcas(['2026-12-26']);
+  const roto = memoria(obj, { falla: (k) => (k.startsWith(PREF_RONDAS) ? 'R2 leer: HTTP 500' : null) });
+  assert.deepEqual((({ listados, claves }) => [listados, claves.length])(await clavesDelDia(almacenDelDiario(roto, { espera: 0 }), wl, '2026-12-26')), [1, 24]);
+  const una = memoria({ a: '1' }, { falla: (k, n) => (n.leer === 1 ? 'R2 leer: HTTP 503' : null) });
+  assert.equal(String(await almacenDelDiario(una, { espera: 0 }).leer('a')), '1');
+  assert.equal(una.n.leer, 2);
+  const prohibido = memoria({ a: '1' }, { falla: () => 'R2 leer: HTTP 403' });
+  await assert.rejects(almacenDelDiario(prohibido, { espera: 0 }).leer('a'), /403/);
+  assert.equal(prohibido.n.leer, 1);
+  assert.equal(almacenDelDiario(una).escribir, undefined);
+});
+
+test('las lecturas van de a tandas acotadas y cada ronda se queda con SU contenido', async () => {
+  const a = memoria(r2ConMarcas(['2026-12-26']));
+  const r = { rondas: 0, rondas_rotas: 0, descartadas: {} };
+  const { porEstacion } = await leerFuente(a, wl, ['2026-12-26'], r);
+  assert.equal(r.rondas, 24);
+  assert.equal(r.listados, 0);
+  assert.ok(a.n.max > 1 && a.n.max <= LECTURAS_A_LA_VEZ, String(a.n.max));
+  const ls = porEstacion.get('prueba-wl-1').sort((x, y) => x.instante - y.instante);
+  assert.deepEqual(ls.map((l) => Math.round(l.temp_c)), Array.from({ length: 24 }, (_, h) => 10 + h));
+});
+
+test('el límite del diario dentro de la cadena: un minuto antes de la hora en punto', () => {
+  assert.equal(new Date(limiteDiario(Date.parse('2026-12-29T23:53:43Z'))).toISOString(), '2026-12-29T23:59:00.000Z');
+  assert.equal(new Date(limiteDiario(Date.parse('2026-12-30T07:01:44Z'))).toISOString(), '2026-12-30T07:59:00.000Z');
+});
+
 // ── de punta a punta con PGlite, como el rol ────────────────────────────────────────────────────────────────────
 const F = (c) => (c * 9) / 5 + 32;
 /** Una carpeta-R2 sintética: WeatherLink del 8 (entero), 9 (NADA: el hueco), 10 (entero, con un imposible) y 11 (dos
@@ -235,6 +330,32 @@ test('un relleno con MENOS crudo no pisa lo guardado (un hueco nunca pisa un dí
   for (const d of [lleno, corto]) fs.rmSync(d, { recursive: true, force: true });
 });
 
+test('el relleno del 28 al 30/11 (marcas viejas, sin archivos): 3 huecos, aunque los bloques de lectura corten ahí', opts, async () => {
+  const obj = r2ConMarcas(['2026-11-26', '2026-11-27', '2026-12-01', '2026-12-02'], { marca: () => 'vieja', ids: ['weatherlink'] });
+  for (const dia of ['2026-11-28', '2026-11-29', '2026-11-30']) for (let h = 0; h < 24; h++) obj[claveMarca(ar(dia, h))] = '{"empezo":"","resumen":{}}';
+  const db = await conDiario();
+  const r = await correrDiario({ almacen: memoria(obj), db, desde: '2026-11-25', hasta: '2026-12-02', bloque: 2, fuentes: [wl] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual((await filas(db)).map((x) => [x.fecha, x.hueco, x.val, x.tmin]), [
+    ['2026-11-26', false, 24, 10], ['2026-11-27', false, 24, 10], ['2026-11-28', true, 0, null], ['2026-11-29', true, 0, null],
+    ['2026-11-30', true, 0, null], ['2026-12-01', false, 24, 10], ['2026-12-02', false, 24, 10]]);
+  await db.cerrar();
+});
+
+test('sin tiempo: la fuente que no llegó no escribe NADA (ni huecos falsos), queda «sin_tiempo» y la vuelta siguiente la hace', opts, async () => {
+  const obj = r2ConMarcas(['2026-12-25', '2026-12-26', '2026-12-27'], { ids: ['weatherlink'] });
+  const db = await conDiario(); const a = memoria(obj);
+  const v = { desde: '2026-12-25', hasta: '2026-12-27', fuentes: [wl], bloque: 1 };
+  const r = await correrDiario({ ...v, almacen: a, db, limite: 1000, reloj: () => (a.n.leer > 100 ? 1000 : 0) });
+  assert.equal(r.ok, false);
+  assert.equal(r.fuentes.weatherlink.error, 'sin_tiempo');
+  assert.equal((await filas(db)).length, 0);
+  const r2 = await correrDiario({ ...v, almacen: memoria(obj), db });
+  assert.equal(r2.ok, true);
+  assert.equal((await filas(db)).length, 3);
+  await db.cerrar();
+});
+
 test('no pisa una fila de otro escritor (origen NULL: SNIH, SIPAN)', opts, async () => {
   const dir = armarR2();
   const db = await conDiario();
@@ -299,4 +420,5 @@ test('el parseo horario arma el diario sólo en real, con la hora de verdad, sin
   const p = fs.readFileSync(new URL('../parsear.mjs', import.meta.url), 'utf8');
   assert.match(p, /if \(!o\.seco && !o\.fuentes && Math\.abs\(Date\.now\(\) - o\.ahora\) < 3 \* 3600e3 && process\.env\.ESTACIONES_DIARIO !== 'no'\)/);
   assert.match(p, /if \(diarioToca\(o\.ahora\)\)/);
+  assert.match(p, /limite: limiteDiario\(o\.ahora\)/);
 });

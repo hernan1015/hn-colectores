@@ -33,6 +33,17 @@ const MUTANTES = [
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "      and coalesce(registros_validos, 0) = 0 and coalesce(lecturas_n, 0) = 0));", "      and true));", 'el CHECK del hueco'],
   ['esquema/0178_estaciones_diario_PROPUESTA.sql', "  nuevas constant text[] := array['WEATHERLINK_PUB', 'WEATHERCLOUD_PUB', 'SIGA_RT', 'EEAOC', 'DACC_MZA', 'REM_SL',\n                                  'BCP_RT', 'ER_HIDRAULICA', 'INA_ALERTA'];", "  nuevas constant text[] := array['WEATHERLINK_PUB'];", 'la política sin las redes nuevas'],
   ['parsear.mjs', "process.env.ESTACIONES_DIARIO !== 'no'", "true", 'el diario sin llave de apagado'],
+  // [30/12] las claves desde las marcas, el tiempo y los reintentos
+  ['diario.mjs', "      if (ks) return { claves: ks, listados: 0 };\n", '', 'el LIST por fuente y día de antes'],
+  ['diario.mjs', 'marcas && marcas.some((m) => m.marca !== null)', 'marcas', 'un día sin ninguna marca queda vacío en vez de listarse'],
+  ['diario.mjs', 'leerMarcas(almacen, fin, 23)', 'leerMarcas(almacen, fin, 20)', 'faltan marcas del comienzo del día'],
+  ['diario.mjs', 'const ini = inicioLocal(dia), fin = ini + 864e5 - 1;\n  if', 'const ini = Date.parse(dia), fin = ini + 864e5 - 1;\n  if', 'las claves del día UTC en vez del local'],
+  ['diario.mjs', 'if (!(FUENTES_HELADAS.includes(fuente.id) && tocaTemporadaHeladas(ini, fin)))', 'if (true)', 'en temporada se pierden las mini-rondas de heladas'],
+  ['diario.mjs', '    cache.set(dia, m);\n  }\n  return cache.get(dia);', '    return m;\n  }\n  return cache.get(dia);', 'las marcas se releen por cada fuente'],
+  ['diario.mjs', "if (limite != null && reloj() >= limite) throw errorCon('sin_tiempo');", '', 'sin límite de tiempo'],
+  ['diario.mjs', 'tanda[i % LECTURAS_A_LA_VEZ]', 'tanda[0]', 'la tanda mezcla las rondas'],
+  ['diario.mjs', 'if (i >= INTENTOS || ', 'if (true || ', 'sin reintentos'],
+  ['parsear.mjs', ', limite: limiteDiario(o.ahora)', '', 'el diario puede cruzar la hora y comerse una ronda'],
 ];
 
 const tmp = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'mutantes-diario-'));
