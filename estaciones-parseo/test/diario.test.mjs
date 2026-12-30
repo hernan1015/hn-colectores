@@ -95,7 +95,7 @@ const cada = (paso, faltan = []) => ['2026-01-08', '2026-01-09', '2026-01-10', '
 test('la estación que informa cada 3 h se mide con SU paso: 8 de 8; si le falta una de la madrugada, NULL', () => {
   const d = D10(cada(3));
   assert.deepEqual([d.muestreo_min, d.registros_validos, d.registros_esperados], [180, 8, 8]);
-  assert.deepEqual([d.tmin_c, d.tmax_c, d.crudo.madrugada, d.crudo.tarde], [10, 31, [3, 3], [2, 2]]);
+  assert.deepEqual([d.tmin_c, d.tmax_c, d.crudo.madrugada, d.crudo.tarde], [10, 31, [3, 3], [3, 3]]);
   assert.equal(D10(cada(3, [3])).tmin_c, null);
   assert.equal(D10(cada(3, [15])).tmax_c, null);
   assert.equal(D10(cada(2)).muestreo_min, 120);
@@ -153,6 +153,25 @@ test('la lluvia: acumulado de consola = el MAYOR del día (no la suma); sin la �
   assert.equal(cero.lluvia_mm, 0);                  // el 0 MEDIDO es 0
 });
 
+test('la lluvia INCOMPLETA no se publica: lluvia_mm NULL, y lo visto en crudo como parcial (también un 0)', () => {
+  const ls = horario([]).map((l, h) => ({ ...l, lluvia_dia_mm: h < 12 ? 0 : 12.4 }));
+  const todo = D10(ls);
+  assert.deepEqual([todo.lluvia_mm, todo.lluvia_origen, todo.lluvia_completa, 'lluvia_parcial_mm' in todo.crudo], [12.4, 'acumulado_consola', true, false]);
+  const d = D10(ls.slice(0, 20));
+  assert.deepEqual([d.lluvia_mm, d.lluvia_origen, d.lluvia_completa], [null, null, null]);      // la 0178 los exige juntos
+  assert.deepEqual([d.crudo.lluvia_completa, d.crudo.lluvia_parcial_mm, d.crudo.lluvia_parcial_origen], [false, 12.4, 'acumulado_consola']);
+  const cero = D10(ls.slice(0, 10));
+  assert.deepEqual([cero.lluvia_mm, cero.crudo.lluvia_parcial_mm], [null, 0]);                   // «0 mm» de medio día tampoco es el día
+  const r = (n) => D10(Array.from({ length: n }, (_, i) => lect(ar('2026-01-10', 0, 30 + 30 * i), { temp_c: 20, lluvia_mm: 0.5, lluvia_periodo_min: 30, tipo: 'registro' })));
+  assert.deepEqual([r(46).lluvia_mm, r(40).lluvia_mm, r(40).crudo.lluvia_parcial_mm], [23, null, 20]);
+});
+
+test('un día con sólo el registro de lluvia de las 24:00 es hueco, y no sale dos veces (la base no acepta la fila repetida)', () => {
+  const lluvia = lect(ar('2026-01-11', 0, 0), { temp_c: 20, lluvia_mm: 1, lluvia_periodo_min: 30, tipo: 'registro' });
+  const ls = [...horario([], undefined, '2026-01-09'), lluvia];
+  assert.equal(diasDeEstacion(ls, { desde: '2026-01-10', hasta: '2026-01-10' })[0].hueco, true);
+});
+
 test('la lluvia por registros: se suman sólo los que no se pisan y caen enteros en el día', () => {
   const r = (hh, mm, mmLluvia) => lect(ar('2026-01-10', hh, mm), { lluvia_mm: mmLluvia, lluvia_periodo_min: 30, tipo: 'registro' });
   const ls = [];
@@ -195,13 +214,38 @@ test('registros de consola: el paso es la mediana entre registros, a la grilla',
 });
 
 test('la noche (D−1 18:00, D 09:00]: la mínima con su instante', () => {
-  const ls = [lect(ar('2026-01-09', 23, 40), { temp_c: -1.5 }), ...Array.from({ length: 24 }, (_, h) => lect(ar('2026-01-10', h, 6), { temp_c: h === 6 ? 0.5 : 5 + h }))];
+  const ls = [lect(ar('2026-01-09', 23, 40), { temp_c: -1.5 }), ...[18, 19, 20, 21, 22].map((h) => lect(ar('2026-01-09', h, 6), { temp_c: 9 })), ...Array.from({ length: 24 }, (_, h) => lect(ar('2026-01-10', h, 6), { temp_c: h === 6 ? 0.5 : 5 + h }))];
   const d = resumenDia('2026-01-10', ls);
   assert.equal(d.tmin_noche_c, -1.5);
   assert.equal(d.tmin_noche_en, new Date(ar('2026-01-09', 23, 40)).toISOString());
-  assert.equal(d.noche_registros, 10);
+  assert.equal(d.noche_registros, 15);
   assert.equal(d.noche_esperados, 15);
   assert.equal(d.tmin_c, 0.5);                       // el día sigue siendo de 00 a 24
+});
+
+test('la mínima de la noche pide TAMBIÉN la tarde-noche anterior: sin ella, NULL y parcial aparte; el día no se toca', () => {
+  const n = (faltanAyer, faltanHoy = []) => D10([...horario(faltanAyer, (h) => 30 - h, '2026-01-09'), ...horario(faltanHoy)]);
+  assert.equal(n([]).tmin_noche_c, 7);                      // las 23 h del 9
+  const d = n([18, 19, 20, 21, 22, 23]);
+  assert.deepEqual([d.tmin_noche_c, d.tmin_noche_en, d.crudo.tmin_noche_parcial_c, d.crudo.anterior, d.tmin_c], [null, null, 10, [0, 6], 10]);
+  assert.equal(n([22, 23]).tmin_noche_c, null);              // 2 seguidas
+  assert.equal(n([19, 21]).tmin_noche_c, null);              // 4 de 6
+  assert.equal(n([19]).tmin_noche_c, 7);                     // 5 de 6
+  const cruza = n([23], [0]);                                 // 2 seguidas a caballo de la medianoche: cada franja sola pasa
+  assert.deepEqual([cruza.tmin_noche_c, cruza.tmin_c], [null, 11]);
+  assert.equal(n([], [0, 1, 2]).tmin_noche_c, null);
+});
+
+test('la tarde de una estación de cada 2 o 3 h incluye la casilla de las 18 h: si falta, la máxima no se publica', () => {
+  // 36 °C a las 18 h (tarde de verano): sin esa lectura, el mayor visto sería 34
+  const calor = (h) => (h === 18 ? 36 : h === 15 || h === 16 ? 34 : 20);
+  const e = (paso, faltan = []) => D10(cada(paso, faltan).map((l) => ({ ...l, temp_c: calor(new Date(l.instante - 3 * H).getUTCHours()) })));
+  for (const [paso, de] of [[180, 3], [120, 4]]) {
+    const bien = e(paso / 60), mal = e(paso / 60, [18]);
+    assert.deepEqual([bien.tmax_c, bien.crudo.tarde], [36, [de, de]]);
+    assert.deepEqual([mal.tmax_c, mal.crudo.tmax_parcial_c, mal.crudo.tarde], [null, 34, [de - 1, de]]);
+  }
+  assert.equal(D10(cada(2, [8])).tmin_c, null);              // y la madrugada de cada 2 h, la de las 8 h
 });
 
 test('la ventana del armado: los 3 días que terminan AYER (ARG), y le toca a las 04, 12 y 20 h ARG', () => {
@@ -499,6 +543,39 @@ test('un día completo no empeora: ni con menos horas, ni con las mismas lectura
   assert.deepEqual([x.tmin, x.tmax, x.n, x.val, x.lluvia], [10, 33, 24, 24, 4]);
   assert.deepEqual(g.slice(1).map((y) => y.cambiadas), [0, 0, 0, 0, 0, 0]);
   assert.equal((await reescribir(db, llueve([...horario([]), ...tarde3]))).g[0].cambiadas, 1);   // más y sin perder nada: sí
+  await db.cerrar();
+});
+
+test('la lluvia al reescribir: completa → incompleta no se pierde; incompleta → completa se corrige', opts, async () => {
+  const db = await conDiario();
+  const ll = horario([]).map((l, h) => ({ ...l, lluvia_dia_mm: h < 12 ? 0 : 12.4 }));
+  // sin el acumulado de la última hora, pero con las mismas temperaturas y MÁS lecturas
+  const corta = [...ll.map((l, h) => (h === 23 ? { ...l, lluvia_dia_mm: null } : l)), ...tarde3];
+  assert.equal(D10(corta).crudo.lluvia_completa, false);
+  const a = await reescribir(db, ll, corta);
+  assert.deepEqual([a.x.lluvia, a.g[1].cambiadas], [12.4, 0]);
+  await comoAdmin(db, () => db.q('delete from estaciones_obs'));
+  const b = await reescribir(db, corta);                                    // entra: los CHECK de la 0178 lo aceptan
+  assert.deepEqual([b.x.lluvia, b.g[0].nuevas], [null, 1]);
+  const c = await reescribir(db, ll);                                       // con menos lecturas, pero ahora completa
+  assert.deepEqual([c.x.lluvia, c.g[0].cambiadas], [12.4, 1]);
+  await db.cerrar();
+});
+
+test('LÍMITE CONOCIDO: una mínima ya guardada no pasa a NULL si otra lectura del mismo día la ve sin cobertura', opts, async () => {
+  const db = await conDiario();
+  const { x, g } = await reescribir(db, horario([]), [...horario([0, 1]), ...tarde3, ...tarde3.map((l) => ({ ...l, instante: l.instante + 60e3 }))]);
+  assert.deepEqual([x.tmin, g[1].cambiadas], [10, 0]);
+  await db.cerrar();
+});
+
+test('el relleno escribe cada estación y día UNA vez, aunque la ventana lleve varios bloques', opts, async () => {
+  const dias = Array.from({ length: 16 }, (_, i) => new Date(Date.UTC(2026, 11, 5 + i)).toISOString().slice(0, 10));
+  const db = await conDiario(); const vistas = [];
+  const espia = { ...db, q: (sql, p, ...a) => { if (sql === SQL_DIARIO) for (const f of JSON.parse(p[1])) vistas.push(f.estacion_id + '|' + f.fecha); return db.q(sql, p, ...a); } };
+  const r = await correrDiario({ desde: dias[1], hasta: dias[14], fuentes: [wl], almacen: memoria(r2ConMarcas(dias, { ids: ['weatherlink'] })), db: espia });
+  assert.deepEqual([r.ok, r.total.nuevas, r.total.cambiadas], [true, 14, 0]);
+  assert.equal(new Set(vistas).size, vistas.length);
   await db.cerrar();
 });
 

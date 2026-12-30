@@ -66,11 +66,10 @@ on conflict (red, estacion_id, fecha) do update set
 where o.origen = excluded.origen
   and (${CONTENIDO.map((c) => 'o.' + c).join(', ')}) is distinct from (${CONTENIDO.map((c) => 'excluded.' + c).join(', ')})
   and (o.hueco or (not excluded.hueco
-    -- no empeora: no pierde ninguna variable, ni horas, ni casillas, ni una lluvia completa …
+    -- no empeora: no pierde ninguna variable, ni horas, ni casillas (la lluvia guardada siempre es completa: un piso va NULL) …
     and ${NO_PERDER.map((c) => `(o.${c} is null or excluded.${c} is not null)`).join(' and ')}
     and coalesce(excluded.horas_validas, 0) >= coalesce(o.horas_validas, 0)
     and (o.muestreo_min is distinct from excluded.muestreo_min or coalesce(excluded.registros_validos, 0) >= coalesce(o.registros_validos, 0))
-    and (o.lluvia_completa is not true or excluded.lluvia_completa is true)
     -- … y trae al menos las mismas lecturas, o completa algo que faltaba (llegó la madrugada, aunque no haya más lecturas)
     and (coalesce(excluded.lecturas_n, 0) >= coalesce(o.lecturas_n, 0)
       or ${NO_PERDER.map((c) => `(o.${c} is null and excluded.${c} is not null)`).join(' or ')})))
