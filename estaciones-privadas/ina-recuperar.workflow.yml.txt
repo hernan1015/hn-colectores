@@ -5,6 +5,9 @@
 #   · REAL: ~4 pedidos por día y 1 del listado, uno por vez, con 5 s de pausa. Ante 403, 429, 5xx o un error frena todo.
 #   · Guarda aparte (estaciones-internas/ina-recuperado/), sin tocar las rondas. Repetirlo no vuelve a pedir lo guardado.
 #   · No escribe en la base: después hay que correr estaciones-diario-relleno sobre esos días.
+# LOS DÍAS por defecto: del 9 al 30/12, menos el 10 y el 16, que vinieron bien. La del 30 también se perdió: la primera ronda
+#   con 12 h de ventana sale después de las 18 h ARG del 30 y llega hasta las 06 h. Si la cadena nueva no estuviera andando el
+#   31 a las 14 h ARG, sumar el 31.
 name: ina-recuperar
 on:
   workflow_dispatch:

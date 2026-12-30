@@ -3,8 +3,8 @@
 //   … --real                                                                          pide y guarda (sólo desde Actions)
 //   … --ventana dia                                                                   las 24 h locales (por defecto: noche)
 //   … --tope N                                                                        como mucho N pedidos (por defecto 100)
-// POR QUÉ: desde el 9/12 las respuestas de la madrugada vienen casi vacías y la ronda pide sólo las últimas 6 h, así que
-//   las 23 a 03 h ARG no vuelven a pedirse. La a5 sí tiene esas horas: 6 pedidos de prueba el 30/12, todos con el día entero.
+// POR QUÉ: desde el 9/12 las respuestas de la madrugada vienen casi vacías, y la ronda pedía sólo las últimas 6 h: las 23 a
+//   03 h ARG no volvían a pedirse. Desde el 30/12 pide 12 h (ina-obs.mjs) y no debería volver a pasar; esto es para lo de antes. La a5 sí tiene esas horas: 6 pedidos de prueba el 30/12, todos con el día entero.
 // LO QUE GUARDA, APARTE: estaciones-internas/ina-recuperado/<día ARG>/<noche|dia>.json, con la misma forma que una ronda
 //   más `recuperado: true` y la ventana pedida. NUNCA toca estaciones-internas/ina/ ni reescribe un archivo suyo (alta con
 //   «sólo si no existe»). El parseo horario no lo lee; lo lee el diario (estaciones-parseo/lib/recuperadas.mjs).

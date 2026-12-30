@@ -41,7 +41,7 @@ La última ronda contada es la del 30/12 a las 08:11 (la cadena siguiente estaba
 - **EEAOC:** del 20/12 13:10 al 21/12 01:11.
 - **SIGA**, tramos de 6 h: 3/12 17:10, 12/12 06:10, 18/12 14:10, 19/12 00:10 y 15:10, y 20/12 16:11.
 - **Todas, desde el 22/12:** 18 o 19 rondas por día en vez de 24 (15 el 22/12). Del 21 al 29/12 faltan 48 de 216 (§8). WeatherLink, además, queda recortada en las rondas largas (380 de 414 estaciones el 30/12 a las 09 UTC).
-- **INA, la madrugada:** se pierden temperatura y humedad de ~23 a ~02 h. El INA carga la noche de golpe, tarde, y la ronda pide sólo 6 h. **Comprobado** la noche del 30/12 (informe del frente 3). **Inferido** por el tamaño de las respuestas en otras 18 noches, y empezó antes de lo que se creía: 9, 11 al 15, 17, 19 al 30/12 (la del 18/12 no tiene registro). Del 16/11 al 8/12, el 10 y el 16/12 no se ve. Los días figuran «con dato» en la tabla, pero su `tmin_c` sale NULL si faltan 2 horas seguidas.
+- **INA, la madrugada:** se pierden temperatura y humedad de ~23 a ~02 h. El INA carga la noche de golpe, tarde, y la ronda pedía sólo 6 h (12 desde la cadena que siga al 30/12). **Comprobado** la noche del 30/12 (informe del frente 3). **Inferido** por el tamaño de las respuestas en otras 18 noches, y empezó antes de lo que se creía: 9, 11 al 15, 17, 19 al 30/12 (la del 18/12 no tiene registro). Del 16/11 al 8/12, el 10 y el 16/12 no se ve. Los días figuran «con dato» en la tabla, pero su `tmin_c` sale NULL si faltan 2 horas seguidas.
 
 **Supuesto o dudoso:**
 - **18/12, 02:11 a 09:34:** la cadena murió sin registro. Local contó 20 archivos de WeatherLink ese día en R2 y acá salen 17, así que 3 rondas de ese tramo parecen estar guardadas.
@@ -313,7 +313,7 @@ En hn-agro **no se cambió nada** en esta pieza.
 
 ## 7. Los pasos que faltan, en orden
 
-0. **Primero, los arreglos de rondas** (rama `pc-nanci/estaciones-flojas-arreglos`): hoy se pierden 5 o 6 rondas por día, y con esos días muchas mínimas y máximas saldrían NULL.
+0. **Los arreglos de rondas:** ya están en `main` (30/12). Valen desde la próxima cadena.
 1. **Mergear el PR #35** (local, con el OK del maker y con Codex en ENTRA). No prende nada.
 2. **Copiar el workflow del relleno** a `main` (hace falta el permiso «workflow»). Con `cp`, no con `git mv`: un test lee el `.txt`.
    ```
@@ -357,6 +357,7 @@ En hn-agro **no se cambió nada** en esta pieza.
 - **Qué hace** (`estaciones-privadas/ina-recuperar.mjs`): pide temperatura y humedad de las 22:00 a las 04:30 de cada noche y las guarda **aparte**, en `estaciones-internas/ina-recuperado/`. No toca las rondas ni la base.
 - **Cuidados:** un pedido por vez con 5 s de pausa, tope de pedidos, y ante 403, 429, 5xx o un error frena todo sin reintentar. Una noche se guarda sólo entera; repetirlo no vuelve a pedir lo guardado.
 - **Costo** (calculado): 570 series, de a 150 = 4 pedidos por noche. Las 20 noches que trae por defecto (del 9 al 30/12, menos el 10 y el 16) más el listado: **81 pedidos**, unos 10 minutos. Una está comprobada; el resto se infirió por el tamaño de las respuestas.
+- **Hasta qué noche:** la del 30/12 inclusive. `main` ya pide 12 h al INA, pero la cadena que arrancó el 30 a las 13:01 ARG corre todavía el código anterior, y la siguiente ya no llega a las 02 h de ese día. La del 31 queda cubierta si la cadena nueva está andando antes de las 14 h ARG del 31; si no, hay que sumarla.
 - **El diario** lee ese prefijo sólo para el INA, y dice cuántas lecturas del día son recuperadas en `crudo->>'recuperadas'`. **La regla de las 12 h no cambia para las rondas.** Ante el mismo instante gana la lectura de la ronda, salvo que la recuperada traiga más variables.
 - **Pasos:** 1) copiar `estaciones-privadas/ina-recuperar.workflow.yml.txt` a `.github/workflows/ina-recuperar.yml` (permiso «workflow»); 2) correrlo en `seco`, que no pide nada; 3) correrlo en `real` con el OK del maker; 4) si el relleno ya se hizo, repetirlo desde el 2026-12-08: esos días ganan la mínima. Si no, conviene hacer esto antes del relleno real.
 - **No probado:** 150 series por pedido sobre días viejos, y el job en Actions.
@@ -368,8 +369,8 @@ En hn-agro **no se cambió nada** en esta pieza.
   - **Mendoza, quizá:** su página usa `api/getUltimasInstantaneas.php?estacion=<id>`, que trae varias lecturas pasadas por estación (la página muestra hasta 100). No se probó cuánto atrás llega ni si acepta fechas; el nombre dice «últimas». Son ~58 pedidos, uno por estación.
   - **WeatherLink, no con lo que tenemos:** el mapa público da sólo lo actual. Los históricos piden la API v2 con clave, y sólo de estaciones propias o compartidas, con plan Pro o Pro+.
 
-- **Se pierden 5 o 6 rondas por día en TODAS las redes desde el 22/12**, no por esta rama. La serie de 10 min de SIGA (arreglada el 21/12, cada 3 h) alarga la ronda más allá de la hora en punto, y `estaciones-privadas.yml` calcula la ronda siguiente después de terminar: se saltea una. Se arregla ahí, calculando `prox` desde el comienzo de la ronda. Hasta entonces los días dan ~19 de 24 registros válidos.
-- **La madrugada del INA** (arriba) y las rondas salteadas se arreglan en el colector, no acá: espera la respuesta de local. El relleno no puede recuperar lo que no está en R2 (para el INA, ver el paso aparte de la §7). Esos días salen con `tmin_c` NULL.
+- **Del 22 al 30/12 se perdieron 5 o 6 rondas por día en todas las redes.** La ronda pasaba la hora en punto y la cadena salteaba la siguiente. Está arreglado en `main` desde el 30/12 (`5b23fc1`) y vale desde la próxima cadena. Esos días quedan con ~19 de 24 registros válidos.
+- **La madrugada del INA** (arriba): desde la próxima cadena la ronda pide 12 h y no 6. Falta ver en los datos que alcance. El relleno no puede recuperar lo que no está en R2; para esas noches está el paso aparte de la §7. Mientras tanto salen con `tmin_c` NULL.
 - **Un corte de 4 días o más** no queda marcado por el armado diario, que lee 5 días y necesita ver dato de los dos lados. Esos días quedan sin fila (= sin dato) hasta que se corra de nuevo el relleno sobre ese tramo.
 - **Sin medir:** cuánto tardan en Actions el diario y el relleno (tope: 90 min).
 - **Una mínima, máxima o lluvia ya guardada no pasa a NULL** aunque una lectura posterior del mismo día la vea sin cobertura: gana la regla de no perder datos.
