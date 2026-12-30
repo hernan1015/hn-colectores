@@ -1,0 +1,42 @@
+{
+ "leido": "2026-01-10T15:10:00.000Z",
+ "partes": {
+  "estaciones": {
+   "status": 200,
+   "tipo": "application/json",
+   "cuerpo": "[{\"cuenca\":\"Sin Definir\",\"db_id\":\"XCOMIREC-EMA-9001\",\"id\":\"COMIREC-EMA-9001\",\"lat\":-34.1,\"lon\":-60.1,\"nombre\":\"Prueba 1\",\"partido\":\"Prueba\",\"proyecto\":\"COMIREC\",\"red\":\"COMIREC\",\"status\":\"online\",\"tipos_estacion\":[\"limnigrafica\",\"meteorologica\"]},{\"cuenca\":\"Sin Definir\",\"db_id\":\"XFDX-EMA-9002\",\"id\":\"FDX-EMA-9002\",\"lat\":-34.2,\"lon\":-60.2,\"nombre\":\"Prueba 2\",\"partido\":\"Prueba\",\"proyecto\":\"SIMATH\",\"red\":\"SIMATH\",\"status\":\"online\",\"tipos_estacion\":[\"limnigrafica\"]},{\"cuenca\":\"Sin Definir\",\"db_id\":\"XIHREDA-EMA-9003\",\"id\":\"IHREDA-EMA-9003\",\"lat\":-34.3,\"lon\":-60.3,\"nombre\":\"Prueba 3\",\"partido\":\"Prueba\",\"proyecto\":\"IHREDA\",\"red\":\"IHREDA\",\"status\":\"online\",\"tipos_estacion\":[\"freatimetrica\",\"meteorologica\"]},{\"cuenca\":\"Sin Definir\",\"db_id\":\"XVARELA-FV_9004\",\"id\":\"VARELA-FV_9004\",\"lat\":-34.4,\"lon\":-60.4,\"nombre\":\"Prueba 4\",\"partido\":\"Prueba\",\"proyecto\":\"VARELA\",\"red\":\"VARELA\",\"status\":\"online\",\"tipos_estacion\":[\"meteorologica\",\"limnigrafica\"]},{\"cuenca\":\"Sin Definir\",\"db_id\":\"XSIMATH-EMA-9005\",\"id\":\"SIMATH-EMA-9005\",\"lat\":-34.5,\"lon\":-60.5,\"nombre\":\"Prueba 5\",\"partido\":\"Prueba\",\"proyecto\":\"SIMATH\",\"red\":\"SIMATH\",\"status\":\"online\",\"tipos_estacion\":[\"limnigrafica\"]}]"
+  },
+  "estado:COMIREC-EMA-9001": {
+   "status": 200,
+   "tipo": "application/json",
+   "cuerpo": "[{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"velocidad del viento\",\"nombre\":\"Velocidad del Viento\",\"valor\":\"36.0 km/h\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"presión atmosférica\",\"nombre\":\"Presión Atmosférica\",\"valor\":\"1010.04 hPa\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"dirección del viento\",\"nombre\":\"Dirección del Viento\",\"valor\":\"180.0 °\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"humedad\",\"nombre\":\"Humedad\",\"valor\":\"60.0 %\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"nivel de río\",\"nombre\":\"Nivel de Río\",\"valor\":\"1.5 m\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"lluvia acumulada\",\"nombre\":\"Lluvia Acum. (Hoy)\",\"valor\":\"0.0 mm\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"temperatura del aire\",\"nombre\":\"Temperatura del Aire\",\"valor\":\"20.0 °C\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"radiación solar\",\"nombre\":\"Radiación Solar\",\"valor\":\"500.0 W/m²\"}]"
+  },
+  "estado:FDX-EMA-9002": {
+   "status": 200,
+   "tipo": "application/json",
+   "cuerpo": "[{\"estado\":\"online\",\"fecha\":\"2026-01-10 11:00:07\",\"metrica\":\"nivel de río\",\"nombre\":\"Nivel de Río\",\"valor\":\"50.1234 m\"}]"
+  },
+  "estado:IHREDA-EMA-9003": {
+   "status": 200,
+   "tipo": "application/json",
+   "cuerpo": "[{\"estado\":\"online\",\"fecha\":\"2026-01-09 23:50:00\",\"metrica\":\"lluvia acumulada\",\"nombre\":\"Lluvia Acum. (Hoy)\",\"valor\":\"0.0 mm\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"nivel de aguas subterráneas\",\"nombre\":\"Nivel de Aguas Subterráneas\",\"valor\":\"-2.5 m\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"humedad\",\"nombre\":\"Humedad\",\"valor\":\"0.29 %\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"temperatura del aire\",\"nombre\":\"Temperatura del Aire\",\"valor\":\"21.0 °C\"},{\"estado\":\"online\",\"fecha\":\"2026-01-10 12:00:00\",\"metrica\":\"presión atmosférica\",\"nombre\":\"Presión Atmosférica\",\"valor\":\"600.0 hPa\"},{\"estado\":\"offline\",\"fecha\":\"2026-01-06 20:00:00\",\"metrica\":\"velocidad del viento\",\"nombre\":\"Velocidad del Viento\",\"valor\":\"1.8 km/h\"}]"
+  },
+  "estado:VARELA-FV_9004": {
+   "status": 200,
+   "tipo": "application/json",
+   "cuerpo": "[{\"estado\":\"online\",\"fecha\":\"10/01/2026 12:03\",\"metrica\":\"nivelagua\",\"nombre\":\"Nivel Prueba\",\"valor\":\"0.0 m\"},{\"estado\":\"online\",\"fecha\":\"10/01/2026 12:03\",\"metrica\":\"temperatura\",\"nombre\":\"Temperatura del Aire\",\"valor\":\"18.2 ºC\"},{\"estado\":\"online\",\"fecha\":\"10/01/2026 12:03\",\"metrica\":\"sensaciontermica\",\"nombre\":\"Sensación Térmica\",\"valor\":\"18.2 ºC\"},{\"estado\":\"online\",\"fecha\":\"10/01/2026 12:03\",\"metrica\":\"vientorafaga\",\"nombre\":\"Ráfaga de Viento\",\"valor\":\"72.0 km/h\"},{\"estado\":\"online\",\"fecha\":\"10/01/2026 12:03\",\"metrica\":\"precipitaciondiaria\",\"nombre\":\"Lluvia Acum. (Hoy)\",\"valor\":\"1.2 mm\"},{\"estado\":\"online\",\"fecha\":\"10/01/2026 12:03\",\"metrica\":\"precipitacionmes\",\"nombre\":\"Lluvia Mensual\",\"valor\":\"71.1 mm\"}]"
+  },
+  "serie:COMIREC-EMA-9001": {
+   "status": 200,
+   "tipo": "application/json",
+   "cuerpo": "[{\"chart_type\":\"line\",\"datasets\":[{\"label\":\"Nivel de Río\",\"data\":[1.2,null,1.4]}],\"labels\":[\"2026-01-09 00:00\",\"2026-01-09 00:10\",\"2026-01-09 23:50\"],\"options\":{}}]",
+   "dia": "2026-01-09"
+  },
+  "serie:FDX-EMA-9002": {
+   "status": 200,
+   "tipo": "application/json",
+   "cuerpo": "[]",
+   "dia": "2026-01-09"
+  }
+ }
+}

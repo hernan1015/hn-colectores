@@ -11,10 +11,11 @@
 //   node estaciones-parseo/parsear.mjs --seco --carpeta D    seco: una carpeta con la forma de R2 → PGlite
 //   opciones: --horas N (8 por defecto: la cadena de la ronda dura ~5 h; máx. 72) · --ahora ISO · --fuentes a,b
 import { fileURLToPath } from 'node:url';
-import { FUENTES } from './fuentes/index.mjs';
+import { FUENTES, FUENTES_APARTE } from './fuentes/index.mjs';
 import { limpiar } from './lib/calidad.mjs';
 import { instante, diaArg, sumar } from './lib/comun.mjs';
 import { guardarRed, cerrarCorrida } from './lib/guardar.mjs';
+import { limpiarNiveles, guardarNiveles } from './lib/niveles.mjs';
 
 export const PREF = 'estaciones-internas/';
 
@@ -45,14 +46,14 @@ const HORA_MS = 3600e3;
 export const FUENTES_HELADAS = Object.freeze(['siga', 'eeaoc', 'mendoza', 'sanluis', 'bcp']);
 export const MESES_HELADAS = Object.freeze([5, 6, 7, 8, 9]);
 
-export const claveMarca = (horaMs) => `${PREF_RONDAS}${new Date(horaMs).toISOString().slice(0, 13)}.json`;
+export const claveMarca = (horaMs, pref = PREF_RONDAS) => `${pref}${new Date(horaMs).toISOString().slice(0, 13)}.json`;
 
 /** Las marcas de las horas UTC de la ventana (ahora − horas, ahora]. → [{ hora, marca }] (marca: objeto | null | 'ilegible'). */
-export async function leerMarcas(almacen, ahoraMs, horas) {
+export async function leerMarcas(almacen, ahoraMs, horas, pref = PREF_RONDAS) {
   const desde = ahoraMs - horas * HORA_MS;
   const out = [];
   for (let h = Math.floor(desde / HORA_MS) * HORA_MS; h <= ahoraMs; h += HORA_MS) {
-    const b = await almacen.leer(claveMarca(h));
+    const b = await almacen.leer(claveMarca(h, pref));
     let marca = null;
     if (b) {
       try { marca = JSON.parse(b.toString('utf8')); } catch { marca = 'ilegible'; }
@@ -139,8 +140,11 @@ export async function correr({ almacen, db, ahora = Date.now(), horas = 8, fuent
   const resumen = { horas, fuentes: {}, total: { estaciones: 0, lecturas: 0, nuevas: 0, cambiadas: 0, iguales: 0 } };
   let ok = true;
   // [r2] las marcas de la ventana, una vez por corrida (GET); si R2 falla acá, todas las fuentes van por el LIST
+  // una fuente con ronda propia (FUENTES_APARTE) tiene sus marcas en otra carpeta; las que se piden juntas la comparten
   let marcas = null;
-  try { marcas = await leerMarcas(almacen, ahora, horas); } catch { marcas = null; }
+  const prefs = new Set(fuentes.map((f) => (f.prefRondas ? PREF + f.prefRondas : PREF_RONDAS)));
+  if (prefs.size > 1) throw new Error('las fuentes con ronda propia se parsean aparte');
+  try { marcas = await leerMarcas(almacen, ahora, horas, [...prefs][0]); } catch { marcas = null; }
   resumen.marcas = marcas ? { horas: marcas.length, con_claves: marcas.filter((m) => Array.isArray(m.marca?.claves)).length } : 'sin_leer';
   for (const f of fuentes) {
     const r = { rondas: 0, rondas_rotas: 0, estaciones: 0, lecturas: 0, imposibles: 0, descartadas: {} };
@@ -149,7 +153,7 @@ export async function correr({ almacen, db, ahora = Date.now(), horas = 8, fuent
       const { claves, dias, origen, listados } = await clavesDeVentana(almacen, f, ahora, horas, marcas);
       r.origen = origen; r.listados = listados;
       const ctx = f.contexto ? await f.contexto({ almacen, dias }) : {};
-      const ests = new Map(); const lects = new Map();
+      const ests = new Map(); const lects = new Map(); const nivs = new Map();
       for (const { clave, t } of claves) {
         const b = await almacen.leer(clave);
         if (!b) continue;
@@ -164,6 +168,7 @@ export async function correr({ almacen, db, ahora = Date.now(), horas = 8, fuent
           for (const [k, n] of Object.entries(res.claves_vistas)) sumar(r.claves_sin_instante, k, n);
         }
         for (const e of res.estaciones) ests.set(e.estacion_id, e);
+        for (const n of limpiarNiveles(res.niveles || [], leido, r.descartadas)) nivs.set(`${n.estacion_id}|${n.cuerpo}|${n.instante}`, n);
         const l = limpiar(res.lecturas, leido, r.descartadas);
         r.imposibles += l.imposibles;
         for (const x of l.lecturas) {
@@ -178,6 +183,7 @@ export async function correr({ almacen, db, ahora = Date.now(), horas = 8, fuent
       if (ests.size || lects.size) {
         const g = await guardarRed(db, { red: f.red, estaciones: [...ests.values()], lecturas: [...lects.values()] });
         r.guardado = g;
+        if (nivs.size) { r.niveles = nivs.size; Object.assign(g, await guardarNiveles(db, f.red, [...nivs.values()])); }
         resumen.total.estaciones += g.estaciones_escritas;
         resumen.total.nuevas += g.lecturas_nuevas;
         resumen.total.cambiadas += g.lecturas_cambiadas;
@@ -217,11 +223,12 @@ function opciones(argv) {
 async function principal() {
   const o = opciones(process.argv.slice(2));
   const { almacenDeR2, almacenDeCarpeta } = await import('./lib/almacen.mjs');
-  const { conectarPg, conectarPglite } = await import('./lib/base.mjs');
+  const { conectarPg, conectarPglite, MIGRACION_0184 } = await import('./lib/base.mjs');
   if (o.carpeta && !o.seco) throw new Error('--carpeta va sólo con --seco');
   const almacen = o.carpeta ? almacenDeCarpeta(o.carpeta) : almacenDeR2();
-  const db = o.seco ? await conectarPglite() : await conectarPg({ url: process.env.PARSEO_PG_URL });
-  const fuentes = o.fuentes ? FUENTES.filter((f) => o.fuentes.includes(f.id)) : FUENTES;
+  const fuentes = o.fuentes ? [...FUENTES, ...FUENTES_APARTE].filter((f) => o.fuentes.includes(f.id)) : FUENTES;
+  const ademas = fuentes.some((f) => FUENTES_APARTE.includes(f)) ? [MIGRACION_0184] : [];
+  const db = o.seco ? await conectarPglite({ ademas }) : await conectarPg({ url: process.env.PARSEO_PG_URL });
   try {
     const r = await correr({ almacen, db, ahora: o.ahora, horas: o.horas, fuentes });
     console.log(JSON.stringify({ modo: o.seco ? 'seco' : 'real', ...r }));

@@ -1,0 +1,53 @@
+# HN AGRO · estaciones públicas de la Provincia de Buenos Aires (visor SIMPARH) → R2 → base. USO INTERNO. Ver ronda.mjs.
+# ⚠ ESTE ARCHIVO ES .txt A PROPÓSITO: lo instala local (hace falta el permiso `workflow`):
+#     cp estaciones-pba/estaciones-pba.workflow.yml.txt .github/workflows/estaciones-pba.yml
+# LA LLAVE: la variable del repo ESTACIONES_PBA_ON tiene que ser 'si'. Mientras no exista, el job no corre (ni a mano).
+# ORDEN PARA PRENDER: 1) la 0184 en la base; 2) este workflow; 3) ESTACIONES_PBA_ON = 'si'.
+#   Con la llave prendida y sin la 0184, la ronda guarda en R2 y el parseo da error de base: no se pierde nada, el dato queda en R2.
+# El parseo a la base va aparte, con la llave de siempre (ESTACIONES_PARSEO_ON), y sólo mira esta fuente.
+# Una corrida corta por hora, no una cadena: si GitHub se saltea una hora, la serie diaria de los ríos rellena el hueco.
+name: colector-estaciones-pba
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: colector-estaciones-pba
+  cancel-in-progress: false
+jobs:
+  ronda:
+    if: ${{ vars.ESTACIONES_PBA_ON == 'si' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            estaciones-pba
+            estaciones-parseo
+            sipan-alto-valle/lib
+            sipan-alto-valle/migracion
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Ronda
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: node estaciones-pba/ronda.mjs
+      - name: Parseo (R2 → base), sólo esta fuente
+        if: ${{ !cancelled() && vars.ESTACIONES_PARSEO_ON == 'si' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          PARSEO_R2_ACCESS_KEY_ID: ${{ secrets.PARSEO_R2_ACCESS_KEY_ID }}
+          PARSEO_R2_SECRET_ACCESS_KEY: ${{ secrets.PARSEO_R2_SECRET_ACCESS_KEY }}
+          PARSEO_PG_URL: ${{ secrets.SIPAN_PG_URL }}
+        run: |
+          npm ci --prefix estaciones-parseo --omit=dev --no-audit --no-fund
+          node estaciones-parseo/parsear.mjs --horas 8 --fuentes simparh

@@ -1,0 +1,157 @@
+// HN AGRO · estaciones públicas de la Provincia de Buenos Aires (visor SIMPARH), una ronda por hora a R2. USO INTERNO.
+//
+// QUÉ BAJA: las estaciones que el visor público dibuja en su portada, menos las redes que ya bajamos (SNIH, INA, CEREALES).
+//   1 pedido   la portada: trae la lista de estaciones adentro del HTML;
+//   1 por estación   su estado actual (map-status): cada sensor con su valor, su unidad y SU hora;
+//   una vez por día (la primera ronda desde las 6 h), 1 más por cada estación con nivel de río: la serie completa de AYER. El visor público guarda 7 días
+//   (lo dice su glosario); más atrás pide usuario y acá NO se intenta.
+// AMBIENTE se toma de acá y no de la página del Ministerio: en la página, la «Última actualización» es la de la página (una
+//   estación repitió todos sus valores con la hora adelantada 10 min, 30/12/2026), y acá cada sensor trae la hora del dato.
+//
+// CÓMO SE PORTA: un pedido por vez, 4 s entre uno y otro, una vuelta por hora como mucho (marca de la hora en R2),
+//   identificación genérica. 403 o 429: se frena del todo y queda el freno en R2 (`simparh/_freno.json`); no se vuelve a pedir
+//   NADA hasta que una persona lo borre. Nada de reintentar con otra identidad, otra IP ni con usuario.
+// EL REGISTRO DE ACTIONS ES PÚBLICO: se imprimen cantidades y categorías, nunca nombres, ids ni coordenadas.
+//
+// Uso:  node estaciones-pba/ronda.mjs                          real: a R2
+//       node estaciones-pba/ronda.mjs --carpeta D [--max N]    prueba: a una carpeta, sin R2
+import { fileURLToPath } from 'node:url';
+import { almacenR2, almacenCarpeta } from '../sipan-alto-valle/lib/almacen.mjs';
+
+export const SITIO = 'https://public-map-simparh.ada.gba.gov.ar';
+export const UA = 'colector-datos-publicos/1.0';
+export const PREF = 'estaciones-internas/';
+export const PREF_RONDAS = `${PREF}_rondas-pba/`;
+export const K_FRENO = `${PREF}simparh/_freno.json`;
+export const PASO_MS = 4000;
+export const TOPE_MS = 25 * 60e3;
+export const HORA_HISTORIA = 6;
+export const MAX_FALLAS_SEGUIDAS = 5;
+export const YA_BAJADAS = Object.freeze(['SNIH', 'INA', 'CEREALES']);
+const ID_OK = /^[A-Za-z0-9_.-]{1,64}$/;
+const HORA_MS = 3600e3;
+const diaArg = (ms) => new Date(ms - 3 * HORA_MS).toISOString().slice(0, 10);
+
+/** La lista de estaciones que la portada trae adentro (window.MAP_DATA_EMAS = [...]). null si la página cambió. */
+export function listaDePortada(html) {
+  const m = /window\.MAP_DATA_EMAS\s*=\s*(\[[\s\S]*?\])\s*;\s*(?:window\.|<\/script>|\r?\n)/.exec(String(html));
+  if (!m) return null;
+  try { const a = JSON.parse(m[1]); return Array.isArray(a) && a.length ? a : null; } catch { return null; }
+}
+
+/** Las que se piden: con id sano, sin repetir y de una red que no bajemos ya por otro lado. */
+export function elegir(lista) {
+  const vistas = new Set();
+  return lista.filter((e) => {
+    if (!e || typeof e.id !== 'string' || !ID_OK.test(e.id) || typeof e.red !== 'string' || !e.red) return false;
+    if (YA_BAJADAS.includes(e.red.toUpperCase()) || vistas.has(e.id)) return false;
+    vistas.add(e.id);
+    return true;
+  });
+}
+
+/** El sensor de nivel de río de un estado, si la serie diaria sirve para él (`nivelagua`, de VARELA, ignora las fechas). */
+export function sensorDeRio(cuerpo) {
+  try { return JSON.parse(cuerpo).find((s) => s && s.metrica === 'nivel de río' && typeof s.nombre === 'string') || null; } catch { return null; }
+}
+export const urlEstado = (id) => `${SITIO}/api/map-status/${encodeURIComponent(id)}`;
+export const urlSerie = (id, dia, s) => `${SITIO}/api/get-chart-data?` + new URLSearchParams({ fecha_inicio: dia, fecha_fin: dia,
+  ema_id: id, sensor_info: `0|${s.metrica}|${s.nombre}` });
+
+class Freno extends Error { constructor(status) { super('freno'); this.status = status; } }
+class Corte extends Error { constructor(motivo) { super('corte'); this.motivo = motivo; } }
+
+/** Una ronda. Todo lo de afuera entra por parámetro (los tests no tocan la red). → el resumen, sólo cantidades. */
+export async function correrRonda({ almacen, pedir = fetch, dormir = (ms) => new Promise((r) => setTimeout(r, ms)),
+  reloj = () => Date.now(), max = Infinity }) {
+  const t0 = reloj();
+  const iso = new Date(t0).toISOString();
+  if (await almacen.leer(K_FRENO)) return { ronda: 'frenada', pedidos: 0 };
+  const kMarca = `${PREF_RONDAS}${iso.slice(0, 13)}.json`;
+  // la marca se toma antes de pedir nada: dos corridas de la misma hora no hacen dos vueltas
+  if (await almacen.escribir(kMarca, JSON.stringify({ empezo: iso }), { soloSiNoExiste: true }) === false) return { ronda: 'ya_hecha', pedidos: 0 };
+
+  const r = { ronda: 'completa', pedidos: 0, estaciones: 0, con_estado: 0, con_nivel: 0, series: 0, fallas: 0 };
+  let seguidas = 0;
+  /** Un pedido (con la pausa antes, salvo el primero). → { status, tipo, cuerpo } o null si falló ése solo. */
+  const traer = async (url, tipoOk) => {
+    if (r.pedidos) await dormir(PASO_MS);
+    if (reloj() - t0 > TOPE_MS) throw new Corte('tope_de_tiempo');
+    r.pedidos++;
+    let x = null;
+    try {
+      const q = await pedir(url, { headers: { 'User-Agent': UA }, redirect: 'manual', signal: AbortSignal.timeout(60000) });
+      if (q.status === 403 || q.status === 429) throw new Freno(q.status);
+      const tipo = q.headers.get('content-type') || '';
+      const cuerpo = await q.text();
+      if (q.status === 200 && tipo.includes(tipoOk)) x = { status: 200, tipo, cuerpo };
+    } catch (e) { if (e instanceof Freno) throw e; }
+    if (x) { seguidas = 0; return x; }
+    r.fallas++;
+    if (++seguidas >= MAX_FALLAS_SEGUIDAS) throw new Corte('fallas_seguidas');
+    return null;
+  };
+
+  const partes = {}, ayer = diaArg(t0 - 24 * HORA_MS);
+  const kHist = `${PREF}simparh/_historia/${ayer}.json`;
+  try {
+    const portada = await traer(SITIO + '/', 'html');
+    const lista = portada && listaDePortada(portada.cuerpo);
+    if (!lista) throw new Corte(portada ? 'portada_cambiada' : 'sin_portada');
+    const elegidas = elegir(lista).slice(0, max);
+    if (!elegidas.length) throw new Corte('sin_estaciones');
+    r.estaciones = elegidas.length;
+    partes.estaciones = { status: 200, tipo: 'application/json', cuerpo: JSON.stringify(elegidas) };
+    const rios = [];
+    for (const e of elegidas) {
+      const x = await traer(urlEstado(e.id), 'json');
+      if (!x) continue;
+      partes['estado:' + e.id] = x;
+      r.con_estado++;
+      const s = sensorDeRio(x.cuerpo);
+      if (s) { r.con_nivel++; rios.push([e.id, s]); }
+    }
+    // desde las 6 de la mañana: las estaciones que transmiten tarde ya completaron el día
+    if (rios.length && new Date(t0 - 3 * HORA_MS).getUTCHours() >= HORA_HISTORIA && !(await almacen.leer(kHist))) {
+      let bien = 0;
+      for (const [id, s] of rios) {
+        const x = await traer(urlSerie(id, ayer, s), 'json');
+        if (x) { partes['serie:' + id] = { ...x, dia: ayer }; r.series++; bien++; }
+      }
+      r.historia = bien === rios.length ? 'completa' : 'con_faltantes';
+    }
+  } catch (e) {
+    if (e instanceof Freno) { r.ronda = 'freno'; r.motivo = 'http_' + e.status; }
+    else if (e instanceof Corte) { r.ronda = 'cortada'; r.motivo = e.motivo; }
+    else throw e;
+  }
+  if (r.ronda === 'freno') await almacen.escribir(K_FRENO, JSON.stringify({ desde: new Date(reloj()).toISOString(), motivo: r.motivo }));
+  const claves = [];
+  if (r.con_estado) {
+    const clave = `${PREF}simparh/${diaArg(t0)}/${iso.slice(11, 16).replace(':', '')}.json`;
+    // `leido` es el FINAL de la ronda: la ronda dura minutos y ninguna lectura puede ser posterior a cuando se leyó
+    await almacen.escribir(clave, JSON.stringify({ leido: new Date(reloj()).toISOString(), partes }));
+    claves.push(clave);
+    // la historia de ayer se da por hecha sólo si vinieron todas y la ronda ya quedó guardada
+    if (r.historia === 'completa') await almacen.escribir(kHist, JSON.stringify({ hecha: iso, series: r.series }));
+  }
+  r.minutos = Math.round((reloj() - t0) / 6000) / 10;
+  await almacen.escribir(kMarca, JSON.stringify({ empezo: iso, resumen: r, claves }));
+  return r;
+}
+
+async function principal() {
+  const a = process.argv.slice(2);
+  const op = (n) => { const i = a.indexOf(n); return i < 0 ? null : a[i + 1]; };
+  const carpeta = op('--carpeta');
+  if (a.includes('--carpeta') && !carpeta) throw new Error('falta la carpeta');
+  const almacen = carpeta ? almacenCarpeta(carpeta) : almacenR2({ cuenta: process.env.R2_ACCOUNT_ID, clave: process.env.R2_ACCESS_KEY_ID,
+    secreto: process.env.R2_SECRET_ACCESS_KEY, deposito: process.env.R2_BUCKET });
+  const r = await correrRonda({ almacen, max: Number(op('--max')) || Infinity });
+  console.log(JSON.stringify(r));
+  if (r.ronda === 'freno' || r.ronda === 'cortada') process.exitCode = 1;   // el aviso de Actions es la corrida en rojo
+}
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  // el mensaje de un error puede traer una URL o una clave: sólo la categoría
+  principal().catch((e) => { console.log(JSON.stringify({ ronda: 'error', motivo: /^faltan? /.test(e?.message) ? 'falta_configuracion' : /^R2 /.test(e?.message) ? 'r2' : 'otro' })); process.exitCode = 1; });
+}
