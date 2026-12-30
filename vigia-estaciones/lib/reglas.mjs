@@ -7,6 +7,7 @@
 //   · caida    → las estaciones que reportaron en las últimas 24 h son menos que la mediana de los 7 días anteriores
 //                × (1 − CAIDA_MAX), con al menos CAIDA_MIN_ESTACIONES menos (o cero): con 5 estaciones, una sola menos
 //                (−20 %) no avisa y dos (−40 %) sí; con 400, hacen falta más de 120 menos;
+//     [30/12] la lluvia diaria va aparte (`diaria`, 48 h) y no entra en esa cuenta, salvo en una red que sólo informe eso;
 //   · marca    → la marca de cortes de R2 (estaciones-privadas/cortes.mjs) está PUESTA hace más de MARCA_MAX_H horas.
 // Y dos globales: sin-lectura:base y sin-lectura:r2 (el vigía no pudo leer; no es «sin dato»).
 // [21/12 · pedido de local 1443: la 45 de SIPAN callada desde el 12/12 y ningún vigía lo dijo] POR ESTACIÓN, en las redes con
@@ -64,6 +65,8 @@ export function evaluarRed(red, lectura, ahoraMs) {
   if (d) {
     out.n24 = Number(d.n24) || 0;
     out.mediana = mediana(d.serie);
+    out.ventanaH = d.soloDiaria ? 48 : 24;
+    if (d.diaria && !d.soloDiaria) out.diaria = { n48: Number(d.diaria.n48) || 0, mediana: mediana(d.diaria.serie) };
     out.horasSinDato = d.ultimoDato == null ? null : horas(ahoraMs - d.ultimoDato);
     out.evaluadas.push('sin-dato:' + red.id, 'caida:' + red.id);
     if (d.ultimoDato == null || ahoraMs - d.ultimoDato > out.umbralH * H) {
@@ -77,8 +80,8 @@ export function evaluarRed(red, lectura, ahoraMs) {
     if (med != null && med >= 1 && out.n24 < med * (1 - CAIDA_MAX) && (med - out.n24 >= CAIDA_MIN_ESTACIONES || out.n24 === 0)) {
       const pct = Math.round((1 - out.n24 / med) * 100);
       out.condiciones.push({ clave: 'caida:' + red.id, tipo: 'caida', red: red.id,
-        titulo: `${red.nombre}: ${out.n24} estaciones en 24 h (mediana ${med}, −${pct} %)`,
-        detalle: `En las últimas 24 h reportaron ${out.n24} estaciones de ${red.nombre}; la mediana de los 7 días anteriores es ${med} (cae ${pct} %, el tope es ${Math.round(CAIDA_MAX * 100)} %).` });
+        titulo: `${red.nombre}: ${out.n24} estaciones en ${out.ventanaH} h (mediana ${med}, −${pct} %)`,
+        detalle: `En las últimas ${out.ventanaH} h reportaron ${out.n24} estaciones de ${red.nombre}; la mediana de los 7 días anteriores es ${med} (cae ${pct} %, el tope es ${Math.round(CAIDA_MAX * 100)} %).` });
     }
   }
   const est = lectura && lectura.estaciones;
@@ -181,6 +184,9 @@ export function lineaResumen(porRed, abiertas) {
   return porRed.map((r) => `${r.nombre} ${r.n24 == null ? '¿?' : r.n24}${abiertas.some((k) => k.endsWith(':' + r.id) || k.startsWith('estacion:' + r.id + ':')) ? ' ⚠' : ''}`).join(' · ');
 }
 
+/** [30/12] « · lluvia diaria: 88 en 48 h (habituales 88)»; vacío si la red no trae lluvia diaria, o si es lo único que trae. */
+export const textoDiaria = (r) => (r.diaria ? ` · lluvia diaria: ${r.diaria.n48} en 48 h${r.diaria.mediana != null ? ` (habituales ${r.diaria.mediana})` : ''}` : '');
+
 /** El mail de la corrida (o null si no hay nada que mandar). */
 export function armarMail({ ev, dec, ahoraMs }) {
   if (!dec.nuevos.length && !dec.resumen) return null;
@@ -194,8 +200,9 @@ export function armarMail({ ev, dec, ahoraMs }) {
   if (siguen.length) partes.push('Siguen abiertos (ya avisados): ' + siguen.join(', '), '');
   partes.push('Por red (estaciones en las últimas 24 h):', lineaResumen(ev.porRed, abiertas), '');
   for (const r of ev.porRed) {
-    partes.push(`· ${r.nombre}: ${r.n24 == null ? 'sin lectura' : r.n24 + ' en 24 h'}` +
+    partes.push(`· ${r.nombre}: ${r.n24 == null ? 'sin lectura' : `${r.n24} en ${r.ventanaH} h`}` +
       (r.mediana != null ? `, mediana 7 días ${r.mediana}` : '') +
+      textoDiaria(r) +
       (r.horasSinDato != null ? `, último dato hace ${r.horasSinDato} h (umbral ${r.umbralH} h)` : '') +
       (r.marcaHoras != null ? `, MARCA DE CORTES hace ${r.marcaHoras} h` : '') +
       (r.estacionesCalladas ? `, ${r.estacionesCalladas} de ${r.estacionesVigiladas} estaciones habituales calladas` : ''));

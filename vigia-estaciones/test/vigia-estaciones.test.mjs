@@ -127,7 +127,7 @@ test('sin lectura: la base o R2 que no contestan avisan como «sin-lectura» y n
 
 /* ── LA LECTURA ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
 
-test('la lectura: las 3 consultas a la base y, en R2, sólo las 8 marcas y los 9 índices del METAR', async () => {
+test('la lectura: las consultas a la base y, en R2, sólo las 8 marcas y los 9 índices del METAR', async () => {
   const r2 = r2Falso({ marcas: { mendoza: MARCA_MENDOZA } });
   const l = await leerTodo({ db: baseFalsa(), almacen: r2, ahoraMs: AHORA });
   assert.equal(l.base, 'ok'); assert.equal(l.r2, 'ok');
@@ -289,4 +289,18 @@ test('[21/12] la cadena: la corrida real se relanza en el próximo :26/:56; la s
     assert.equal((t - base) / 60, esperado, min + ':' + seg);
     assert.ok(t > ahora && t - ahora <= 1800);
   }
+});
+
+/* [30/12] LA LLUVIA DIARIA, APARTE: el INA de las 9 ART (285 vivas + 88 de lluvia diaria) */
+test('[30/12] lluvia diaria: el mail y el latido la dicen aparte; no entra en la caída; la red de sólo lluvia dice 48 h', async () => {
+  const l = lecturasSanas(AHORA);
+  l.porRed.ina.datos = { ultimoDato: AHORA - H, n24: 285, serie: Array(7).fill(285), diaria: { n48: 88, serie: Array(6).fill(88) } };
+  const v = await evaluarAhora({ db: baseFalsa({ lecturas: l }), almacen: r2Falso(), ahoraMs: AHORA });
+  assert.match(v.mail.cuerpo, /INA: 285 en 24 h, mediana 7 días 285 · lluvia diaria: 88 en 48 h \(habituales 88\)/);
+  assert.equal(v.resumen.redes.ina.diaria48, 88);
+  assert.ok(!('diaria48' in v.resumen.redes.siga));
+  assert.deepEqual(v.dec.nuevos, []);
+  const solo = evaluarRed(POR_ID.ina, { datos: { ultimoDato: AHORA - H, n24: 10, serie: Array(6).fill(88), soloDiaria: true, diaria: { n48: 10, serie: Array(6).fill(88) } }, marca: null }, AHORA);
+  assert.match(solo.condiciones[0].titulo, /10 estaciones en 48 h/);
+  assert.equal(solo.diaria, undefined);
 });

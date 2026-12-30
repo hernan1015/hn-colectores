@@ -72,6 +72,13 @@ const MUTANTES = [
   ['base · por estación, SIPAN sin horas válidas cuenta', L, "where red = any($1::text[]) and coalesce(horas_validas, 0) > 0\n   and fecha >", "where red = any($1::text[])\n   and fecha >", true],
   ['base · por estación, cuenta filas en vez de días', L, "count(distinct floor(extract(epoch from (now() - instante)) / 86400))::int as dias, max(instante) as ultimo\n  from public.estaciones_lecturas\n where red = any", "count(*)::int as dias, max(instante) as ultimo\n  from public.estaciones_lecturas\n where red = any", true],
   ['base · la clave no filtra por estación', L, 'where red = $1 and estacion_id = any($2::text[])', 'where red = $1 and $2::text[] is not null', true],
+  // [30/12] la lluvia diaria, aparte
+  ['base · la lluvia diaria vuelve al conteo de 24 h', L, '   and not ${SOLO_LLUVIA_DIARIA}\n', '', true],
+  ['base · una fila de 12Z con temperatura se toma por lluvia sola', L, "\n   and num_nonnulls(temp_c, hum_pct, lluvia_dia_mm, viento_ms, racha_ms, viento_dir_gr, presion_hpa) = 0)`", ')`', true],
+  ['base · la lluvia diaria con ventana de 24 h', L, '24 * k + 48', '24 * k + 24', true],
+  ['base · la red de sólo lluvia diaria queda en cero', L, 'soloDiaria: true });', 'soloDiaria: true }, {n24: 0});', true],
+  ['base · la lluvia diaria tapa una caída de verdad', L, 'x.n24 === 0 && x.serie.every((n) => n === 0)', 'x.n24 === 0', true],
+  ['diaria · el mail no la dice', R, '      textoDiaria(r) +\n', ''],
   ['SQL · la política no suma vigia_estaciones', S, "unnest(actual || array['vigia_estaciones'])", 'unnest(actual)', true],
 ];
 

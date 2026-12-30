@@ -51,6 +51,12 @@ test('el workflow real: o es todavía el viejo (sin parseo en el lazo) o es IGUA
   }
   // [30/12] copia pendiente de la llave del diario: mientras el real no la tenga, tiene que ser igual al .txt salvo esa línea
   if (!real.includes('ESTACIONES_DIARIO')) txt = txt.replace(/^ +ESTACIONES_DIARIO: [^\n]*\n/m, '');
+  // [30/12] copia pendiente de `prox` desde el inicio y los 285 min: mientras el real siga con 5*3600, igual salvo eso
+  if (real.includes('+ 5*3600 ))')) {
+    txt = txt.replace(/^ *# \[30\/12\] 285 min[^\n]*\n/m, '').replace('285*60 ))', '5*3600 ))').replace(/^ *ini=\$\(date \+%s\)\n/m, '')
+      .replace(/^ *# \[30\/12\] la próxima sale[^\n]*\n[^\n]*\n/m, '').replace('prox=$(( (ini/3600', 'ahora=$(date +%s); prox=$(( (ahora/3600')
+      .replace('ahora=$(date +%s); t=$((', 't=$((');
+  }
   assert.equal(real, txt);
 });
 
