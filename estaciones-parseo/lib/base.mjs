@@ -67,6 +67,8 @@ export const ESQUEMA = [
   path.join(DIR, '..', 'esquema', 'previo-0147b.sql'),
 ];
 export const MIGRACION_0161 = path.join(DIR, '..', 'esquema', '0161_estaciones_parseo_unificada_COPIA.sql');
+/** La 0184 (visor SIMPARH y niveles): sólo para el seco de esa fuente, hasta que esté en la base. */
+export const MIGRACION_0184 = path.join(DIR, '..', 'esquema', '0184_estaciones_pba_PROPUESTA.sql');
 /** [22/12 · historia] El diario en estaciones_obs: columnas nuevas, la lista de redes del rol y el proceso. La corre el maker. */
 export const MIGRACION_0178 = path.join(DIR, '..', 'esquema', '0178_estaciones_diario_PROPUESTA.sql');
 
@@ -81,10 +83,10 @@ export async function cargarPglite(env = process.env) {
 }
 
 /** Una base PGlite en memoria con el esquema (y la 0161, salvo `sin0161`), conectada COMO el rol del colector. */
-export async function conectarPglite({ PGlite, sin0161 = false, comoRol = true } = {}) {
+export async function conectarPglite({ PGlite, sin0161 = false, comoRol = true, ademas = [] } = {}) {
   if (!PGlite) PGlite = await cargarPglite();
   const pg = new PGlite();
-  for (const f of [...ESQUEMA, ...(sin0161 ? [] : [MIGRACION_0161])]) await pg.exec(fs.readFileSync(f, 'utf8'));
+  for (const f of [...ESQUEMA, ...(sin0161 ? [] : [MIGRACION_0161]), ...ademas]) await pg.exec(fs.readFileSync(f, 'utf8'));
   if (comoRol) await pg.exec(`set role ${ROL}`);
   return {
     tipo: 'pglite', pg, cerrar: () => pg.close(),
