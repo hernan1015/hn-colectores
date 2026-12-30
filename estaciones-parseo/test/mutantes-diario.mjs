@@ -41,7 +41,13 @@ const MUTANTES = [
   ['lib/diario.mjs', 'if (ts.length < 9) return MUESTREO_NOMINAL;', 'if (ts.length < 2) return MUESTREO_NOMINAL;', 'paso inventado con pocas lecturas'],
   ['lib/diario.mjs', 'return Math.min(PASO_MAX, ', 'return Math.max(0, ', 'cada 6 h alcanza para una mínima'],
   ['lib/diario.mjs', 'parcial[nombre] = v; return null;', 'return null;', 'lo observado se pierde'],
-  ['lib/diario.mjs', "madrugada.cubierta, 'tmin_noche_parcial_c'", "true, 'tmin_noche_parcial_c'", 'la mínima de la noche sin madrugada se publica'],
+  ['lib/diario.mjs', "nocheOk, 'tmin_noche_parcial_c'", "true, 'tmin_noche_parcial_c'", 'la mínima de la noche se publica siempre'],
+  ['lib/diario.mjs', 'const nocheOk = madrugada.cubierta && anterior.cubierta && ', 'const nocheOk = madrugada.cubierta && true || ', 'la noche pide sólo la madrugada'],
+  ['lib/diario.mjs', 'madrugada.cubierta && anterior.cubierta && cobertura(lecturas, ini, [ANTERIOR[0] - 24, MADRUGADA[1]], pasoEst).cubierta', 'madrugada.cubierta && anterior.cubierta', 'dos horas vacías a caballo de la medianoche pasan'],
+  ['lib/diario.mjs', 'const nocheOk = madrugada.cubierta && anterior.cubierta', 'const nocheOk = madrugada.cubierta', 'la tarde-noche anterior con 4 de 6 pasa'],
+  ['lib/diario.mjs', 'const de = Math.ceil((hasta - desde)', 'const de = Math.floor((hasta - desde)', 'la casilla de las 18 h queda afuera en las de cada 2 o 3 h'],
+  ['lib/diario.mjs', 'const piso = visto.lluvia_completa === false;', 'const piso = false;', 'la lluvia incompleta se publica como el total del día'],
+  ['lib/diario.mjs', 'lluvia_parcial_mm: visto.lluvia_mm, ', '', 'la lluvia observada se pierde'],
   ['lib/diario.mjs', "minOk && maxOk, 'temp_media_parcial_c'", "true, 'temp_media_parcial_c'", 'la media sin madrugada se publica'],
   // [30/12] reescribir un día
   ['diario.mjs', 'where o.origen = excluded.origen\n  and', 'where', 'pisa filas de otro escritor'],
@@ -55,6 +61,15 @@ const MUTANTES = [
   ['lib/lanzar-diario.mjs', 'if (duro - ahora < minimo) return', 'if (false) return', 'arranca sin tiempo'],
   ['parsear.mjs', 'diarioPrendido() && ', '', 'el parseo ignora la llave'],
   ['diario.mjs', 'return [...fuentes.slice(k), ...fuentes.slice(0, k)];', 'return [...fuentes];', 'el orden no gira'],
+  // [30/12] lo recuperado del INA
+  ['lib/recuperadas.mjs', 'obj?.recuperado !== true || ', '', 'vale un archivo que no se declara recuperado'],
+  ['lib/recuperadas.mjs', "l.instante < desde || l.instante > hasta ? 'fuera_de_ventana'", "false ? 'fuera_de_ventana'", 'entra lo que está fuera de la ventana pedida'],
+  ['lib/recuperadas.mjs', 'hasta - desde > 864e5 || ', '', 'una ventana de cualquier largo'],
+  ['lib/recuperadas.mjs', ' || hasta > leido', '', 'una ventana que no había terminado'],
+  ['lib/calidad.mjs', 'const motivo = edad(l0, leidoMs);', 'const motivo = null;', 'la regla de las 12 h se afloja para todos'],
+  ['lib/diario.mjs', '...(recuperadas ? { recuperadas } : {}), ', '', 'el día no dice que tiene lecturas recuperadas'],
+  ['diario.mjs', 'if (!v || llenas(x) >= llenas(v)) lects.set(k, x);', 'if (!v || llenas(x) > llenas(v)) lects.set(k, x);', 'lo recuperado le gana a la ronda'],
+  ['diario.mjs', 'for (const dia of f.recuperadas ? dias : [])', 'for (const dia of [])', 'el diario no lee lo recuperado'],
   // [30/12] las claves desde las marcas, el tiempo y los reintentos
   ['diario.mjs', "      if (ks) return { claves: ks, listados: 0 };\n", '', 'el LIST por fuente y día de antes'],
   ['diario.mjs', 'marcas && marcas.some((m) => m.marca !== null)', 'marcas', 'un día sin ninguna marca queda vacío en vez de listarse'],
@@ -81,7 +96,7 @@ for (const [i, [arch, de, a, que]] of MUTANTES.entries()) {
   const t = fs.readFileSync(p, 'utf8');
   if (!t.includes(de)) { console.log(`?? ${i} no encontré el texto: ${que}`); vivos.push(que + ' (no aplicado)'); continue; }
   fs.writeFileSync(p, t.replace(de, () => a));
-  const r = spawnSync(process.execPath, ['--test', 'test/diario.test.mjs'], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, ['--test', 'test/diario.test.mjs', 'test/recuperadas.test.mjs'], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
   if (r.status !== 0) { muertos++; console.log(`muerto  ${i} ${que}`); } else { vivos.push(que); console.log(`VIVO    ${i} ${que}`); }
   fs.rmSync(dest, { recursive: true, force: true });
 }

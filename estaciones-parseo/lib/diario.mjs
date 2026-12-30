@@ -21,7 +21,9 @@
 //       - al menos el 70 % de sus casillas (7 de 9 y 5 de 7), Y nunca 2 seguidas vacías;
 //       - y el día entero con al menos el 70 % de las casillas (la mínima puede caer a las 23 h con un frente).
 //     La estación que informa cada 2 o 3 h se mide con SU paso (pasoDeEstacion) y necesita TODAS las casillas de la franja.
-//     Con el mismo criterio: tmin_noche_c pide la madrugada, y temp_media_c, las dos franjas.
+//     La casilla que empieza dentro de la franja cuenta entera: la tarde de una de cada 3 h son las de 12, 15 y 18 h.
+//     Con el mismo criterio: temp_media_c pide las dos franjas, y tmin_noche_c, la madrugada, la tarde-noche anterior (18 a
+//     24 h) y que tampoco falten 2 seguidas a caballo de la medianoche.
 //   · HUECO: un día sin ninguna lectura válida es `hueco = true`, con TODAS las variables en NULL. NUNCA se rellena: ni con
 //     el día anterior, ni interpolado, ni con 0. Un día con pocas lecturas no es hueco: es incompleto (válidos < esperados).
 //   · LA LLUVIA DEL DÍA, por orden de preferencia y SIN mezclar orígenes:
@@ -32,6 +34,9 @@
 //       3. 'total_diario_fuente' (INA: «precipitación diaria 12Z», de 9 a 9): el total cerrado, con hora_corte 09:00 — el día
 //          D es (D 09:00, D+1 09:00], la misma convención que el SNIH en la 0110. Es el ÚNICO caso con corte distinto: las
 //          temperaturas de esa fila siguen siendo de 00 a 24.
+//     LA LLUVIA INCOMPLETA NO SE PUBLICA (30/12): es un piso, y los lectores de lluvia_mm la tomarían por el total del día.
+//     Va NULL, y lo observado queda en crudo: lluvia_parcial_mm, lluvia_parcial_origen y lluvia_completa = false. La COLUMNA
+//     lluvia_completa queda NULL con ella (la 0178 exige que lluvia_mm, lluvia_origen y lluvia_completa vayan juntas).
 //     Sin ninguna → lluvia NULL (nunca 0). San Luis y Mendoza no dicen de qué período es su lluvia: NULL.
 //   · HR, viento y radiación, donde la red los da (si no, NULL): HR media/mín/máx, viento medio, racha máxima; radiación
 //     del día en MJ/m² SÓLO con ≥ 90 % de las casillas (con menos, de día o de noche, la integral miente).
@@ -45,6 +50,7 @@ export const LLUVIA_COMPLETA = 0.95;
 export const RAD_MIN = 0.9;
 export const MADRUGADA = Object.freeze([0, 9]);   // horas locales [desde, hasta): donde cae casi siempre la mínima
 export const TARDE = Object.freeze([12, 19]);     // y la máxima
+export const ANTERIOR = Object.freeze([18, 24]);  // la tarde-noche del día anterior, para la mínima de la noche
 export const COBERTURA_MIN = 0.7;                 // de las casillas de la franja, y de las del día
 export const VACIAS_SEGUIDAS_MAX = 1;             // en una estación horaria
 export const PASO_MAX = 180;                      // más espaciada que esto no alcanza para una mínima ni una máxima
@@ -136,12 +142,13 @@ export function pasoDeEstacion(lecturas) {
   return Math.min(PASO_MAX, Math.max(MUESTREO_NOMINAL, aGrilla(pasos[Math.floor(pasos.length / 10)])));
 }
 
-/** ¿Las lecturas cubren la franja [desde, hasta) de horas locales? `paso`: 60, 120 o 180. → { cubierta, n, de } en casillas. */
-export function cobertura(lecturas, [desde, hasta], paso = MUESTREO_NOMINAL) {
-  const con = casillas(lecturas, 'temp_c', paso);
-  const de = Math.floor((hasta - desde) * 60 / paso);
+/** ¿Las lecturas cubren la franja [desde, hasta) de horas locales del día que empieza en `ini`? (desde puede ser negativo: el
+ *  día anterior). `paso`: 60, 120 o 180. La última casilla cuenta aunque termine después de la franja. → { cubierta, n, de }. */
+export function cobertura(lecturas, ini, [desde, hasta], paso = MUESTREO_NOMINAL) {
+  const con = new Set(lecturas.filter((l) => ok(l.temp_c)).map((l) => Math.floor((l.instante - ini - desde * 3600e3) / (paso * 60e3))));
+  const de = Math.ceil((hasta - desde) * 60 / paso);
   let n = 0, seguidas = 0, peor = 0;
-  for (let c = desde * 60 / paso; c < desde * 60 / paso + de; c++) {
+  for (let c = 0; c < de; c++) {
     if (con.has(c)) { n++; seguidas = 0; } else peor = Math.max(peor, ++seguidas);
   }
   const cubierta = paso > MUESTREO_NOMINAL ? n === de : n >= Math.ceil(COBERTURA_MIN * de) && peor <= VACIAS_SEGUIDAS_MAX;
@@ -165,7 +172,9 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
   const ini = inicioLocal(dia), fin = ini + DIA_MS;
   const delDia = lecturas.filter((l) => l.instante >= ini && l.instante < fin && !(l.lluvia_periodo_min === 1440));
   const conDato = delDia.filter(tieneAlgo);
-  const ll = lluviaDelDia(dia, lecturas);
+  const visto = lluviaDelDia(dia, lecturas);
+  const piso = visto.lluvia_completa === false;           // lo que se vio llover sin haber visto el día entero: no se publica
+  const ll = piso ? { lluvia_mm: null, lluvia_origen: null, lluvia_completa: null, hora_corte: visto.hora_corte } : visto;
   const paso = muestreoDelDia(delDia, Math.max(nominal, pasoEst));
   if (!conDato.length && ll.lluvia_mm == null) return filaHueco(dia, paso);
 
@@ -189,7 +198,9 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
   const recuperadas = delDia.filter((l) => l.recuperada).length;   // pedidas de nuevo días después: el día lo dice
 
   /* lo que no vio su franja no se publica: va a crudo con un nombre que lo dice */
-  const madrugada = cobertura(delDia, MADRUGADA, pasoEst), tarde = cobertura(delDia, TARDE, pasoEst);
+  const madrugada = cobertura(delDia, ini, MADRUGADA, pasoEst), tarde = cobertura(delDia, ini, TARDE, pasoEst);
+  const anterior = cobertura(lecturas, ini, ANTERIOR.map((h) => h - 24), pasoEst);
+  const nocheOk = madrugada.cubierta && anterior.cubierta && cobertura(lecturas, ini, [ANTERIOR[0] - 24, MADRUGADA[1]], pasoEst).cubierta;
   const casillasDia = 1440 / pasoEst;
   const dia70 = casillas(delDia, 'temp_c', pasoEst).size >= COBERTURA_MIN * casillasDia;
   const minOk = madrugada.cubierta && dia70, maxOk = tarde.cubierta && dia70;
@@ -198,7 +209,7 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
   const tmin = publicar(temps.length ? redondear(Math.min(...temps), 2) : null, minOk, 'tmin_parcial_c');
   const tmax = publicar(temps.length ? redondear(Math.max(...temps), 2) : null, maxOk, 'tmax_parcial_c');
   const tmed = publicar(t.size ? redondear(media([...t.values()].map(media)), 2) : null, minOk && maxOk, 'temp_media_parcial_c');
-  const tnoche = publicar(mn ? redondear(mn.temp_c, 2) : null, madrugada.cubierta, 'tmin_noche_parcial_c');
+  const tnoche = publicar(mn ? redondear(mn.temp_c, 2) : null, nocheOk, 'tmin_noche_parcial_c');
 
   return {
     fecha: dia, hueco: false, origen: VERSION, muestreo_min: paso,
@@ -221,7 +232,8 @@ export function resumenDia(dia, lecturas, { nominal = MUESTREO_NOMINAL, pasoEst 
     noche_registros: noche.length ? Math.min(nocheCas.size, nocheEsp) : null,
     noche_esperados: noche.length ? nocheEsp : null,
     crudo: { v: 1, ...(recuperadas ? { recuperadas } : {}), ...(temps.length ? { tmin_completa: minOk, tmax_completa: maxOk } : {}), ...parcial,
-      madrugada: [madrugada.n, madrugada.de], tarde: [tarde.n, tarde.de], n: { t: temps.length, h: hum.length, v: vie.length, r: rad.size } },
+      ...(piso ? { lluvia_completa: false, lluvia_parcial_mm: visto.lluvia_mm, lluvia_parcial_origen: visto.lluvia_origen } : {}),
+      madrugada: [madrugada.n, madrugada.de], tarde: [tarde.n, tarde.de], anterior: [anterior.n, anterior.de], n: { t: temps.length, h: hum.length, v: vie.length, r: rad.size } },
   };
 }
 
