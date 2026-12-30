@@ -79,8 +79,8 @@ test('ronda.mjs: el modo --helada usa la guarda y sólo las redes de un pedido (
   const bloque = r.slice(r.indexOf("if (process.argv.includes('--helada'))"), r.indexOf('// Una ronda por hora UTC'));
   assert.match(bloque, /tocaHelada\(ahora, process\.env\)/);
   assert.match(bloque, /if \(!g\.toca\) \{.*process\.exit\(0\); \}/);
-  assert.match(bloque, /await redes\(true\)/);
+  assert.match(bloque, /await redes\(UN_PEDIDO, true\)/);
   assert.doesNotMatch(bloque, /weatherlink\(\)|weathercloud\(\)/);
-  assert.match(r, /if \(!corte && red\.extra && !soloUnPedido\)/);
+  assert.match(r, /if \(!corte && !tope && red\.extra && !soloUnPedido\)/);
   assert.ok(r.indexOf("process.argv.includes('--helada')") < r.indexOf('const kHecha'), 'la mini no toca la marca de la hora');
 });

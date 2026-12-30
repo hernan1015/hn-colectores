@@ -80,7 +80,7 @@ export function claseError(e) {
   if (e.name === 'TimeoutError' || e.name === 'AbortError') return 'timeout';
   if (Number.isInteger(e.status) && e.status >= 100 && e.status <= 599) return 'http ' + e.status;
   if (e.name === 'SyntaxError') return 'parseo';
-  if (e.codigo === 'sin_url') return 'sin_url';
+  if (['sin_url', 'tope', 'cortado', 'redirecciones'].includes(e.codigo)) return e.codigo;   // [30/12] los de ritmo.mjs
   const causa = e.cause || {};
   if (causa.name === 'TimeoutError' || causa.code === 'UND_ERR_CONNECT_TIMEOUT' || causa.code === 'UND_ERR_HEADERS_TIMEOUT' || causa.code === 'UND_ERR_BODY_TIMEOUT' || causa.code === 'ETIMEDOUT') return 'timeout';
   if (e.name === 'TypeError' && /fetch failed|terminated|network/i.test(String(e.message || ''))) {
