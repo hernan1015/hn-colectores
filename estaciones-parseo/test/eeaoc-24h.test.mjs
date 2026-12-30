@@ -223,11 +223,10 @@ test('el SQL ABORTA sin tocar nada si una lectura ya tiene OTRO valor en crudo (
   const guardar = (...lecturas) => guardarRed(db, { red: 'EEAOC', estaciones: [{ estacion_id: '9001', metadatos: {} }], lecturas });
   await guardar(vieja('9001', HOY - H, 10.4), conDos(3));              // una sana y una con 7 en la columna y 3 en crudo
   const conflictos = async () => Number((await comoAdmin(db, () => db.q(sql('eeaoc-lluvia-24h-1-contar.sql').split(';')[0])))[0].en_conflicto);
-  const corregir = () => comoAdmin(db, () => db.pg.exec(sql('eeaoc-lluvia-24h-2-corregir.sql')));
+  const corregir = () => comoAdmin(db, () => db.pg.exec(sql('eeaoc-lluvia-24h-2-corregir.sql')).catch(async (e) => { await db.pg.exec('rollback'); throw e; }));
   assert.equal(await conflictos(), 1);
   const antes = await leerBase(db);
   await assert.rejects(corregir(), /1 lecturas ya tienen otro valor/);
-  await db.pg.exec('rollback');
   assert.deepEqual(await leerBase(db), antes);                         // tampoco la sana
   await guardar(conDos(7));
   assert.equal(await conflictos(), 0);
