@@ -49,6 +49,8 @@ test('el workflow real: o es todavía el viejo (sin parseo en el lazo) o es IGUA
   if (real.includes("- cron: '11 */2 * * *'")) {
     txt = txt.replace(/^# \[21\/12\] El respaldo pasa de cada 2 h[^\n]*\n#[^\n]*\n/m, '').replace("- cron: '11 * * * *'", "- cron: '11 */2 * * *'");
   }
+  // [30/12] copia pendiente de la llave del diario: mientras el real no la tenga, tiene que ser igual al .txt salvo esa línea
+  if (!real.includes('ESTACIONES_DIARIO')) txt = txt.replace(/^ +ESTACIONES_DIARIO: [^\n]*\n/m, '');
   // [30/12] copia pendiente de `prox` desde el inicio y los 285 min: mientras el real siga con 5*3600, igual salvo eso
   if (real.includes('+ 5*3600 ))')) {
     txt = txt.replace(/^ *# \[30\/12\] 285 min[^\n]*\n/m, '').replace('285*60 ))', '5*3600 ))').replace(/^ *ini=\$\(date \+%s\)\n/m, '')
