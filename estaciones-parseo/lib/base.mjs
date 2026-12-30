@@ -69,6 +69,8 @@ export const ESQUEMA = [
 export const MIGRACION_0161 = path.join(DIR, '..', 'esquema', '0161_estaciones_parseo_unificada_COPIA.sql');
 /** La 0184 (visor SIMPARH y niveles): sólo para el seco de esa fuente, hasta que esté en la base. */
 export const MIGRACION_0184 = path.join(DIR, '..', 'esquema', '0184_estaciones_pba_PROPUESTA.sql');
+/** [22/12 · historia] El diario en estaciones_obs: columnas nuevas, la lista de redes del rol y el proceso. La corre el maker. */
+export const MIGRACION_0178 = path.join(DIR, '..', 'esquema', '0178_estaciones_diario_PROPUESTA.sql');
 
 /** PGlite: de HN_PGLITE (la carpeta de @electric-sql/pglite) o del paquete instalado. */
 export async function cargarPglite(env = process.env) {
