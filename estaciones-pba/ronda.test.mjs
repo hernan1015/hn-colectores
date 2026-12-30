@@ -2,12 +2,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { correrRonda, listaDePortada, elegir, enRojo, PASO_MS, UA, K_FRENO, K_ABIERTA, SITIO } from './ronda.mjs';
+import { correrRonda, listaDePortada, elegir, enRojo, PASO_MS, UA, K_FRENO, K_ABIERTA, SITIO, MAX_VACIAS, claseSerie, esEstado, sensorDeRio } from './ronda.mjs';
+import { NIVEL_INA } from '../estaciones-parseo/fuentes/simparh.mjs';
 
 const est = (id, red) => ({ id, red, lat: -35, lon: -60, nombre: 'Prueba 1' });
 const LISTA = [est('COMIREC-EMA-9001', 'COMIREC'), est('SNIH-9002', 'SNIH'), est('INA-9003', 'INA'), est('CEREAL-9004', 'CEREALES'), est('AMBIENTE-EMA-9005', 'AMBIENTE'), est('COMIREC-EMA-9001', 'COMIREC'), est('../x', 'COMIREC')];
 const HTML = (l = LISTA) => `<script>\n    window.MAP_DATA_EMAS = ${JSON.stringify(l)};\n    window.URL_CACHE_GIS = "x";\n</script>`;
 const RIO = [{ estado: 'online', fecha: '2026-01-10 12:00:00', metrica: 'nivel de río', nombre: 'Nivel de Río', valor: '1.5 m' }];
+/** La serie bien formada del día que pide la URL (o del que se diga). */
+const serie = (dia, datos = [1.2, 1.4]) => JSON.stringify([{ labels: datos.map((_, i) => `${dia} 0${i}:00`), datasets: [{ data: datos }] }]);
+const diaDe = (url) => new URL(url).searchParams.get('fecha_inicio');
 const resp = (cuerpo, tipo = 'application/json', status = 200) => new Response(cuerpo, { status, headers: { 'content-type': tipo } });
 const memoria = () => { const m = new Map(); return { m, leer: async (k) => m.get(k) ?? null, escribir: async (k, v, { soloSiNoExiste } = {}) => { if (soloSiNoExiste && m.has(k)) return false; m.set(k, v); return true; } }; };
 
@@ -18,7 +22,7 @@ function mundo({ responder, inicio = '2026-01-10T15:10:00Z' } = {}) {
       assert.equal(++w.enCurso, 1, 'un pedido por vez');
       await null; w.enCurso--;
       w.urls.push(url); assert.deepEqual(op.headers, { 'User-Agent': UA });
-      return (responder && responder(url, w.urls.length)) || (url === SITIO + '/' ? resp(HTML(), 'text/html') : resp(url.includes('map-status') ? JSON.stringify(RIO) : '[]'));
+      return (responder && responder(url, w.urls.length)) || (url === SITIO + '/' ? resp(HTML(), 'text/html') : resp(url.includes('map-status') ? JSON.stringify(RIO) : serie(diaDe(url))));
     }, ...o });
   return w;
 }
@@ -186,6 +190,67 @@ test('la historia: si falla el ESTADO de una estación, el día queda abierto y 
   w.t += 3600e3;                                           // control: con el día completo no se pide ninguna más
   assert.equal((await w.correr()).series, 0);
   assert.equal(series().length, 2);
+});
+
+const seriesDe = (w) => w.urls.filter((u) => u.includes('get-chart')).map((u) => new URL(u).searchParams.get('ema_id'));
+const historia = (w) => JSON.parse(w.almacen.m.get('estaciones-internas/simparh/_historia/2026-01-09.json'));
+
+test('un 200 que no es una serie es una falla: no cuenta como hecha y se vuelve a pedir', async () => {
+  for (const mala of ['{roto', '{}', 'null', '[{}]', '[{"labels":["2026-01-09 00:00"],"datasets":[{"data":[]}]}]']) {
+    let falla = true;
+    const w = mundo({ responder: (u) => (falla && u.includes('ema_id=COMIREC') ? resp(mala) : null) });
+    const r = await w.correr();
+    assert.deepEqual([r.historia, r.series, r.fallas], ['con_faltantes', 1, 1], mala);
+    assert.deepEqual(historia(w).hechas, ['AMBIENTE-EMA-9005']);
+    falla = false; w.t += 3600e3;                          // control: cuando contesta bien, se completa pidiendo sólo ésa
+    const s = await w.correr();
+    assert.deepEqual([s.historia, s.series], ['completa', 1]);
+    assert.deepEqual(seriesDe(w), ['COMIREC-EMA-9001', 'AMBIENTE-EMA-9005', 'COMIREC-EMA-9001']);
+  }
+});
+
+test('una serie vacía, sin valores o de otro día no cuenta como hecha: se pide MAX_VACIAS veces y nunca queda «completa»', async () => {
+  for (const vacia of ['[]', serie('2026-01-09', [null, null]), serie('2026-01-08'), serie('2026-01-09', [])]) {
+    const w = mundo({ responder: (u) => (u.includes('ema_id=COMIREC') ? resp(vacia) : null) });
+    const dichas = [];
+    for (let i = 0; i < MAX_VACIAS + 2; i++) { dichas.push((await w.correr()).historia); w.t += 3600e3; }
+    assert.deepEqual(dichas, [...Array(MAX_VACIAS - 1).fill('con_faltantes'), 'con_vacias', undefined, undefined]);
+    assert.equal(seriesDe(w).filter((x) => x.startsWith('COMIREC')).length, MAX_VACIAS);
+    assert.equal(seriesDe(w).filter((x) => x.startsWith('AMBIENTE')).length, 1);
+    assert.deepEqual(historia(w).hechas, ['AMBIENTE-EMA-9005']);
+    assert.ok(guardadas(w).every((k) => !JSON.parse(w.almacen.m.get(k)).partes['serie:COMIREC-EMA-9001']));
+  }
+});
+
+test('la serie que tardó en llegar entra en la segunda vuelta', async () => {
+  let tarde = true;
+  const w = mundo({ responder: (u) => (tarde && u.includes('ema_id=COMIREC') ? resp('[]') : null) });
+  assert.equal((await w.correr()).series_vacias, 1);
+  tarde = false; w.t += 3600e3;
+  const r = await w.correr();
+  assert.deepEqual([r.historia, r.series, r.series_vacias], ['completa', 1, 0]);
+});
+
+test('un 200 que no es un estado es una falla: no se guarda y el día no se cierra', async () => {
+  for (const malo of ['{roto', '{}', '[]', '[null]', '[{"x":1}]']) {
+    const w = mundo({ responder: (u) => (u.includes('map-status/AMBIENTE') ? resp(malo) : null) });
+    const r = await w.correr();
+    assert.deepEqual([r.con_estado, r.fallas, r.historia], [1, 1, 'con_faltantes'], malo);
+    assert.equal(JSON.parse(w.almacen.m.get(guardadas(w)[0])).partes['estado:AMBIENTE-EMA-9005'], undefined);
+  }
+  assert.ok(esEstado(JSON.stringify(RIO)));
+  assert.equal(claseSerie(serie('2026-01-09', [0]), '2026-01-09'), 'buena');      // un 0 medido es un dato
+});
+
+test('del INA van sólo las que nadie más guarda, y se pide la serie medida, no los promedios', async () => {
+  const [[n, medida]] = Object.entries(NIVEL_INA), id = 'INA-' + n;
+  assert.deepEqual(elegir([est(id, 'INA'), est('INA-9003', 'INA'), est('SNIH-' + n, 'SNIH'), est('CEREAL-' + n, 'CEREALES')]).map((e) => e.id), [id]);
+  const estado = JSON.stringify([{ ...RIO[0], metrica: '99999' }, { ...RIO[0], metrica: medida }]);
+  assert.equal(sensorDeRio(estado, id).metrica, medida);
+  assert.equal(sensorDeRio(estado, 'COMIREC-EMA-9001'), null);
+  const w = mundo({ responder: (u) => (u === SITIO + '/' ? resp(HTML([est(id, 'INA')]), 'text/html') : u.includes('map-status') ? resp(estado) : null) });
+  assert.equal((await w.correr()).series, 1);
+  assert.equal(new URL(w.urls[2]).searchParams.get('sensor_info'), `0|${medida}|Nivel de Río`);
 });
 
 test('la historia: si la ronda que la trae no se pudo guardar, no se da por hecha', async () => {

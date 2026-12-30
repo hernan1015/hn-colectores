@@ -7,7 +7,7 @@
 --   1. la red SIMPARH_PBA, interna (mostrar = false);
 --   2. la tabla estaciones_niveles: río y napa, en metros, con el cero que declare la estación (o «sin_declarar»). Aparte de
 --      estaciones_lecturas porque ésa se poda a 10 días y no admite una fila sin ninguna variable del tiempo. Ésta NO se poda:
---      ~23 ríos cada 10 a 60 min y 13 napas por hora ≈ 2.500 filas por día (~0,9 millones por año);
+--      ~27 ríos cada 5 a 60 min y 13 napas por hora ≈ 3.200 filas por día (~1,2 millones por año);
 --   3. el rol del colector puede escribir esa red (se UNE a la lista que ya tenga cada política, no pisa nada).
 -- ⛔ INTERNO: anon nada; authenticated sólo si es el maker (RLS). El colector no puede borrar.
 -- Idempotente.

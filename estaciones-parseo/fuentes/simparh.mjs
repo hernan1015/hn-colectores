@@ -10,12 +10,18 @@
 //   · «Lluvia Acum. (Hoy)» es lo caído desde las 00 de Argentina: coincide con la suma de la serie del día en COMIREC,
 //     AGRARIO, AMBIENTE y SIMATH. En las otras redes no hubo lluvia para comprobarlo (metadatos.lluvia);
 //   · si el sensor no transmitió hoy, el visor igual muestra «0.0 mm» con la fecha de otro día: ése NO es un 0 medido.
+//   · en las del INA la métrica es el número de serie del INA y la hora también es la argentina (las dos series del 29/12, 312 puntos,
+//     iguales una por una a las del INA). Al 30/12 el visor las traía hasta las 00 del día: el nivel llega con un día de atraso.
 // EL NIVEL: metros sobre el cero que use cada estación. Sólo las de id FDX dicen «Cota IGN» en el visor; las demás no declaran
 //   el cero: sirven para ver si sube o baja, no para comparar entre estaciones. La napa viene con signos distintos según la
 //   red (unas negativas, otras positivas): se guarda como vino, sin interpretar.
 import { numero, kmhAms, desdeLocal, diaArg, parte, enCajaAR, ID_OK, instante, sumar } from '../lib/comun.mjs';
 
 export const RED = 'SIMPARH_PBA';
+/** Estaciones del INA que se toman de acá: miden sólo nivel y ningún otro colector lo guarda (el de INA guarda temperatura, humedad y
+ *  lluvia; las tres del Delta las lee la app directo del INA). Código de estación → serie de altura medida («medición directa»). */
+export const NIVEL_INA = Object.freeze({ 1743: '3348', 1744: '3349', 6950: '35407', 6952: '35411' });
+export const serieIna = (id) => { const n = /^INA-(\d+)$/.exec(String(id))?.[1]; return n && Object.hasOwn(NIVEL_INA, n) ? NIVEL_INA[n] : null; };
 const LLUVIA_COMPROBADA = ['COMIREC', 'AGRARIO', 'AMBIENTE', 'SIMATH'];
 const igual = (x) => x;
 /** métrica del visor → [campo, unidad que tiene que traer, conversión]. Si la unidad no es ésa, el valor va a crudo. */
@@ -73,14 +79,16 @@ export function leer(obj) {
         hora: e.red === 'AGRARIO' ? 'puede ser la de llegada al visor' : 'del dato',
         lluvia: LLUVIA_COMPROBADA.includes(e.red) ? 'del dia, comprobada' : 'del dia, sin comprobar',
         presion: 'sin verificar si es de estacion o a nivel del mar',
+        ...(serieIna(id) ? { nivel: 'con un dia de atraso', serie_ina: serieIna(id) } : {}),
         ...(e.red === 'AMBIENTE' ? { tambien_en: 'pagina del Ministerio de Ambiente (no se baja)' } : {}) } });
 
     const referencia = id.startsWith('FDX-') ? 'cota_ign' : 'sin_declarar';
-    const porInst = new Map();
+    const deIna = serieIna(id), porInst = new Map();
     for (const s of sensores) {
       const metrica = String(s?.metrica ?? '').trim().toLowerCase();
       if (SIN_USO.includes(metrica)) continue;
-      const def = Object.hasOwn(METRICAS, metrica) ? METRICAS[metrica] : null;
+      if (deIna && metrica !== deIna && /^\d+$/.test(metrica)) continue;      // las otras series del INA son promedios de la misma
+      const def = deIna && metrica === deIna ? METRICAS['nivel de río'] : Object.hasOwn(METRICAS, metrica) ? METRICAS[metrica] : null;
       if (!def) { sumar(descartadas, 'metrica_desconocida'); continue; }
       const t = fechaVisor(s.fecha);
       if (!Number.isFinite(t)) { sumar(descartadas, 'sin_instante'); continue; }

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { RAIZ, SIN_PGLITE, PGlite, archivos } from './ayuda.mjs';
 import { conectarPglite } from '../lib/base.mjs';
 import { correr } from '../parsear.mjs';
-import simparh, { fechaVisor, valorUnidad } from '../fuentes/simparh.mjs';
+import simparh, { fechaVisor, valorUnidad, NIVEL_INA } from '../fuentes/simparh.mjs';
 import { limpiarNiveles } from '../lib/niveles.mjs';
 import { FUENTES, FUENTES_APARTE } from '../fuentes/index.mjs';
 import { almacenDeCarpeta } from '../lib/almacen.mjs';
@@ -78,6 +78,26 @@ test('los niveles: río y napa, la cota sólo donde el visor la declara, y la se
   assert.equal(r.descartadas.sin_parte, 1);                          // la estación que no contestó
 });
 
+/** La ronda sintética con una estación del INA: la serie medida, la media diaria y la serie de ayer. */
+const conIna = () => {
+  const o = ronda(), [[n, medida]] = Object.entries(NIVEL_INA), id = 'INA-' + n, s = (metrica, valor, fecha) => ({ estado: 'online', fecha, metrica, nombre: 'Nivel de Río', valor });
+  const c = JSON.parse(o.partes.estaciones.cuerpo);
+  o.partes.estaciones.cuerpo = JSON.stringify([...c, { ...c[0], id, red: 'INA', tipos_estacion: ['limnigrafica'] }]);
+  o.partes['estado:' + id] = { status: 200, cuerpo: JSON.stringify([s(medida, '2.5 m', '2026-01-10 00:00:00'), s('99999', '7.7 m', '2026-01-10 00:00:00')]) };
+  o.partes['serie:' + id] = { status: 200, dia: '2026-01-09', cuerpo: JSON.stringify([{ labels: ['2026-01-09 00:45', '2026-01-09 01:45'], datasets: [{ data: [2.1, 2.2] }] }]) };
+  return { o, id, medida };
+};
+test('las del INA: la serie medida es el nivel, los promedios no entran, y sólo en ellas un número es una métrica', () => {
+  const { o, id, medida } = conIna(), r = simparh.leer(o);
+  assert.deepEqual(de(r.niveles, id).map((n) => [n.nivel_m, n.cuerpo, n.referencia]), [2.5, 2.1, 2.2].map((v) => [v, 'rio', 'sin_declarar']));
+  assert.equal(r.descartadas.metrica_desconocida, undefined);
+  assert.equal(de(r.estaciones, id)[0].metadatos.serie_ina, medida);
+  assert.equal(de(r.lecturas, id).length, 0);
+  const otra = simparh.leer(cambiar(ronda(), 'COMIREC-EMA-9001', (a) => a.map((x) => ({ ...x, metrica: medida }))));
+  assert.equal(de(otra.niveles, 'COMIREC-EMA-9001').filter((n) => n.tipo === 'instantanea').length, 0);
+  assert.ok(otra.descartadas.metrica_desconocida > 0);
+});
+
 test('una serie de otro día (o de promedios diarios) no entra como la de ayer', () => {
   const o = ronda();
   o.partes['serie:COMIREC-EMA-9001'].dia = '2026-01-08';
@@ -123,6 +143,15 @@ test('de punta a punta con la 0184 (aplicada dos veces): guarda, y la segunda co
   const f = await admin(db, () => db.q("select estacion_id, presion_hpa, marcas from estaciones_lecturas where estacion_id = 'IHREDA-EMA-9003' and temp_c = 21"));
   assert.equal(f[0].presion_hpa, null);
   assert.deepEqual(f[0].marcas, ['hum_imposible', 'presion_imposible']);
+  await db.cerrar();
+});
+
+test('las del INA llegan a la base como SIMPARH_PBA (la red INA no se toca)', opts, async () => {
+  const db = await nueva(), { o, id } = conIna();
+  const r = await corrida(db, almacen({ '1510': JSON.stringify(o) }));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const f = await admin(db, () => db.q('select red, count(*)::int as n from estaciones_niveles where estacion_id = $1 group by red', [id]));
+  assert.deepEqual(f, [{ red: 'SIMPARH_PBA', n: 2 }]);     // la de las 00 tiene más de 12 h: entra mañana, con la serie de hoy
   await db.cerrar();
 });
 
