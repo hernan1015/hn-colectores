@@ -97,13 +97,18 @@ export function condiciones({ lecturas, ahoraMs, claves = {} }) {
 const titulo = (c, ahoraMs) => c.tipo === 'fuente'
   ? `${c.fuente.nombre}: ${c.nuestroMs == null ? 'sin dato' : hs(ahoraMs - c.nuestroMs) + ' h sin dato nuevo'}`
   : c.tipo === 'estacion' ? `${c.nombre}: ${c.nuestroMs == null ? 'sin dato' : hs(ahoraMs - c.nuestroMs) + ' h sin dato'}` : c.nombre;
-const CAUSA = { origen: 'de ORIGEN (la fuente no tiene dato)', nuestra: 'NUESTRA', formato: 'cambio de formato de la fuente', desconocida: 'sin causa clara', lectura: 'el robot no puede leer', estacion: 'la estación o su fuente' };
+const CAUSA = { origen: 'de ORIGEN (la fuente no tiene dato)', nuestra: 'NUESTRA', formato: 'cambio de formato de la fuente', desconocida: 'sin causa clara', lectura: 'el robot no puede leer', estacion: 'la estación o su fuente',
+  comunicacion: 'COMUNICACIÓN (la torre guarda y manda lo atrasado al volver)', fisico: 'FÍSICA (hay que ir a la torre)', datos: 'DATOS de la torre' };
 
 /**
  * UNA VUELTA. deps = { sondear(id), actions, almacen, repoVisible } (cualquiera puede faltar: esa parte no se mira / no se hace).
+ * externos = { abiertas: [{ clave, nombre, titulo, causa, severidad, hallazgos, queHacer, avisar, arregladoSolo }], evaluadas: [clave] }:
+ * incidentes YA diagnosticados por otro robot (las torres de flujo, torre-vivo/lib/avisos.mjs). Acá no se diagnostican ni se
+ * arreglan: mail UNA vez si `avisar` (y si escala a avisar después, también una vez), «resuelto» al cerrar si se avisó; los
+ * demás sólo van al resumen. Una clave evaluada y no abierta se cierra; una no evaluada queda como estaba.
  * → { estadoSiNoSale, estadoSiSale, avisos: [inc], resueltos: [inc], eventos: [{ clave, evento, causa, acciones }] }
  */
-export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves = {}, origenAlResumen = false, sinArreglos = false }) {
+export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves = {}, origenAlResumen = false, sinArreglos = false, externos = null }) {
   const prev = estadoPrev && estadoPrev.v === 2 ? estadoPrev : { v: 2, incidentes: {}, historial: [], resumenes: {} };
   // «resuelto» PENDIENTE de aviso (revisión n3, bloqueante 2): un incidente avisado que se cerró queda acá hasta que el
   // «resuelto» salga de verdad (lo borra aplicarEfecto, en robot-avisos.mjs mandar). Si el envío falla, sigue acá.
@@ -146,11 +151,21 @@ export async function vuelta({ lecturas, estadoPrev, ahoraMs, deps = {}, claves 
     inc[c.clave] = i;
   }
 
-  const posibles = new Set(evaluadas);
+  for (const c of (externos && externos.abiertas) || []) {
+    const p = prev.incidentes[c.clave];
+    const i = p ? { ...p } : { desde: iso, acciones: [], intentos: 0, avisado: null, esperando: false, externo: true };
+    Object.assign(i, { titulo: c.titulo, nombre: c.nombre, causa: c.causa, severidad: c.severidad, hallazgos: c.hallazgos || [], queHacer: c.queHacer || null, arregladoSolo: !!c.arregladoSolo });
+    if (c.avisar && !i.avisado) avisos.push({ clave: c.clave, ...i });
+    if (!p) eventos.push({ clave: c.clave, evento: 'abre', causa: i.causa, acciones: [] });
+    else if (p.severidad !== c.severidad) eventos.push({ clave: c.clave, evento: 'escala', causa: i.causa, acciones: [] });
+    inc[c.clave] = i;
+  }
+
+  const posibles = new Set([...evaluadas, ...((externos && externos.evaluadas) || [])]);
   for (const [clave, p] of Object.entries(prev.incidentes)) {
     if (inc[clave]) continue;
     if (!posibles.has(clave)) { inc[clave] = p; continue; }        // esta vuelta no la pudo mirar: queda como estaba
-    const arreglado = (p.acciones || []).some((a) => a.ok);
+    const arreglado = (p.acciones || []).some((a) => a.ok) || !!p.arregladoSolo;
     const h = { clave, nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa, arreglado, avisado: !!p.avisado, acciones: (p.acciones || []).filter((a) => a.ok).map((a) => a.tipo) };
     historial.push(h);
     if (p.avisado) pendientes[clave] = { nombre: p.nombre, desde: p.desde, hasta: iso, causa: p.causa };

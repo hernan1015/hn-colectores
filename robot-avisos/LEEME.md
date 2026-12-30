@@ -116,3 +116,29 @@ Variables:
 - El latido viejo se sigue escribiendo como `vigia_estaciones` hasta que `doctor-latido` (hn-agro) mire `robot_avisos`. El registro nuevo depende de aplicar `sql/robot-avisos_PROPUESTA.sql`; un error al insertar no corta la corrida (queda en el log, contado).
 - El tope de 2 intentos es **por incidente**; la cadena ahora tiene su propio freno (arriba).
 - Si se pierden R2 y la caché a la vez, un incidente abierto puede avisarse de nuevo (lo dice el mail de «estado perdido»).
+
+## Torres de flujo (rama `feat/avisos-torre`)
+
+Con `TORRES_ON=si`, cada vuelta corre además la ronda de `torre-vivo/robot-torres.mjs`. La ronda lee el depósito privado de torres (`TORRES_R2_*`, `TORRES_CONFIG`) y entrega **incidentes externos ya diagnosticados**:
+- las **urgentes** mandan un mail una sola vez y «resuelto» al cerrar;
+- las de **visita** y **comunicación** van sólo al resumen, en la sección «TORRES DE FLUJO»;
+- lo **no evaluado** queda como estaba.
+
+Una torre callada más de 2 h entra por esta puerta. El registro público cuenta las claves `torre:<código>×n`, sin ids. Si la ronda falla, la vuelta sigue sin ella y conserva la memoria de las torres. Tests: `robot-avisos/test/torres.test.mjs`.
+
+Revisión n3 de Codex (#38):
+- **`registro_procesos` no recibe ids** de torres ni de estaciones: cada clave `torre:<id>:…` y `estacion:<red>:<id>` va con un **alias** de 12 hex, HMAC-SHA256 con una clave derivada de `R2_SECRET_ACCESS_KEY` (estable entre vueltas, no reversible sin el secreto). Sin secreto, el id va tapado (`*`).
+- **Si la ronda de torres no corre** (`TORRES_ON` apagado, faltan `TORRES_R2_*`, error), el resumen lo dice: «TORRES DE FLUJO: no evaluadas (motivo)», y el registro lleva `torres: "no evaluadas: …"`. Los incidentes abiertos de las torres quedan como estaban.
+- **«La torre habló»** sólo con mediciones válidas, y **«datos buenos ayer»** sólo si el día es ayer (si no, la fecha real o «ayer: sin datos»): eso vive en `torre-vivo/robot-torres.mjs` (tests en `torre-vivo/test/revision-n3.test.mjs`).
+- **Torre callada** (segunda vuelta de la revisión): sus fallas físicas quedan «no evaluadas» y el resumen dice «CALLADA · no se pudieron evaluar sus fallas físicas», nunca «sin urgencias» (test `#38-2 v2` en `robot-avisos/test/torres.test.mjs`).
+- **Lo no evaluado, todo** (tercera vuelta): también lo que no se evaluó por datos insuficientes, sin base o sin datos externos va al resumen con su motivo; con alguna física sin evaluar, la torre nunca sale «sin urgencias» (test `#38 v3`).
+- **Cobertura válida** (cuarta vuelta): una urgencia física se da por evaluada —y se puede resolver— sólo con el mínimo de mediciones válidas de cada columna (tabla `COBERTURA` de `torre-vivo/lib/fallas.mjs`); con una sola válida queda abierta y «sin evaluar» (test `#38 v4`).
+- **Escalamientos** (quinta vuelta, invariante I1): cuando una falla de visita escala a urgente, la de visita no se da por resuelta si sigue presente (test `#38 v5`); las propiedades de `torre-vivo/test/propiedades-fallas.test.mjs` lo comprueban al azar.
+- **Recuperación** (sexta vuelta): la batería urgente no se da por resuelta con una carga transitoria si la tensión no
+  se recupera; cierre-cae no se resuelve si el último día completo fue lluvioso (queda «no evaluada»); y el paso de
+  «pérdida de datos» a «callada» (o al revés) no resuelve el estado anterior (tests «#38 v6»).
+- **Cierre sólo con recuperación** (séptima vuelta): un incidente de torre se resuelve sólo si da verdadero su predicado
+  explícito de recuperación (tabla `RECUPERACION` de torre-vivo); «no se detecta» no alcanza. Una batería estabilizada baja
+  no se resuelve. La ronda de torres recibe como abiertos los incidentes de torre que el robot tiene abiertos
+  (`memoriaDeTorres`), aunque su propia memoria se haya perdido (tests «#38 v7»).
+- El workflow instalado en main (`.github/workflows/robot-avisos.yml`) todavía no tiene las variables `TORRES_*`: hay que pasarle lo de `robot-avisos.workflow.yml.txt` (el token de pc-nanci no tiene permiso `workflow`).

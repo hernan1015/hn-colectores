@@ -52,7 +52,7 @@ export function radarDeAyer(lineas, ahoraMs) {
 }
 
 /** El mail del resumen. `lecturas` como en robot.vuelta; `estado` = el estado DESPUÉS de la vuelta. */
-export function armarResumen({ lecturas, estado, ahoraMs, claves = {} }) {
+export function armarResumen({ lecturas, estado, ahoraMs, claves = {}, extras = [] }) {
   const p = [];
   const g = granizoDeAyer(lecturas.granizo && lecturas.granizo.barridos, ahoraMs);
   const r = radarDeAyer(lecturas.radar && lecturas.radar.lineas, ahoraMs);
@@ -82,6 +82,7 @@ export function armarResumen({ lecturas, estado, ahoraMs, claves = {} }) {
   p.push('', `INCIDENTES (24 h): ${total} corte(s) · ${solos} arreglado(s) solo(s) · ${origen} de origen · ${abiertos.length} abierto(s)`);
   for (const h of cerrados) p.push(`· ${h.nombre || h.clave}: ${fmtAR(Date.parse(h.desde))} → ${fmtAR(Date.parse(h.hasta))} · ${h.causa || '¿?'}${h.acciones && h.acciones.length ? ' · el robot: ' + h.acciones.map((a) => TEXTO_ACCION[a] || a).join(', ') : ''}`);
   for (const [k, i] of abiertos) p.push(`· ABIERTO ${i.nombre || k}: desde ${fmtAR(Date.parse(i.desde))} · ${i.causa || '¿?'}${i.queHacer ? ' · hacer: ' + i.queHacer : ''}`);
+  if (extras.length) p.push('', ...extras);            // otras secciones ya armadas (las torres de flujo: torre-vivo/lib/avisos.mjs)
   p.push('', `Resumen del ${fmtAR(ahoraMs)} ART · robot-avisos (hn-colectores). Mail inmediato sólo con más de 2 h sin dato en el radar, el archivo de granizo, una red entera o una estación clave.`);
   const asunto = `HN AGRO · resumen del ${dm} · granizo ${g ? g.buenos + '/' + TURNOS : '¿?'} · ${ev ? ev.porRed.map((x) => `${x.nombre} ${x.n24 ?? '¿?'}`).join(' · ') : 'estaciones ¿?'}` +
     ` · ${total} corte(s)${calladasTot.length ? ` · ${calladasTot.length} callada(s)` : ''}`;
