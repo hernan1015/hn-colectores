@@ -113,12 +113,12 @@ export function firmaEstacion(e) {
 }
 
 /** Todas las reglas sobre las lecturas de una red. `leidoMs` es el `leido` de la ronda.
- *  `vale`: qué lectura tiene algún dato (el diario acepta además la que sólo trae la suma de 24 h: no la guarda en la base).
+ *  `edad`: la regla de la edad (motivoEdad). `vale`: qué lectura tiene algún dato (el diario acepta además la que sólo trae la suma de 24 h: no la guarda en la base).
  *  → { lecturas (limpias, con firma, deduplicadas por estación e instante), descartadas: { motivo: n }, imposibles } */
-export function limpiar(lecturas, leidoMs, descartadas = {}, { vale = conDatos } = {}) {
+export function limpiar(lecturas, leidoMs, descartadas = {}, edad = motivoEdad, vale = conDatos) {
   const buenas = new Map(); let imposibles = 0;
   for (const l0 of lecturas) {
-    const motivo = motivoEdad(l0, leidoMs);
+    const motivo = edad(l0, leidoMs);
     if (motivo) { sumar(descartadas, motivo); continue; }
     const { lectura: l, imposibles: n } = controlar(l0);
     imposibles += n;

@@ -83,7 +83,7 @@ const MUTANTES = [
     ['lib/guardar.mjs', ", ${t}.crudo -> '${LLUVIA_24H.campo}')", ')', 'EEAOC: la lectura vieja no se corrige al releerse'],
     ['lib/calidad.mjs', 'lluvia24h(out) == null || !POSIBLE.lluvia_dia_mm(v)', 'false', 'EEAOC: una suma imposible pasa'],
     ['lib/calidad.mjs', ' + (lluvia24h(l) != null ? 1 : 0);', ';', 'EEAOC: la repetida sin lluvia pisa a la que la trae'],
-    ['diario.mjs', ', { vale: sirve });', ');', 'EEAOC: se pierde la estación que sólo mide lluvia'],
+    ['diario.mjs', ', motivoEdad, sirve);', ');', 'EEAOC: se pierde la estación que sólo mide lluvia'],
     ['diario.mjs', '  if (ac.claves.has(clave)) return;\n', '', 'futuras: los márgenes cuentan dos veces'],
     ['sql/eeaoc-lluvia-24h-2-corregir.sql', "     where red = 'EEAOC' and lluvia_dia_mm is not null\n", '     where lluvia_dia_mm is not null\n', 'SQL: toca otras redes'],
     ['sql/eeaoc-lluvia-24h-2-corregir.sql', '       and num_nonnulls(temp_c, hum_pct, lluvia_mm, viento_ms, racha_ms, viento_dir_gr, presion_hpa) > 0\n', '', 'SQL: choca con el_algo'],

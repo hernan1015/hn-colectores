@@ -158,7 +158,7 @@ export async function leerFuente(almacen, f, dias, r, cache = new Map(), futuras
     const res = f.leer(obj, ctx);
     for (const e of res.estaciones) ests.set(e.estacion_id, e);
     if (futuras) anotarFuturas(futuras, clave, res.lecturas, leido);
-    const l = limpiar(res.lecturas, leido, r.descartadas, { vale: sirve });
+    const l = limpiar(res.lecturas, leido, r.descartadas, motivoEdad, sirve);
     for (const x of l.lecturas) {
       const k = x.estacion_id + '|' + x.instante;
       const v = lects.get(k);
