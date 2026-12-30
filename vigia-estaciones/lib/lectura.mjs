@@ -100,11 +100,11 @@ async function leerBase(db, redes, claves = {}) {
       const x = out[id].diaria ||= { n48: 0, serie: Array(VENTANAS_DIARIA - 1).fill(0) };
       if (d === 0) x.n48 = Number(f.n) || 0; else x.serie[d - 1] = Number(f.n) || 0;
     }
-    /* una red que SÓLO informa lluvia diaria (ninguna otra lectura en los 8 días) se cuenta por ella, con sus 48 h: no queda en
-       cero. Si en la semana tuvo otra cosa, no: ahí el cero de las 24 h es una caída de verdad. */
-    for (const r of lect) {
-      const x = out[r.id];
-      if (x.diaria && x.n24 === 0 && x.serie.every((n) => n === 0)) Object.assign(x, { n24: x.diaria.n48, serie: [...x.diaria.serie], soloDiaria: true });
+    /* una red DECLARADA de sólo lluvia diaria (redes.mjs) se cuenta por ella, con sus 48 h: no queda en cero. Otra que de golpe
+       sólo trae lluvia perdió lo demás: ésa avisa (reglas.mjs), por más días que pasen. */
+    for (const r of lect.filter((x) => x.soloLluviaDiaria)) {
+      const x = out[r.id], d = x.diaria || { n48: 0, serie: [] };
+      Object.assign(x, { n24: d.n48, serie: [...d.serie], soloDiaria: true });
     }
     for (const f of await db.q(SQL_LECTURAS_ULTIMO, [nombres], 'vigia_ultimo')) {
       const id = porRed[f.red]; if (id) out[id].ultimoDato = msDe(f.ultimo);

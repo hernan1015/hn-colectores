@@ -304,3 +304,18 @@ test('[30/12] lluvia diaria: el mail y el latido la dicen aparte; no entra en la
   assert.match(solo.condiciones[0].titulo, /10 estaciones en 48 h/);
   assert.equal(solo.diaria, undefined);
 });
+
+test('[30/12] la red que perdió las lecturas y sigue con la lluvia diaria: la caída queda abierta también después de 8 días, sin repetirse', () => {
+  let estado = null; const avisos = [], cerrados = [];
+  for (let dia = 0; dia <= 14; dia++) {                       // día 0: el primero sin ninguna lectura
+    const t = AHORA + dia * 24 * H, serie = Array.from({ length: 7 }, (_, i) => (i + 1 > dia ? 285 : 0));
+    const l = lecturasSanas(t, { ina: { datos: { ultimoDato: t - H, n24: 0, serie, diaria: { n48: 88, serie: Array(6).fill(88) } }, marca: null, estaciones: null } });
+    for (const k of [0, 1]) {                                   // dos corridas por día: alcanza para cerrar un episodio
+      const ev = evaluarTodo(REDES, l, t + k * H / 2);
+      const dec = decidir({ ...ev, estadoPrev: estado, ahoraMs: t + k * H / 2 });
+      avisos.push(...dec.nuevos.map((c) => c.clave)); cerrados.push(...dec.cerrados); estado = dec.estadoSiSale;
+    }
+    assert.ok(estado.episodios['caida:ina'], 'día ' + dia);
+  }
+  assert.deepEqual(avisos, ['caida:ina']); assert.deepEqual(cerrados, []);
+});

@@ -76,8 +76,9 @@ const MUTANTES = [
   ['base · la lluvia diaria vuelve al conteo de 24 h', L, '   and not ${SOLO_LLUVIA_DIARIA}\n', '', true],
   ['base · una fila de 12Z con temperatura se toma por lluvia sola', L, "\n   and num_nonnulls(temp_c, hum_pct, lluvia_dia_mm, viento_ms, racha_ms, viento_dir_gr, presion_hpa) = 0)`", ')`', true],
   ['base · la lluvia diaria con ventana de 24 h', L, '24 * k + 48', '24 * k + 24', true],
-  ['base · la red de sólo lluvia diaria queda en cero', L, 'soloDiaria: true });', 'soloDiaria: true }, {n24: 0});', true],
-  ['base · la lluvia diaria tapa una caída de verdad', L, 'x.n24 === 0 && x.serie.every((n) => n === 0)', 'x.n24 === 0', true],
+  ['base · la red declarada de sólo lluvia diaria queda en cero', L, 'soloDiaria: true });', 'soloDiaria: true }, {n24: 0});', true],
+  ['base · sin declarar, la lluvia diaria tapa una caída de verdad', L, 'lect.filter((x) => x.soloLluviaDiaria)', 'lect.filter((x) => out[x.id].diaria && !out[x.id].n24)', true],
+  ['diaria · a los 8 días sin lecturas la caída se calla', R, '&& out.diaria.n48 > 0) {', '&& false) {'],
   ['diaria · el mail no la dice', R, '      textoDiaria(r) +\n', ''],
   ['SQL · la política no suma vigia_estaciones', S, "unnest(actual || array['vigia_estaciones'])", 'unnest(actual)', true],
 ];
