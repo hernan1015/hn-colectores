@@ -45,6 +45,7 @@ export async function evaluarAhora({ db, almacen, ahoraMs = Date.now(), estadoPr
   const mail = armarMail({ ev, dec, ahoraMs });
   const resumen = { base: lect.base, r2: lect.r2, avisos_nuevos: clavesPublicas(dec.nuevos.map((c) => c.clave)), abiertos: clavesPublicas(Object.keys(dec.estadoSiNoSale.episodios)),
     redes: Object.fromEntries(ev.porRed.map((r) => [r.id, { n24: r.n24, mediana: r.mediana, horas_sin_dato: r.horasSinDato, marca_h: r.marcaHoras,
+      ...(r.diaria ? { diaria48: r.diaria.n48, diaria_mediana: r.diaria.mediana } : {}),
       ...(r.estacionesVigiladas != null ? { estaciones: r.estacionesVigiladas, calladas: r.estacionesCalladas } : {}) }])) };
   return { ahora: new Date(ahoraMs).toISOString(), lectura: { base: lect.base, r2: lect.r2 }, porRed: ev.porRed, dec, mail, resumen,
     cambio: JSON.stringify(estadoPrev) !== JSON.stringify(dec.estadoSiNoSale) };
@@ -88,7 +89,7 @@ async function main() {
       latido = await registrarLatido(db, { ok: v.lectura.base === 'ok' && v.lectura.r2 === 'ok', resumen: v.resumen });
     }
     if (db && db.cerrar) await db.cerrar();
-    for (const r of v.porRed) console.log(`vigia-estaciones: ${r.id} 24h=${r.n24 ?? '?'} mediana=${r.mediana ?? '?'} sin_dato_h=${r.horasSinDato ?? '?'} marca_h=${r.marcaHoras ?? '-'}${r.estacionesVigiladas != null ? ` calladas=${r.estacionesCalladas}/${r.estacionesVigiladas}` : ''}${r.condiciones.length ? ' ⚠ ' + [...new Set(r.condiciones.map((c) => c.tipo))].join(',') : ''}`);
+    for (const r of v.porRed) console.log(`vigia-estaciones: ${r.id} 24h=${r.n24 ?? '?'} mediana=${r.mediana ?? '?'} sin_dato_h=${r.horasSinDato ?? '?'} marca_h=${r.marcaHoras ?? '-'}${r.diaria ? ` diaria48=${r.diaria.n48}/${r.diaria.mediana ?? '?'}` : ''}${r.estacionesVigiladas != null ? ` calladas=${r.estacionesCalladas}/${r.estacionesVigiladas}` : ''}${r.condiciones.length ? ' ⚠ ' + [...new Set(r.condiciones.map((c) => c.tipo))].join(',') : ''}`);
     console.log('vigia-estaciones:', JSON.stringify({ base: v.lectura.base, r2: v.lectura.r2, nuevos: v.resumen.avisos_nuevos, abiertos: v.resumen.abiertos,
       cerrados: clavesPublicas(v.dec.cerrados), resumen_diario: v.dec.resumen, mail: !!v.mail, latido: latido.registrado ? 'ok' : latido.motivo }));
     const salida = arg('--salida');
