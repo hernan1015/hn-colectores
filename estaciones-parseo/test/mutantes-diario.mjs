@@ -109,16 +109,29 @@ const MUTANTES = [
 ];
 
 const tmp = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'mutantes-diario-'));
-let muertos = 0; const vivos = [];
-for (const [i, [arch, de, a, que, pruebas = ['test/diario.test.mjs', 'test/recuperadas.test.mjs']]] of MUTANTES.entries()) {
-  if (process.env.SOLO && !pruebas.some((p) => p.includes(process.env.SOLO))) continue;
-  const dest = path.join(tmp, 'm' + i);
+/** La copia donde se rompe la regla: lo que estos tests leen del repo. */
+function copiar(dest) {
   fs.rmSync(dest, { recursive: true, force: true });
   fs.cpSync(path.join(REPO, 'estaciones-parseo'), path.join(dest, 'estaciones-parseo'), { recursive: true });
   fs.cpSync(path.join(REPO, 'sipan-alto-valle', 'lib'), path.join(dest, 'sipan-alto-valle', 'lib'), { recursive: true });
   fs.cpSync(path.join(REPO, 'sipan-alto-valle', 'migracion'), path.join(dest, 'sipan-alto-valle', 'migracion'), { recursive: true });
   fs.mkdirSync(path.join(dest, 'estaciones-privadas'));
   fs.copyFileSync(path.join(REPO, 'estaciones-privadas', 'estaciones-privadas.workflow.yml.txt'), path.join(dest, 'estaciones-privadas', 'estaciones-privadas.workflow.yml.txt'));
+}
+/* la copia SIN tocar tiene que pasar entera: si no, todo mutante «muere» sin que nadie haya mirado su regla */
+{
+  const dest = path.join(tmp, 'sana');
+  copiar(dest);
+  const r = spawnSync(process.execPath, ['--test', 'test/diario.test.mjs', 'test/recuperadas.test.mjs', 'test/eeaoc-24h.test.mjs', 'test/eeaoc-ina-juntas.test.mjs'], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
+  if (r.status !== 0) { console.error('la copia sin tocar ya falla: no se puede medir nada\n' + r.stdout.slice(-3000)); process.exit(2); }
+  fs.rmSync(dest, { recursive: true, force: true });
+  console.log('copia sin tocar: verde');
+}
+let muertos = 0; const vivos = [];
+for (const [i, [arch, de, a, que, pruebas = ['test/diario.test.mjs', 'test/recuperadas.test.mjs']]] of MUTANTES.entries()) {
+  if (process.env.SOLO && !pruebas.some((p) => p.includes(process.env.SOLO))) continue;
+  const dest = path.join(tmp, 'm' + i);
+  copiar(dest);
   const p = path.join(dest, 'estaciones-parseo', arch);
   const t = fs.readFileSync(p, 'utf8');
   if (!t.includes(de)) { console.log(`?? ${i} no encontré el texto: ${que}`); vivos.push(que + ' (no aplicado)'); continue; }

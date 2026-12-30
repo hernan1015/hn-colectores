@@ -57,17 +57,32 @@ const MUTANTES = [
   ['parsear.mjs', 'export const MESES_HELADAS = Object.freeze([5, 6, 7, 8, 9]);', 'export const MESES_HELADAS = Object.freeze([6, 7, 8]);', 'la temporada de heladas: mayo a septiembre'],
   ['parsear.mjs', 'const sinMarcas = !marcas || marcas.every((m) => m.marca === null);', 'const sinMarcas = !marcas;', 'sin ninguna marca, el LIST'],
   ['parsear.mjs', "if (!marca || typeof marca !== 'object' || Array.isArray(marca)) marca = 'ilegible';", '', 'una marca que no es objeto es ilegible'],
-  ['parsear.mjs', 'try { marcas = await leerMarcas(almacen, ahora, horas); } catch { marcas = null; }', 'marcas = await leerMarcas(almacen, ahora, horas);', 'si fallan las marcas, el LIST'],
+  ['parsear.mjs', 'try { marcas = await leerMarcas(almacen, ahora, horas, [...prefs][0]); } catch { marcas = null; }', 'marcas = await leerMarcas(almacen, ahora, horas, [...prefs][0]);', 'si fallan las marcas, el LIST'],
 ];
 
 const tmp = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'mutantes-parseo-'));
-let muertos = 0; const vivos = [];
-for (const [i, [arch, de, a, que]] of MUTANTES.entries()) {
-  const dest = path.join(tmp, 'm' + i);
+/** La copia donde se rompe la regla: lo que estos tests leen del repo. */
+function copiar(dest) {
   fs.rmSync(dest, { recursive: true, force: true });
   fs.cpSync(path.join(REPO, 'estaciones-parseo'), path.join(dest, 'estaciones-parseo'), { recursive: true });
   fs.cpSync(path.join(REPO, 'sipan-alto-valle', 'lib'), path.join(dest, 'sipan-alto-valle', 'lib'), { recursive: true });
   fs.cpSync(path.join(REPO, 'sipan-alto-valle', 'migracion'), path.join(dest, 'sipan-alto-valle', 'migracion'), { recursive: true });
+  fs.mkdirSync(path.join(dest, 'estaciones-privadas'));
+  fs.copyFileSync(path.join(REPO, 'estaciones-privadas', 'estaciones-privadas.workflow.yml.txt'), path.join(dest, 'estaciones-privadas', 'estaciones-privadas.workflow.yml.txt'));
+}
+/* la copia SIN tocar tiene que pasar entera: si no, todo mutante «muere» sin que nadie haya mirado su regla */
+{
+  const dest = path.join(tmp, 'sana');
+  copiar(dest);
+  const r = spawnSync(process.execPath, ['--test', 'test/*.test.mjs'], { cwd: path.join(dest, 'estaciones-parseo'), env: process.env, encoding: 'utf8' });
+  if (r.status !== 0) { console.error('la copia sin tocar ya falla: no se puede medir nada\n' + r.stdout.slice(-3000)); process.exit(2); }
+  fs.rmSync(dest, { recursive: true, force: true });
+  console.log('copia sin tocar: verde');
+}
+let muertos = 0; const vivos = [];
+for (const [i, [arch, de, a, que]] of MUTANTES.entries()) {
+  const dest = path.join(tmp, 'm' + i);
+  copiar(dest);
   const p = path.join(dest, 'estaciones-parseo', arch);
   const t = fs.readFileSync(p, 'utf8');
   if (!t.includes(de)) { console.log(`?? ${i} no encontré el texto: ${que}`); vivos.push(que + ' (no aplicado)'); continue; }
@@ -77,3 +92,4 @@ for (const [i, [arch, de, a, que]] of MUTANTES.entries()) {
   fs.rmSync(dest, { recursive: true, force: true });
 }
 console.log(`\n${muertos}/${MUTANTES.length} muertos${vivos.length ? ' · vivos: ' + vivos.join(' | ') : ''}`);
+if (vivos.length) process.exitCode = 1;
