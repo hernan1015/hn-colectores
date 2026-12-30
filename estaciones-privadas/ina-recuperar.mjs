@@ -70,7 +70,7 @@ const freno = (motivo) => Object.assign(new Error(motivo), { freno: motivo });
 
 /** Corre el plan. Devuelve sólo cantidades y categorías (el registro de Actions es público). */
 export async function recuperar({ dias, ventana, tope, real, almacen, fetchFn = globalThis.fetch, dormir = (ms) => new Promise((r) => setTimeout(r, ms)), ahora = Date.now }) {
-  const r = { ok: true, modo: real ? 'real' : 'seco', ventana, dias: dias.length, guardados: 0, ya_estaban: 0, vacios: 0, pendientes: 0, pedidos: 0, observaciones: 0 };
+  const r = { ok: true, modo: real ? 'real' : 'seco', ventana, dias: dias.length, guardados: 0, ya_estaban: 0, vacios: 0, incompletos: 0, pendientes: 0, pedidos: 0, observaciones: 0 };
   if (!real) return { ...r, pendientes: dias.length, pedidos_estimados: 1 + dias.length * Math.ceil(570 / POR_PEDIDO), tope };
   const marca = await almacen.leer('estaciones-internas/ina/_cortes.json');
   if (marca && estadoMarca(JSON.parse(marca.toString('utf8')), ahora()) !== 'libre') return { ...r, ok: false, pendientes: dias.length, freno: 'ina_con_marca_de_cortes' };
@@ -101,15 +101,17 @@ export async function recuperar({ dias, ventana, tope, real, almacen, fetchFn = 
       if (r.pedidos + Math.ceil(series.length / POR_PEDIDO) > tope) throw freno('tope_de_pedidos');
       const { desde, hasta } = ventanaDe(dia, ventana);
       const partes = { series: { status: 200, tipo: 'application/json', cuerpo: JSON.stringify(series) } };
-      let n = 0;
+      let n = 0, tandaVacia = false;
       for (let i = 0; i < series.length; i += POR_PEDIDO) {
         const ids = series.slice(i, i + POR_PEDIDO).map((s) => s.id).join(',');
         const x = await pedir(`${B}observaciones?tipo=puntual&series_id=${ids}&timestart=${iso(desde)}&timeend=${iso(hasta)}`);
         if (!Array.isArray(x.j)) throw freno('formato_cambiado');
         n += x.j.length;
+        if (!x.j.length) tandaVacia = true;
         partes['obs_' + i / POR_PEDIDO] = { status: 200, tipo: x.tipo, cuerpo: x.cuerpo };
       }
       if (!n) { r.vacios++; continue; }                    // sin ninguna observación no se guarda: se puede volver a pedir
+      if (tandaVacia) { r.incompletos++; continue; }       // cientos de series sin un solo dato: noche a medias, tampoco se guarda
       const alta = await almacen.escribir(claveRecuperada(dia, ventana), JSON.stringify({ leido: new Date(ahora()).toISOString(), recuperado: true,
         ventana: { desde: iso(desde), hasta: iso(hasta) }, partes }), { soloSiNoExiste: true });
       if (alta === false) r.ya_estaban++; else { r.guardados++; r.observaciones += n; }

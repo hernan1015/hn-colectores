@@ -12,13 +12,13 @@ const serie = (id, v, x = {}) => ({ id, var: { id: v }, procedimiento: { id: 1 }
 const memoria = (obj = {}) => ({ obj, escritas: [], async leer(k) { return k in obj ? Buffer.from(obj[k]) : null; },
   async escribir(k, c, o = {}) { if (o.soloSiNoExiste && k in obj) return false; this.escritas.push([k, o]); obj[k] = c; return true; } });
 /** Un INA falso con 2 tandas de series; `falla(n)` → un status para el pedido n. */
-function ina({ falla = () => null, n = 200, vacio = false } = {}) {
+function ina({ falla = () => null, n = 200, vacio = false, vacia = 0 } = {}) {
   const urls = [];
   return { urls, fetchFn: async (url, op) => {
     urls.push(url); assert.equal(op.headers['User-Agent'], 'hn-colector/1.0');
     const st = falla(urls.length); if (st instanceof Error) throw st;
     const cuerpo = url.includes('/series?') ? JSON.stringify(Array.from({ length: n }, (_, i) => serie(i + 1, i % 2 ? 58 : 53)))
-      : vacio ? '[]' : JSON.stringify([{ series_id: 1, timestart: '2026-12-28T03:00:00Z', valor: '12' }]);
+      : vacio || urls.length === vacia ? '[]' : JSON.stringify([{ series_id: 1, timestart: '2026-12-28T03:00:00Z', valor: '12' }]);
     return { status: st || 200, headers: { get: () => 'application/json' }, text: async () => cuerpo };
   } };
 }
@@ -71,6 +71,9 @@ test('con la marca de cortes del INA puesta no arranca; un día sin observacione
   assert.deepEqual([r.ok, r.freno, s.urls.length], [false, 'ina_con_marca_de_cortes', 0]);
   const v = memoria(); const r2 = await recuperar({ ...base(), dias: ['2026-12-28'], almacen: v, fetchFn: ina({ vacio: true }).fetchFn });
   assert.deepEqual([r2.vacios, r2.guardados, v.escritas.length], [1, 0, 0]);
+  // una sola tanda vacía: la noche quedó a medias; no se guarda, sigue pendiente y la siguiente continúa
+  const m = memoria(); const r3 = await recuperar({ ...base(), dias: ['2026-12-28', '2026-12-29'], almacen: m, fetchFn: ina({ vacia: 3 }).fetchFn });
+  assert.deepEqual([r3.incompletos, r3.vacios, r3.guardados, r3.pendientes, Object.keys(m.obj)], [1, 0, 1, 1, [claveRecuperada('2026-12-29', 'noche')]]);
 });
 
 test('las series: temperatura y humedad, argentinas, públicas, medidas y vivas en la ventana', () => {

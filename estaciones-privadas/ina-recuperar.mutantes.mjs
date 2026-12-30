@@ -19,6 +19,7 @@ const MUTANTES = [
   ["estadoMarca(JSON.parse(marca.toString('utf8')), ahora()) !== 'libre'", 'false', 'ignora la marca de cortes'],
   ['if (await almacen.leer(claveRecuperada(d, ventana))) r.ya_estaban++; else', '', 'vuelve a pedir lo guardado'],
   ['if (!n) { r.vacios++; continue; }', '', 'guarda un día vacío'],
+  ['if (tandaVacia) { r.incompletos++; continue; }', '', 'guarda una noche con una tanda vacía'],
   ['recuperado: true,', '', 'no se declara recuperado'],
   ['noche: [-120, 270]', 'noche: [0, 270]', 'la noche no trae las 23 h'],
   ["if (ventanaDe(d, o.ventana).hasta > ahora) throw", 'if (false) throw', 'pide un día que no terminó'],
