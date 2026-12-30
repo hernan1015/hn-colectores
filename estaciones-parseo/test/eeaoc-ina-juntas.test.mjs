@@ -15,7 +15,7 @@ const iso = (t) => new Date(t).toISOString();
 const parte = (x) => ({ status: 200, tipo: 'application/json', cuerpo: JSON.stringify(x) });
 const clave = (id, dia, leido) => `estaciones-internas/${id}/${dia}/${iso(leido).slice(11, 13)}${iso(leido).slice(14, 16)}.json`;
 
-/* EEAOC: 60 mm parejos el 10, de 18 a 21 h. La 9002 mide sólo lluvia; la 9003 repite siempre su última lectura, de las 06 h del 9. */
+/* EEAOC: 60 mm parejos el 10, de 18 a 21 h. La 9002 mide sólo lluvia; la 9003 mide a las 06 h del 9 y desde ahí repite siempre esa lectura. */
 const caida = (a, b) => 60 * Math.max(0, Math.min(b, ar(D10, 21)) - Math.max(a, ar(D10, 18))) / (3 * H);
 const est = (id, t, mm, temp = '20.0') => ({ id, nombre: 'Prueba 1', lat: '-34.5', lon: '-60.5', fecha_I: iso(t - 3 * H).slice(0, 19).replace('T', ' '),
   temp_af: temp, hum_af: temp && '50', RR_dia: String(mm), presion: '10000.0' });
@@ -28,7 +28,7 @@ function r2() {
   const o = {};
   for (const [dia, horas] of [[D9, 24], [D10, 24], [D11, 24], ['2026-01-12', 2]]) for (let h = 0; h < horas; h++) {
     const t = ar(dia, h), leido = t + 11 * MIN, mm = Math.round(100 * caida(t - 24 * H, t)) / 100;
-    o[clave('eeaoc', dia, leido)] = JSON.stringify({ leido: iso(leido), partes: { estaciones: parte([est('9001', t, mm), est('9002', t, mm, ''), est('9003', ar(D9, 6), 33)]) } });
+    o[clave('eeaoc', dia, leido)] = JSON.stringify({ leido: iso(leido), partes: { estaciones: parte([est('9001', t, mm), est('9002', t, mm, ''), ...(t >= ar(D9, 6) ? [est('9003', ar(D9, 6), 33)] : [])]) } });
     if (dia !== D10 || h > 2) {
       const l = [obs(t, 10 + h)];
       if (dia === D11 && h === 10) l.push({ series_id: 1, timestart: iso(ar(D10, 9)), timeend: iso(ar(D11, 9)), valor: 7.5 });
