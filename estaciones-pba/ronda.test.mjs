@@ -118,6 +118,19 @@ test('R2 caído del todo después de un 403: tampoco vuelve a pedir', async () =
   assert.equal(w.urls.length, 3);
 });
 
+test('403, y R2 rechaza el freno y el dato pero no la marca: el error no la cierra', async () => {
+  const w = mundo({ responder: (u, n) => (n === 3 ? resp('no', 'text/html', 403) : null) });
+  const arreglar = romper(w, (k) => k !== K_ABIERTA);
+  w.almacen.m.set(K_ABIERTA, JSON.stringify({ cerrada: true }));
+  const e = w.almacen.escribir;
+  w.almacen.escribir = async (k, v, o) => (k.includes('_rondas-pba') ? true : e(k, v, o));
+  await assert.rejects(w.correr());
+  assert.equal(abierta(w).cerrada, false);
+  arreglar(); w.t += 3600e3;
+  assert.equal((await w.correr()).pedidos, 0);
+  assert.equal(w.urls.length, 3);
+});
+
 test('si el freno sí se guardó, alcanza con borrar el freno', async () => {
   const w = mundo({ responder: (u, n) => (n === 3 ? resp('no', 'text/html', 403) : null) });
   assert.equal((await w.correr()).freno_guardado, true);
