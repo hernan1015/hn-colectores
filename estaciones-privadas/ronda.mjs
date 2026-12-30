@@ -15,6 +15,7 @@ import { estadoMarca, marcaNueva, claseError, errorHttp } from './cortes.mjs';
 import { pedidosEntreRios } from './entrerios.mjs';
 import { tocaHelada, UN_PEDIDO } from './heladas.mjs';
 import { pedidosLluviaDiaria } from './ina-diaria.mjs';
+import { pedidosObservaciones } from './ina-obs.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const UA = 'hn-colector/1.0';
@@ -153,7 +154,7 @@ const REDES = [
   // `concordia`, que da 404 desde el 7/12: entrerios.mjs).
   { id: 'entrerios', pedidos: async () => pedidosEntreRios() },
   // INA, sistema de alerta (a5): el listado de series meteorológicas (temp 53, viento 55, dirección 57, HR 58,
-  // presión 60, lluvia diaria 1) y las observaciones de las últimas 6 h, de a 150 series por pedido.
+  // presión 60, lluvia diaria 1) y las observaciones de las últimas 12 h, de a 150 series por pedido (ina-obs.mjs).
   { id: 'ina', pedidos: async () => {
       const B = 'https://alerta.ina.gob.ar/a5/obs/puntual/';
       const r = await fetch(B + 'series?format=json&var_id=53,55,57,58,60,1', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(120000) });
@@ -161,11 +162,8 @@ const REDES = [
       const j = await r.json();
       const filas = Array.isArray(j) ? j : (j.rows || j.series || []);
       const ids = filas.map((s) => s.id).filter((x) => x != null);
-      const hasta = new Date(), desde = new Date(hasta.getTime() - 6 * 3600e3);
-      const iso = (d) => d.toISOString().slice(0, 19) + 'Z';
-      const pedidos = [['series', B + 'series?format=json&var_id=53,55,57,58,60,1']];
-      for (let i = 0; i < ids.length; i += 150) pedidos.push(['obs_' + (i / 150), `${B}observaciones?tipo=puntual&series_id=${ids.slice(i, i + 150).join(',')}&timestart=${iso(desde)}&timeend=${iso(hasta)}`]);
-      /* [1/12] una vez por día, la lluvia de 24 h con 4 días de ventana (ina-diaria.mjs: la de 6 h nunca la ve) */
+      const pedidos = [['series', B + 'series?format=json&var_id=53,55,57,58,60,1'], ...pedidosObservaciones(ids, new Date(), B)];
+      /* [1/12] una vez por día, la lluvia de 24 h con 4 días de ventana (ina-diaria.mjs: la de 12 h nunca la ve) */
       pedidos.push(...pedidosLluviaDiaria(filas, ahora, pedidos.length - 1));
       return pedidos;
     } },

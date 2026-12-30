@@ -3,7 +3,7 @@
 // `estaciones-internas/mendoza/_cortes.json` puesta desde el 18/12 15:53Z. Las otras redes, sanas (los números del informe
 // estaciones-r2-2112). AHORA = 21/12 12:00Z (09:00 ART): dentro de la ventana del resumen diario.
 import { REDES } from '../lib/redes.mjs';
-import { SQL_LECTURAS_VENTANAS, SQL_LECTURAS_ULTIMO, SQL_OBS, SQL_ESTACIONES_LECTURAS, SQL_ESTACIONES_OBS, SQL_ESTACIONES_CLAVE } from '../lib/lectura.mjs';
+import { SQL_LECTURAS_VENTANAS, SQL_DIARIA_VENTANAS, SQL_LECTURAS_ULTIMO, SQL_OBS, SQL_ESTACIONES_LECTURAS, SQL_ESTACIONES_OBS, SQL_ESTACIONES_CLAVE } from '../lib/lectura.mjs';
 
 export const AHORA = Date.parse('2026-12-21T12:00:00Z');
 export const H = 3600e3;
@@ -34,7 +34,7 @@ export function mendozaEnCero(ahoraMs = AHORA) {
   return { datos: { ultimoDato: Date.parse('2026-12-18T14:53:00Z'), n24: 0, serie: [0, 58, 58, 58, 58, 58, 58] }, marca: MARCA_MENDOZA };
 }
 
-/** Una base de mentira que contesta las TRES consultas de lectura.mjs (y anota el latido). */
+/** Una base de mentira que contesta las consultas de lectura.mjs (y anota el latido). */
 export function baseFalsa({ ahoraMs = AHORA, lecturas = lecturasSanas(ahoraMs), falla = null } = {}) {
   const latidos = [];
   const porNombre = Object.fromEntries(REDES.filter((r) => r.red).map((r) => [r.red, r.id]));
@@ -46,6 +46,7 @@ export function baseFalsa({ ahoraMs = AHORA, lecturas = lecturasSanas(ahoraMs), 
       const pedidas = (Array.isArray(params[0]) ? params[0] : [params[0]]).filter((n) => porNombre[n]);
       const d = (red) => lecturas.porRed[porNombre[red]].datos;
       if (texto === SQL_LECTURAS_VENTANAS) return pedidas.flatMap((red) => [{ red, d: 0, n: d(red).n24 }, ...d(red).serie.map((n, i) => ({ red, d: i + 1, n }))]);
+      if (texto === SQL_DIARIA_VENTANAS) return pedidas.filter((red) => d(red).diaria).flatMap((red) => [d(red).diaria.n48, ...d(red).diaria.serie].map((n, k) => ({ red, d: k, n })));
       if (texto === SQL_LECTURAS_ULTIMO) return pedidas.filter((red) => d(red).ultimoDato != null).map((red) => ({ red, ultimo: new Date(d(red).ultimoDato) }));
       if (texto === SQL_OBS) return pedidas.flatMap((red) => [{ red, d: -1, ultimo: new Date(d(red).ultimoDato), n: null }, { red, d: 0, ultimo: null, n: d(red).n24 },
         ...d(red).serie.map((n, i) => ({ red, d: i + 1, ultimo: null, n }))]);

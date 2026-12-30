@@ -49,6 +49,12 @@ test('el workflow real: o es todavía el viejo (sin parseo en el lazo) o es IGUA
   if (real.includes("- cron: '11 */2 * * *'")) {
     txt = txt.replace(/^# \[21\/12\] El respaldo pasa de cada 2 h[^\n]*\n#[^\n]*\n/m, '').replace("- cron: '11 * * * *'", "- cron: '11 */2 * * *'");
   }
+  // [30/12] copia pendiente de `prox` desde el inicio y los 285 min: mientras el real siga con 5*3600, igual salvo eso
+  if (real.includes('+ 5*3600 ))')) {
+    txt = txt.replace(/^ *# \[30\/12\] 285 min[^\n]*\n/m, '').replace('285*60 ))', '5*3600 ))').replace(/^ *ini=\$\(date \+%s\)\n/m, '')
+      .replace(/^ *# \[30\/12\] la próxima sale[^\n]*\n[^\n]*\n/m, '').replace('prox=$(( (ini/3600', 'ahora=$(date +%s); prox=$(( (ahora/3600')
+      .replace('ahora=$(date +%s); t=$((', 't=$((');
+  }
   assert.equal(real, txt);
 });
 
