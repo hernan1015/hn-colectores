@@ -163,7 +163,7 @@ Además:
 - los CHECK;
 - lo estático del workflow y del enganche.
 
-**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **64/64 muertos**. Entre ellos:
+**Mutantes:** `estaciones-parseo/test/mutantes-diario.mjs`, **84/84 muertos**. Entre ellos:
 - **rellenar un hueco** con el día anterior;
 - **usar el día UTC** en vez del local (tres variantes);
 - **contar inválidos** como registros válidos;
